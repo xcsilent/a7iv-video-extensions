@@ -1,0 +1,12 @@
+# Local firmware inputs and rebuilt components
+/official-*/
+/xavc-*-components/
+*.so
+*.so.[0-9]*
+*.[bB][iI][nN]
+*.[dD][aA][tT]
+*.[iI][mM][gG]
+
+# Python
+__pycache__/
+*.py[cod]
