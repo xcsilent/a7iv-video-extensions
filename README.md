@@ -97,7 +97,7 @@ JSON 的每一项记录一段连续变化的字节。`offset` 是相对对应原
 
 下图按传感器有效行数和行时计算各录制模式的理论读出时间。以 59.94p 为例，原生 S35 4K 约为 12.99 ms，本项目的 4K Full、3.5K OG 和 3.5K HD 均约为 11.55 ms。这些数值尚未经独立实测。图中下半部分列出的 4K / 5.7K Open Gate 数据来自 ArcaneLantern 项目，供对照。
 
-
+![Sony α7 IV 原生与扩展录制模式的理论读出时间对照表](./a7iv-recording-mode-readout-times.jpg)
 
 ## 鸣谢
 
