@@ -22,8 +22,7 @@
 | **扩展格式坏点校正** | 自动将本机出厂与用户校准表映射到左右分路窗口，消除暗部固定亮点（无需手动设置） | [暗场实测与坏点映射](features/bad-pixels.md) |
 | **原生自定义 3D-LUT** | 支持导入 `.cube`（User1–User16）与内置 s709 / 709(800%)，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烘焙直出、Base ISO 800 对齐与开机自动恢复 | [LUT 导入、监看与直出指南](features/custom-lut.md) |
 
-> 想深入了解 AP/CP 协议与零 UXC 菜单注入、`0x5002` SplitEE 管线（含呼吸效应补偿 L2 矩形重配）、3:2 Open Gate 六环全链路、坏点重投影、硬件 17³ VFX MLUT（含 124 B 网格 DMA 与尾帧 `a9` 排空）以及照片/直接录像状态机隔离的代码实现细节，请阅读 **[核心代码实现原理与技术架构（docs/technical/）](docs/technical/README.md)**：
-> [AP/CP 协议与模式隔离](docs/technical/ap-cp-protocol-and-menu.md) · [CP SplitEE 与坏点重投影](docs/technical/cp-splitee-pipeline.md) · [3.5K Open Gate 六环全链路](docs/technical/open-gate-3k5.md) · [VFX MLUT 硬件 3D-LUT](docs/technical/vfx-mlut-3d-lut.md)
+> 想深入了解 AP/CP 协议与零 UXC 菜单注入、`0x5002` SplitEE 管线（含呼吸效应补偿 L2 矩形重配）、3:2 Open Gate 六环全链路、坏点重投影、硬件 17³ VFX MLUT、ISP 多路输出/DMM 内存域、录制编解码后端（MPR/AVBBC/Imola2）、CP 模式决策与离线仿真验证，请阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 9 篇专题，均含 Mermaid 过程架构图）。
 
 ### 理论传感器读出时间对照
 

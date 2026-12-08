@@ -22,8 +22,7 @@ Video feature extensions for the **Sony α7 IV (ILCE-7M4, based on official firm
 | **Extended Bad-Pixel Mapping** | Automatically projects the camera's own factory and user defect tables onto the split-window frontend to suppress fixed hot pixels (no manual setup required) | [Dark-Frame Results & Mapping](features/en/bad-pixels.md) |
 | **Native Custom 3D-LUT** | Imports `.cube` files (`User1–User16`) plus built-in `s709` / `709(800%)`, with S-Log3 monitoring split, MP4 embedded LUTs, baked PPLUT direct output, Base ISO 800 alignment, and cold-boot auto-restore | [LUT Import, Monitoring & Direct Output](features/en/custom-lut.md) |
 
-> For code-level deep dives into AP/CP protocol & zero-UXC menu injection, the `0x5002` SplitEE pipeline (including Breathing Comp L2 rect reconfig), end-to-end 3:2 Open Gate, bad-pixel re-projection, hardware 17³ VFX MLUT (124-byte grid DMA & S-Log3 `a9` tail drain), and Photo/Direct-Rec isolation, see **[Core Code Implementation Principles (docs/technical/en/)](docs/technical/en/README.md)**:
-> [AP/CP Protocol & Mode Isolation](docs/technical/en/ap-cp-protocol-and-menu.md) · [CP SplitEE & Bad-Pixel Mapping](docs/technical/en/cp-splitee-pipeline.md) · [3.5K Open Gate Pipeline](docs/technical/en/open-gate-3k5.md) · [VFX MLUT 3D-LUT](docs/technical/en/vfx-mlut-3d-lut.md)
+> For code-level deep dives into AP/CP protocol & zero-UXC menu injection, the `0x5002` SplitEE pipeline (incl. Breathing Comp L2 reconfig), end-to-end 3:2 Open Gate, hardware 17³ VFX MLUT, ISP multi-output & DMM domains, recording/codec backend (MPR/AVBBC/Imola2), CP mode decision, SplitEE bad-pixel re-projection, and offline Unicorn/QEMU testing, see **[Core Code Implementation & Pipeline Manuals (docs/technical/en/)](docs/technical/en/README.md)** (9 technical guides with Mermaid architecture diagrams).
 
 ### Theoretical Sensor Readout Times
 
