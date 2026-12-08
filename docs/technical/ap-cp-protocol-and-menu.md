@@ -6,7 +6,22 @@
 
 ---
 
-## 1. 零 UXC 动态菜单注入架构
+## 1. 零 UXC 动态菜单注入与跨核过程架构图
+
+```mermaid
+flowchart LR
+    INIT["菜单工厂初始化 (0x17379B0)"] --> BUILD["构造 menu=1567 / rows 5593..5596 @ ext_state (0x8F60000)"]
+    BUILD --> REG["调用原厂 7 组注册表插入电影图像质量页"]
+    REG --> USER["用户选档 (4K Full / 3.5K OG / 3.5K HD)"]
+    USER --> CHK{"ext_is_movie_mode() ? (拨盘=电影 && 非DirectRec)"}
+    CHK -- "否 (照片/DirectRec/S&Q)" --> STOCK["保持原厂格式与原厂 Log (selected=0)"]
+    CHK -- "是 (Movie)" --> LAZY["边界延迟恢复 ext_active_movie_or_restore()"]
+    LAZY --> W1["下发 0x4063 / 0x40A2=非裁切 & 0x40A3=0"]
+    W1 --> W2["下发 0x4000 + 尾字节令牌 (0xA6 / 0xA7 / 0xA8)"]
+    W2 --> CP["CP 捕获令牌 -> 递增 mode_epoch -> 切入 0x5002 管线"]
+```
+
+### 实现要点
 
 传统改菜单方案需要解包、重编并校验庞大的 UXC 资源包，风险高且难以逐字节差分审阅。本项目采用**纯运行期注册（Zero-UXC）**方案：
 

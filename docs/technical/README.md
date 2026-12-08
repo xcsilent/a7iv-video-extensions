@@ -4,18 +4,62 @@
 
 本目录面向固件逆向研究者与社区开发者，从**内存布局、数据结构、跨核协议、硬件寄存器与核心 C/汇编逻辑**层面完整阐述 **A7 IV Video Extensions**（基于 Sony α7 IV / CXD90057 官方 Ver. 6.02）的实现原理。
 
-> 本文档体系中的所有地址、结构体偏移与代码逻辑均对应官方 6.02 基线与 [patch/](../../patch/) 中的全分类 JSON 差分（`0` 未归类项）。不分发任何 Sony 专有固件原件。
+> 本文档体系中的所有地址、结构体偏移与代码逻辑均对应官方 6.02 基线、[src/](../../src/) 公开主线源码与 [patch/](../../patch/) 中的全分类 JSON 差分（`0` 未归类项）。不分发任何 Sony 专有固件原件。
 
 ---
 
 ## 专题文档索引
 
-| 专题文档 | 核心覆盖内容 |
-| --- | --- |
-| [1. AP/CP 协议、零 UXC 菜单注入与模式隔离](ap-cp-protocol-and-menu.md) | `appFw.so` 零 UXC 动态菜单注册（`menu 1567`）、`State` 布局、`0x4000` 尾字节标记（`0xA6/0xA7/0xA8`）、照片模式与直接录像（Direct Rec）隔离、`0x4063/0x40A2` 延迟恢复状态机 |
-| [2. CP `0x5002` SplitEE 双路管线与呼吸效应补偿](cp-splitee-pipeline.md) | `k60_split5002_build` / `bind` ABI、私有 16 KB 栈、`4352×2904` 中间画布、L2 主描述符（`0xBF5EC8/0xBF6A80`）补齐、PFR DMM 扩容、Pin 0–3 分发与 SplitEE 坏点重投影 |
-| [3. 3.5K Open Gate（3456×2304）六环全链路](open-gate-3k5.md) | RC 3:2 比例旁路、`libmpr.so` / `M01.XML` 尺寸传递、`/dev/mem` 运行期 `AV-CAM.BIN` 16 处幂等热补丁、ZPD 65×31 原地扩展与后屏触摸跟踪框 `sub_1297E8` 精确映射 |
-| [4. 原生 17³ VFX MLUT 硬件 3D-LUT 驱动](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA 解锁、`/setting/lut` 重定向、`'LUT1'` 56 B UIPC 帧、DMM `0x62A` 物理地址映射、`MLUT_CONFIG_ENABLE` 124 B 非均匀网格 DMA、VSYNC 路由与 S-Log3 尾帧 `a9` 排空保护 |
+| 专题文档 | 核心覆盖内容 | 对应公开源码 |
+| --- | --- | --- |
+| [1. AP/CP 协议、零 UXC 菜单注入与模式隔离](ap-cp-protocol-and-menu.md) | `appFw.so` 零 UXC 动态菜单注册（`menu 1567`）、`State` 布局、`0x4000` 尾字节标记（`0xA6/0xA7/0xA8`）、照片模式与直接录像（Direct Rec）隔离、`0x4063/0x40A2` 延迟恢复状态机 | [ap_ext_menu.c](../../src/ap/ap_ext_menu.c) · [hs4k_menu_format.S](../../src/ap/hs4k_menu_format.S) |
+| [2. CP `0x5002` SplitEE 双路管线与呼吸效应补偿](cp-splitee-pipeline.md) | `k60_split5002_build` / `bind` ABI、私有 16 KB 栈、`4352×2904` 中间画布、L2 主描述符（`0xBF5EC8/0xBF6A80`）补齐、PFR DMM 扩容、Pin 0–3 分发与 SplitEE 坏点重投影 | [hs4k_splitee.c](../../src/cp/hs4k_splitee.c) · [hs4k_pipeline.c](../../src/cp/hs4k_pipeline.c) · [hs4k_ddx.c](../../src/cp/hs4k_ddx.c) |
+| [3. 3.5K Open Gate（3456×2304）六环全链路](open-gate-3k5.md) | RC 3:2 比例旁路、`libmpr.so` / `M01.XML` 尺寸传递、`/dev/mem` 运行期 `AV-CAM.BIN` 16 处幂等热补丁、ZPD 65×31 原地扩展与后屏触摸跟踪框 `sub_1297E8` 精确映射 | [ap_ext_menu.c](../../src/ap/ap_ext_menu.c) · [plans/](../../src/ap/plans/) · [hs4k_pipeline.c](../../src/cp/hs4k_pipeline.c) |
+| [4. 原生 17³ VFX MLUT 硬件 3D-LUT 驱动](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA 解锁、`/setting/lut` 重定向、`'LUT1'` 56 B UIPC 帧、DMM `0x62A` 物理地址映射、`MLUT_CONFIG_ENABLE` 124 B 非均匀网格 DMA、VSYNC 路由与 S-Log3 尾帧 `a9` 排空保护 | [ap_lut_uipc.c](../../src/ap/ap_lut_uipc.c) · [vfx_mlut.c](../../src/cp/vfx_mlut.c) |
+
+---
+
+## 双核总体架构图
+
+```mermaid
+flowchart TB
+    subgraph AP["AP: Linux / AArch64 (appFw.so + libmpr.so)"]
+        M["零 UXC 动态菜单 (menu 1567)"]
+        ISO["照片/直接录像隔离 & 延迟恢复"]
+        MPR["libmpr.so + M01.XML 3:2 同步"]
+        AVP["/dev/mem 幂等热补丁 AV-CAM.BIN"]
+        LUTAP["LUT 菜单/HAITA + /setting/lut + S-Log3 ISP"]
+        M --> ISO
+        M --> MPR
+        M --> AVP
+    end
+
+    subgraph IPC["跨核通信与共享内存"]
+        CMD4000["0x4000 尾字节令牌 (0xA6 / 0xA7 / 0xA8)"]
+        CMD4063["0x4063 / 0x40A2 / 0x4029 / 0x4056"]
+        UIPC["'LUT1' 56 B UIPC (QID 0x92AE085A) + DMM 0x62A"]
+    end
+
+    subgraph CP["CP: RTOS / ARM Thumb-2 (CPAPP-B.BIN)"]
+        BOOT["启动搬运器 -> .text (7712 B) + .stream (15344 B)"]
+        SPLIT["0x5002 SplitEE 双路构造 + L2 主描述符"]
+        BPC["SplitEE 本机坏点重投影 + 缓存失效"]
+        OG["3.5K OG 几何 + ZPD 65x31 + 触摸跟踪映射"]
+        MLUT["Task 160 + DMAC-5 + 124 B 网格 DMA + VSYNC 路由"]
+        SPLIT --> BPC
+        SPLIT --> OG
+        OG --> MLUT
+    end
+
+    ISO --> CMD4000
+    ISO --> CMD4063
+    LUTAP --> CMD4063
+    LUTAP --> UIPC
+    CMD4000 --> SPLIT
+    CMD4063 --> SPLIT
+    CMD4063 --> MLUT
+    UIPC --> MLUT
+```
 
 ---
 

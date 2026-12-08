@@ -6,7 +6,22 @@ This guide explains how `appFw.so` injects the standalone **Extended Format** su
 
 ---
 
-## 1. Zero-UXC Dynamic Menu Injection
+## 1. Zero-UXC Menu Injection & Cross-Core Process Flow
+
+```mermaid
+flowchart LR
+    INIT["Menu Factory Init (0x17379B0)"] --> BUILD["Build menu=1567 / rows 5593..5596 @ ext_state (0x8F60000)"]
+    BUILD --> REG["Register into Movie Image Quality via 7 Stock Tables"]
+    REG --> USER["User Selects Extended Format (4K Full / 3.5K OG / 3.5K HD)"]
+    USER --> CHK{"ext_is_movie_mode() ? (Movie Dial && !DirectRec)"}
+    CHK -- "No (Photo / DirectRec / S&Q)" --> STOCK["Keep Stock Format & Stock Log (selected=0)"]
+    CHK -- "Yes (Movie)" --> LAZY["Lazy Restore: ext_active_movie_or_restore()"]
+    LAZY --> W1["Send 0x4063 / 0x40A2=Uncropped & 0x40A3=0"]
+    W1 --> W2["Send 0x4000 + Tail Token (0xA6 / 0xA7 / 0xA8)"]
+    W2 --> CP["CP Captures Token -> Bump mode_epoch -> Enter 0x5002"]
+```
+
+### Implementation Details
 
 Rather than unpacking and rebuilding Sony's large UXC menu resources, `appFw.so` registers a standalone menu page purely at runtime:
 

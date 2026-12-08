@@ -1,0 +1,338 @@
+{
+  "name": "opengate_ap_libmpr_iso_35k",
+  "description": "Zero-flash libmpr.so (im.elf) flag-gated 3.5K Open Gate (3456x2304 main + 1728x1152 HEVC / 1152x768 AVC 3:2 proxy) recording, MP4 muxer width/profile/pasp acceptance, NRT XML layout, XavcsMovieReader 3:2 playback width/pb_wh publication (+0x45EE84), and playback validation. Native table rows stay untouched.",
+  "domain": "ap_user",
+  "comm": "im.elf",
+  "module": "libmpr.so",
+  "guards": [
+    {
+      "va": "0x2d3330",
+      "expected": "01000000000f7008",
+      "note": "g_videoParamComb[5] stays stock 3840x2160"
+    },
+    {
+      "va": "0x2d3360",
+      "expected": "01000000000f7008",
+      "note": "g_videoParamComb[7] stays stock 3840x2160"
+    },
+    {
+      "va": "0xd2b70",
+      "expected": "609a0139",
+      "note": "Invariant instruction before paired width/height hooks"
+    },
+    {
+      "va": "0xd2e50",
+      "expected": "609a0139",
+      "note": "Invariant instruction before paired width/height hooks"
+    },
+    {
+      "va": "0xd6868",
+      "expected": "600e01b9000380d20007009b",
+      "note": "SetMediaProfileClipInfoParam before 0x0d6874"
+    },
+    {
+      "va": "0xd6a14",
+      "expected": "5fa4fe97fa02158b80008052",
+      "note": "SetMediaProfileClipInfoParam proxy snprintf before 0x0d6a20"
+    },
+    {
+      "va": "0x222b64",
+      "expected": "e503022a04018052",
+      "note": "MP4 header case 0xB (AVC Proxy 720p) before 0x222b6c"
+    },
+    {
+      "va": "0x222be0",
+      "expected": "07e0815228668c52",
+      "note": "MP4 header 4K width/fourcc anchor"
+    },
+    {
+      "va": "0x222cdc",
+      "expected": "e503022a44018052",
+      "note": "MP4 header case 6 (HEVC Proxy 1080p) before 0x222ce4"
+    },
+    {
+      "va": "0x2228a8",
+      "expected": "1fc02171c0030054",
+      "note": "hevc_level_chk anchor"
+    },
+    {
+      "va": "0x245880",
+      "expected": "3fc0217100030054",
+      "note": "hevc_pb_key: cmp w1, #0x870; b.eq #0x2458e4"
+    },
+    {
+      "va": "0x224f68",
+      "expected": "01e08152010ea1721f00016b",
+      "note": "libXavcMp4 packed W/H validator"
+    },
+    {
+      "va": "0x182f24",
+      "expected": "e1179f1a0000010ac0035fd6",
+      "note": "CompareResolution shared epilogue"
+    },
+    {
+      "va": "0x1181dc",
+      "expected": "61120191801e41b9c795fd97",
+      "note": "sub_117DA8 after 0x1181D8 NRT VideoLayout hook"
+    },
+    {
+      "va": "0x2ddac0",
+      "expected": "52454354004f544845525300",
+      "note": "rodata anchor before 0x2DDACC aspectRatio 512:389 slot"
+    }
+  ],
+  "patches": [
+    {
+      "kind": "cave",
+      "va": "0x2e9e50",
+      "old": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "new": "600b4079a10b00b021804eb9a101003421031f323f1c00716100005400b08152c0035fd63f1b00716100005400d88052c0035fd63f2f00714100005400908052c0035fd6600f4079a10b00b021804eb9a101003421031f323f1c00716100005400208152c0035fd63f1b00716100005400908052c0035fd63f2f00714100005400608052c0035fd6010c40790008407902031f325f1c0071c1000054a20b00b042804eb9620000340120815200b08152c0035fd6410b4079a20b00b042804eb9020100341f1b00716100005401d88052c0035fd61f2f00714100005401908052c0035fd6400f4079a20b00b042804eb9020100341f1b00716100005400908052",
+      "note": "Flag-gated 3.5K Main + 3:2 Proxy width/height/MP4/NRT-XML helpers [+0x0]"
+    },
+    {
+      "kind": "cave",
+      "va": "0x2e9f50",
+      "old": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "new": "c0035fd61f2f00714100005400608052c0035fd6a80b00b008814eb9880000340620815207b081521be3fc17060e815218e3fc17bf040071e1000054a80b00b008814eb9880000340690805207d8805211e3fc170687805250e3fc17a80b00b008814eb9880000340660805207908052ede2fc17065a8052eae2fc17607e0079a20b00b042804eb982020034812241b922001f325f1c00718100005401b081520120a1720a0000143f1800718100005401d880520190a072050000143f2c0071c1000054019080520160a072613e00b961008052612a00b9c0035fd6",
+      "note": "Flag-gated 3.5K Main + 3:2 Proxy width/height/MP4/NRT-XML helpers [+0x100]"
+    },
+    {
+      "kind": "cave",
+      "va": "0x222900",
+      "old": "201040b90184415121002a71c003005400f84151",
+      "new": "202040b91f804c7100030054a80200540d000014",
+      "note": "hevc_level_chk 2304/2560 branch (50p->L5.1, >50p->L5.2, <50p->L5.0)"
+    },
+    {
+      "kind": "cave",
+      "va": "0x2ea02c",
+      "old": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "new": "00b081523f0024710003005400e081523f002871a00200543fc021716002005400008052c0035fd600f080523fe01071c001005400d880523f0012716001005400008052c0035fd600a080523f400b71c0000054009080523f000c716000005400008052c0035fd67f00006be0179f1ac0035fd601e081520140a1721f00016b60769d5401b081520120a1721f00016be0759d5401d880520190a0721f00016b80709d54019080520160a0721f00016b00709d5401c08352011ca2721f00016b60749d54c0035fd63f00247160bfad543f00287120bfad54da6dfd171f00367140bbad5401c08352d46dfd171f00367160059d541f001b7120059d541f001e71",
+      "note": "MP4 muxer & playback 3:2 Main + Proxy resolution/width/key/level checks [+0x0]"
+    },
+    {
+      "kind": "cave",
+      "va": "0x2ea12c",
+      "old": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "new": "02e8fc171f001271a0049d541f001471fee7fc173f00367180e29d543f001b7140e29d543f001e71ffeefc173f001271c0e19d543f001471fbeefc171f003671c0d49d541f001b71a0d29d5403c083528feefc171f00367160d99d5403c083527aeefc177f001271c0b39d547f0014716aedfc17a80b00902940022a09850eb93f801671d08af8173f00367141000054288bf8173f001b7141000054518bf8173f001e71e48af8173f00127141000054d48af8173f001471d18af8171f002471a0389c541f00287160389c541f00127140369c54afe1fc17",
+      "note": "MP4 muxer & playback 3:2 Main + Proxy resolution/width/key/level checks [+0x100]"
+    },
+    {
+      "kind": "data",
+      "va": "0x2ddacc",
+      "old": "3531323a33383900",
+      "new": "333a320000000000",
+      "note": "NRT aspectRatio enum 3 (\"512:389\" -> \"3:2\")"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd2b74",
+      "old": "600b4079",
+      "new": "b75c0894",
+      "note": "enc_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd2b7c",
+      "old": "600f4079",
+      "new": "c65c0894",
+      "note": "enc_h"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd2e54",
+      "old": "600b4079",
+      "new": "ff5b0894",
+      "note": "enc_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd2e5c",
+      "old": "600f4079",
+      "new": "0e5c0894",
+      "note": "enc_h"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd6874",
+      "old": "010c4079",
+      "new": "994d0894",
+      "note": "clip_hw"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd6a20",
+      "old": "410b4079",
+      "new": "394d0894",
+      "note": "clip_proxy_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd6a30",
+      "old": "400f4079",
+      "new": "414d0894",
+      "note": "clip_proxy_h"
+    },
+    {
+      "kind": "hook",
+      "va": "0x1181d8",
+      "old": "607e0079",
+      "new": "7d470794",
+      "note": "nrt_layout"
+    },
+    {
+      "kind": "hook",
+      "va": "0xd6878",
+      "old": "00084079",
+      "new": "1f2003d5",
+      "note": "clip_hw_nop"
+    },
+    {
+      "kind": "hook",
+      "va": "0x222bdc",
+      "old": "060e8152",
+      "new": "e21c0314",
+      "note": "MP4 case 5/7 flag adapter"
+    },
+    {
+      "kind": "hook",
+      "va": "0x222ce4",
+      "old": "06878052",
+      "new": "a81c0314",
+      "note": "MP4 case 6 (HEVC Proxy) 3:2 flag adapter"
+    },
+    {
+      "kind": "hook",
+      "va": "0x222b6c",
+      "old": "065a8052",
+      "new": "101d0314",
+      "note": "MP4 case 0xB (AVC Proxy) 3:2 flag adapter"
+    },
+    {
+      "kind": "hook",
+      "va": "0x182f10",
+      "old": "001c8252",
+      "new": "479c0514",
+      "note": "resolution"
+    },
+    {
+      "kind": "hook",
+      "va": "0x182f30",
+      "old": "3fc02171",
+      "new": "3f9c0514",
+      "note": "resolution"
+    },
+    {
+      "kind": "hook",
+      "va": "0x182f40",
+      "old": "3fe01071",
+      "new": "459c0514",
+      "note": "res_1080"
+    },
+    {
+      "kind": "hook",
+      "va": "0x182f60",
+      "old": "3f400b71",
+      "new": "459c0514",
+      "note": "res_720"
+    },
+    {
+      "kind": "hook",
+      "va": "0x224f98",
+      "old": "01c08352",
+      "new": "42140314",
+      "note": "packed"
+    },
+    {
+      "kind": "hook",
+      "va": "0x245860",
+      "old": "01c08352",
+      "new": "2a920214",
+      "note": "key_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0x245888",
+      "old": "021c8252",
+      "new": "1b920214",
+      "note": "key"
+    },
+    {
+      "kind": "hook",
+      "va": "0x224164",
+      "old": "1f001e71",
+      "new": "ed170314",
+      "note": "mp4_track_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0x224150",
+      "old": "1f001471",
+      "new": "f8170314",
+      "note": "mp4_track_w_lo"
+    },
+    {
+      "kind": "hook",
+      "va": "0x225d78",
+      "old": "3f001e71",
+      "new": "f2100314",
+      "note": "mp4_pasp_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0x225d64",
+      "old": "3f001471",
+      "new": "fd100314",
+      "note": "mp4_pasp_w_lo"
+    },
+    {
+      "kind": "hook",
+      "va": "0x225bb4",
+      "old": "03c08352",
+      "new": "6d110314",
+      "note": "mp4_prof_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0x225b70",
+      "old": "03c08352",
+      "new": "84110314",
+      "note": "mp4_prof_w_422"
+    },
+    {
+      "kind": "hook",
+      "va": "0x225740",
+      "old": "7f001471",
+      "new": "94120314",
+      "note": "mp4_prof_w_avc"
+    },
+    {
+      "kind": "hook",
+      "va": "0x10ccec",
+      "old": "3f801671",
+      "new": "2d750714",
+      "note": "reader_entry"
+    },
+    {
+      "kind": "hook",
+      "va": "0x10cd5c",
+      "old": "3f001e71",
+      "new": "16750714",
+      "note": "reader_w"
+    },
+    {
+      "kind": "hook",
+      "va": "0x10cd24",
+      "old": "3f001471",
+      "new": "2c750714",
+      "note": "reader_w_lo"
+    },
+    {
+      "kind": "hook",
+      "va": "0x2228b0",
+      "old": "021c8252",
+      "new": "4e1e0314",
+      "note": "level"
+    }
+  ]
+}

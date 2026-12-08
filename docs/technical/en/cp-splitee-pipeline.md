@@ -6,7 +6,25 @@ This guide covers how `CPAPP-B.BIN` (ARM Thumb-2, `VA = file_offset + 0x108000`)
 
 ---
 
-## 1. Resident Memory Layout
+## 1. `0x5002` SplitEE Pipeline Architecture
+
+```mermaid
+flowchart TD
+    TOK["AP 0x4000 Token (0xA6 / 0xA7 / 0xA8)"] --> EQ["0x449902 Equivalence Guard (Force Rebuild on Token Change)"]
+    EQ --> STK["Private 16 KB Stack: k60_split5002_build()"]
+    STK --> BLDR["Call Stock Dual Builder 0x6CCDBF -> config[0..1]"]
+    BLDR --> L2["Populate L2 Main Descriptors (+4 = 0xBF5EC8 / 0xBF6A80)"]
+    L2 --> RECONF["Breathing Comp / Zoom Rect Reconfig (0x6CE7A2 Reads +0x250)"]
+    L2 --> BIND["k60_split5002_bind() -> Bind Parent Controller (0x11CC B)"]
+    BIND --> CANVAS["Left/Right SplitEE Merge -> 4352x2904 Intermediate Canvas"]
+    BPC["Per-Body Factory/User Defect Table -> SplitEE Re-Projection + Cache Invalidate"] --> CANVAS
+    CANVAS --> RC["RC Scale Output (3840x2160 / 3456x2304 / 1920x1080)"]
+    RC --> DMM["PFR DMM Dual-Slot Expansion (0x25B480 -> 0x303600 @ 0xAFF302)"]
+    DMM --> PIN0["Pin 0 Main Rec (unit 729, 13,271,040 B Checked)"]
+    DMM --> PIN13["Pin 1/2/3 Live View (LCD / EVF / HDMI / Proxy / UVC)"]
+```
+
+## 2. Resident Memory Layout
 
 CP patches live in two verified zero-initialized regions:
 - **`.text` bridges (`0x10441E0..0x1046000`, `7,712 B`, currently `4,540 B` used)**: Loaded via boot helper (`0x1044110..0x10441E0`), hosting Thumb-2 `BL`/`B` hook trampolines.

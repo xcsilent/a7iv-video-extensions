@@ -6,6 +6,25 @@ The CXD90057 SoC includes a hardware **17×17×17 RGB 3D-LUT engine (VFX MLUT)**
 
 ---
 
+## 0. Native 17³ VFX MLUT End-to-End Process Architecture
+
+```mermaid
+flowchart TD
+    SD["SD Card /PRIVATE/SONY/PRO/LUT/*.cube"] --> STOR["AP Persistent Import -> /setting/lut (Redirected from /usr/data/lut)"]
+    STOR --> DMM["Load DMM 0x62A: 48,000 B (17^3 Table) + 124 B (Non-Uniform Grid)"]
+    MENU["AP Menu Unlock (menu_col=19 / 11 HAITA / PPLUT1-4)"] --> ISP["S-Log3 ISP Sync: DRO=OFF, CL=OFF, Base ISO=800 (0x4029)"]
+    DMM --> UIPC["AP Sends 56 B 'LUT1' UIPC (QID 0x92AE085A)"]
+    UIPC --> T160["CP Task 160 + DMAC-5 (Clear Disable Byte 0x0143C9F5)"]
+    T160 --> STEP1["1. DMA 48,000 B LUT Table"]
+    STEP1 --> STEP2["2. Load Look Template (incl. Look 5 SG3CTOSG3)"]
+    STEP2 --> STEP3["3. MLUT_CONFIG_ENABLE (0x4C334443): DMA 124 B -> MLUT+0x400 + Enable"]
+    STEP3 --> VSYNC["Per-VSYNC Output Routing: k60_mlut_frame_apply()"]
+    ISP --> VSYNC
+    VSYNC --> LOG["Log Mode: Out0 Pure S-Log3 | Out1..3 LUT Monitor"]
+    VSYNC --> PPLUT["PPLUT1-4: Out0..3 Baked Direct Output"]
+    VSYNC --> DRAIN["Drain Hold (drain_hold): Follow Per-Frame a9[0..3] Until Empty"]
+```
+
 ## 1. AP Unlock: Menus, HAITA & `/setting/lut` Storage
 
 - **Menu & HAITA Tables**: Enables 9 LUT menu descriptors, 33 option rows (`menu_col = 19`), 11 HAITA availability entries (with `PPLUT1–4` bounds guards), and exposes `PPLUT1–PPLUT4` (`VA 0x4AB7CBC..0x4AB7CBF`).

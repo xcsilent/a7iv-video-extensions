@@ -1,0 +1,743 @@
+"""Compile D2 and exercise linked Thumb profiles; native hardware calls are fixtures."""
+import json
+from pathlib import Path
+import struct
+import sys
+
+from unicorn import UC_HOOK_CODE
+from unicorn import arm_const as arm
+from test_hs4k_cp import load_cp_uc, WIRES, B, C, MODE_PLAN, DESIRED_STATE
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools/hs4k/cp'))
+from build_hs4k_cp import build_cp, PROFILES_BUILD
+
+
+def check_tracking_frame(mu, call, publish, select):
+    # Replay the LCD/EVF geometry and target from the 20261205_134453 capture.
+    # Supply the ring slots at their accessors. Run the actual eligibility,
+    # geometry and draw dispatch instructions up to the renderer.
+    widget, layout, message, target = 0x2050000, 0x2052000, 0x2052200, 0x2052400
+    draws = []
+
+    def intercept(uc, pc, _size, result):
+        if pc == 0x5AFBA8:
+            draws.append(pc)
+        uc.reg_write(arm.UC_ARM_REG_R0, result)
+        uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+
+    hooks = [mu.hook_add(UC_HOOK_CODE, intercept, result, begin=pc, end=pc)
+             for pc, result in ((0x5B4E90, layout), (0x5B0A84, message), (0x5B5040, target),
+                                (0x5AFBA8, 0), (0x5AFDB8, 0))]
+    for index, (width, height) in enumerate(((720, 480), (1280, 960), (720, 480))):
+        mu.mem_write(layout + 40 + 8 * index, struct.pack('<4H', 0, 0, width, height))
+        mu.mem_write(layout + 80 + 2 * index, struct.pack('<H', width))
+        mu.mem_write(layout + 90 + 2 * index, struct.pack('<H', height))
+    full_lcd = (0, 0, 720, 480)
+    movie_lcd = (0, 38, 720, 404)
+    mu.mem_write(layout + 8, struct.pack('<4H', 0, 120, 1280, 720))
+    mu.mem_write(layout + 16, struct.pack('<4H', *full_lcd))
+    msg = struct.pack('<5I', 0x612B5100, 1, 4, 0, 0)
+    mu.mem_write(message, msg)
+    mu.mem_write(target + 280, struct.pack('<4H', 330, 124, 48, 48))
+    mu.mem_write(target + 292, b'\x01')
+    mu.mem_write(target + 300, b'\x01')
+
+    def gate(output):
+        mu.mem_write(widget + 30, struct.pack('<H', output))
+        return call(0x1297E8, widget)
+
+    try:
+        for tag in (0xA7, 0xA6, 0xA8, 0):
+            publish(tag)
+            assert select() == (0 if tag else 0x1234)
+            mu.mem_write(layout, struct.pack('<4H', *full_lcd))
+            assert gate(1) == int(tag == 0xA7)
+            call(0x5AFB02, widget, 0)
+            assert len(draws) == int(tag == 0xA7)
+            draws.clear()
+            assert gate(2) == 1  # native EVF row
+            assert gate(8) == 0  # HDMI with identical full rectangle must remain native
+            mu.mem_write(layout, struct.pack('<4H', *movie_lcd))
+            assert gate(1) == 1  # including OG during a layout transition
+            mu.mem_write(layout, struct.pack('<4H', 0, 16, 720, 448))
+            assert gate(1) == 0  # unrelated layout still fails
+        assert bytes(mu.mem_read(message, len(msg))) == msg
+    finally:
+        for hook in hooks:
+            mu.hook_del(hook)
+
+
+def verify_image(directory):
+    mu, meta, _, syms = load_cp_uc(directory)
+    assert meta['protocol_build'] == hex(PROFILES_BUILD)
+    assert len(meta['format_profiles']) == 3
+    assert int(meta['stream_va'], 16) + meta['stream_reserved_bytes'] == 0x1568000
+    stop, stack, message = 0x207F000, 0x2060000, 0x2068000
+    context, source, owner = B + 0xDC8, B + 0xDE8, 0x143F724
+    changed, bad_q, native_63214e_calls = [False], [False], [0]
+    real_446d7c = [False]
+    native_629a9a_calls, native_62827e_calls = [0], [0]
+    pb_rect_buf = 0x206E000
+    pb_vdf_ctx, pb_vdf_vt, pb_vdf_get_rect = 0x206E100, 0x206E200, 0x206E800
+    heap = [0x2010000]
+    mu.mem_map(0x2C00000, 0x100000)
+    mu.reg_write(arm.UC_ARM_REG_C1_C0_2, 0xF00000)
+    mu.reg_write(arm.UC_ARM_REG_FPEXC, 0x40000000)
+
+    def put(a, v):
+        mu.mem_write(a, struct.pack('<I', v & 0xFFFFFFFF))
+
+    def get(a):
+        return struct.unpack('<I', mu.mem_read(a, 4))[0]
+
+    def call(at, *args, end=None):
+        at = syms[at] if isinstance(at, str) else at
+        for i, v in enumerate(args[:4]):
+            mu.reg_write(getattr(arm, f'UC_ARM_REG_R{i}'), v)
+        if len(args) > 4:
+            mu.mem_write(stack, struct.pack(f'<{len(args)-4}I', *args[4:]))
+        mu.reg_write(arm.UC_ARM_REG_SP, stack)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(at | 1, end or stop, count=2000000)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == (end or stop), hex(mu.reg_read(arm.UC_ARM_REG_PC))
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == stack
+        return mu.reg_read(arm.UC_ARM_REG_R0)
+
+    def ret(v=0):
+        mu.reg_write(arm.UC_ARM_REG_R0, v)
+        mu.reg_write(arm.UC_ARM_REG_PC, mu.reg_read(arm.UC_ARM_REG_LR))
+
+    def native(uc, pc, _size, _data):
+        r0, r1, r2 = (uc.reg_read(getattr(arm, f'UC_ARM_REG_R{i}')) for i in range(3))
+        if pc == 0x580498:
+            p = heap[0]
+            heap[0] += (r0 + 7) & ~7
+            ret(p)
+        elif pc == 0xA1C916:
+            out = get(uc.reg_read(arm.UC_ARM_REG_SP) + 12)
+            mu.mem_write(out, bytes(0xF0))
+            for off, val in ((0, 0x5002), (12, 3), (20, 2), (24, 2), (0x7C, 7)):
+                put(out + off, val)
+            ret()
+        elif pc == 0x42FEB4:
+            put(MODE_PLAN, 0x5002)  # stock 5002 must remain unbound
+            put(MODE_PLAN + 0x44, 0)
+            ret(0x1234)
+        elif pc == 0x63214E:
+            assert uc.reg_read(arm.UC_ARM_REG_SP) % 8 == 0
+            native_63214e_calls[0] += 1
+            ret(0)
+        elif pc == 0xA1E49A:
+            # Native cp_AreModePlansEquivalentForReuse returns 1 when mode IDs match
+            ret(1 if get(r0) == get(r1) else 0)
+        elif pc == 0x629A9A:
+            native_629a9a_calls[0] += 1
+            ret(0)
+        elif pc == 0x62827E:
+            native_62827e_calls[0] += 1
+            # Simulate sub_1E4E90 computing LCD rect based on MEMORY[0x150AB78]
+            p = mu.mem_read(0x150AB78, 1)[0]
+            rect = (0, 0, 640, 480) if p == 1 else (0, 60, 640, 360)
+            mu.mem_write(pb_rect_buf, struct.pack('<4H', *rect))
+            ret(0)
+        elif pc == pb_vdf_get_rect:
+            ret(pb_rect_buf)
+        elif pc in (0x304558, 0xA316B8, 0xA1FAE0, 0x431158):
+            ret()
+        elif pc == 0x4394A8:
+            ret(4)
+        elif pc == 0xACC4D8:
+            ret(0x80020002)
+        elif pc == 0x585FB8:
+            mu.mem_write(r0, bytes(mu.mem_read(r1, r2)))
+            if changed[0]:
+                put(syms['k60_full_format_desired'], get(syms['k60_full_format_desired']) + 8)
+            ret(r0)
+        elif pc == 0x4455A4:
+            # CPU geometry is real; hardware selection is supplied separately.
+            wh = call_nested_wh(source)
+            mu.mem_write(r1, bytes(80))
+            put(r1, 1)
+            put(r1 + 72, wh ^ (1 if bad_q[0] else 0))
+            ret()
+        elif pc == 0x446D7C and not real_446d7c[0]:
+            mu.mem_write(r1, b'\x01' + bytes(127))
+            put(context + 0xB3C, call_nested_wh(source))
+            put(context + 0xB48, 2)
+            ret()
+        elif pc == 0x4311F0:
+            mu.mem_write(owner + 0x4BC, bytes(mu.mem_read(source + 0xF0, 348)))
+            for off, val in ((0, 0xD34CB4), (4, 1), (0x4B8, 0x5002), (0x11A0, 3),
+                             (0x1204, 2), (0x1208, 2), (0x8F4, 1), (376, 729)):
+                put(owner + off, val)
+            put(context + 0xB3C, call_nested_wh(source))
+            put(context + 0xB48, 2)
+            ret(owner + 0x460)
+
+    # Reading the format_token in a native fixture avoids recursive emu_start.
+    def call_nested_wh(_plan):
+        token = get(get(syms['k60_stream_bound']) + 24608)
+        return {2: 0x08700F00, 3: 0x09000D80, 4: 0x04380780}[token & 7]
+
+    mu.hook_add(UC_HOOK_CODE, native)
+    for off, val in ((0, B), (12, context), (16, B + 0x2520), (92, B + 0x4C70)):
+        put(C + off, val)
+    put(B + 0x19F4, 7 << 18)
+    args = (C, 11, 22, 0, 0, 0, 0, 0, 0, 0, MODE_PLAN)
+
+    def publish(tag, copy_site=0x7D50FA, mutate=None, rate=0):
+        wire = bytearray(WIRES['full60'])
+        wire[19] = tag
+        wire[9] = rate
+        if mutate is not None:
+            wire[mutate] = 0xFF
+        mu.mem_write(message, bytes(wire))
+        if mutate is None:
+            call(0x3042E8, message)
+        else:
+            put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~7) + 9)
+            call('k60_full_format_commit', message)
+        call(copy_site, B, DESIRED_STATE, 0xD14, end=copy_site + 4)
+        put(B + 0x11A4, get(DESIRED_STATE + 0x28))
+
+    def select():
+        return call('k60_stream_select', *args)
+
+    for vtable in (0xBF1F88, 0xBF2070, 0xBF2154):
+        assert get(vtable + 0x78) == 0x6C9145
+    for vtable in (0xBF2784, 0xBF2838):
+        assert get(vtable + 0x78) == syms['k60_stream_query'] | 1
+    lv, lv_req = 0x2040000, 0x2041000
+    put(lv, 0xBF1F88)
+    put(lv + 0x144, 0x2042000)
+    put(lv_req + 0x20, 0x5002)
+    assert call(get(get(lv) + 0x78) & ~1, lv, lv_req, 0) == 1
+
+    # Begin preserves original STRD and NZCV for the following BHI.
+    mu.reg_write(arm.UC_ARM_REG_R8, DESIRED_STATE)
+    mu.reg_write(arm.UC_ARM_REG_R5, 0x1234)
+    mu.reg_write(arm.UC_ARM_REG_CPSR, 0xA80F003F)
+    call('k60_full_format_begin', 99, 3)
+    assert get(DESIRED_STATE + 0x28) == 3 and get(DESIRED_STATE + 0x2C) == 0x1234
+    assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF8000000 == 0xA8000000
+    assert get(syms['k60_full_format_desired']) & 7 == 1
+    call(0x7D50FA, B, DESIRED_STATE, 0xD14, end=0x7D50FE)
+    assert get(syms['k60_full_format_snapshot']) == 0
+
+    for tag in (0, 0xA5, 0xA9, 0xFF):
+        publish(tag)
+        assert select() == 0x1234
+        assert call('k60_profile_plan_wh', MODE_PLAN) == 0
+    for off in (0, 2, 3, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18):
+        publish(0xA7, mutate=off)
+        assert select() == 0x1234
+    for site in (0x7D50FA, 0xA21E3A):
+        changed[0] = True
+        publish(0xA6, site)
+        assert get(syms['k60_full_format_snapshot']) == 0 and select() == 0x1234
+    changed[0] = False
+    publish(0xA6)
+    put(B + 0x19F4, 1 << 18)
+    assert select() == 0x1234
+    put(B + 0x19F4, 7 << 18)
+
+    policy = json.loads((ROOT / 'analysis/results/cp/video5002_stage2_actual_output_review.json').read_text('utf-8'))['cases'][0]['policy_inputs']
+    request = bytearray(348)
+    struct.pack_into('<I', request, 0x20, 0x5002)
+    request[0x30:0x32] = bytes.fromhex(policy['source80_hex'])[52:54]
+    request[0x48:0x6E] = bytes.fromhex(policy['source80_hex'])[:38]
+    request[0x6E:0x94] = bytes.fromhex(policy['signal92_hex'])[:38]
+    put(0x123DCF4, 100)
+    put(0x123DCF8, 100)
+    put(0x143C7C0, 729)
+    results = []
+    for tag, wh in ((0xA6, 0x08700F00), (0xA7, 0x09000D80), (0xA8, 0x04380780), (0xA6, 0x08700F00)):
+        publish(tag, rate=1 if len(results) == 3 else 0)
+        assert select() == 0
+        st = get(syms['k60_stream_bound'])
+        # Fixed offsets derived from C layout; family/diag ABI remains fixed.
+        assert get(st + 56) == 24712
+        assert call('k60_profile_plan_wh', MODE_PLAN) == wh
+        mu.mem_write(source, bytes(mu.mem_read(MODE_PLAN, 0xF0)))
+        mu.mem_write(source + 0xF0, bytes(request))
+        put(context + 0x77C, 1)
+        for site, reg, offset in ((0x431890, arm.UC_ARM_REG_R11, 0x80), (0x4456B4, arm.UC_ARM_REG_R6, 0x88)):
+            table = 0x206A000
+            put(table + offset, 0x11223344)
+            for plan, expected in ((source, wh), (0x206B000, 0x11223344)):
+                mu.reg_write(reg, plan)
+                mu.reg_write(arm.UC_ARM_REG_CPSR, 0xA80F003F)
+                assert call(site, table, end=site + 4) == expected
+                assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF80F0000 == 0xA80F0000
+        assert call('k60_full_output_selector', source) == 3
+        expected_aspect = 2 if tag == 0xA7 else 7
+        assert call('k60_calcrc_aspect', source) == expected_aspect
+        for site, result_reg in ((0x445DE6, arm.UC_ARM_REG_R3), (0x445E72, arm.UC_ARM_REG_R0)):
+            mu.reg_write(arm.UC_ARM_REG_R10, source)
+            mu.reg_write(arm.UC_ARM_REG_CPSR, 0xA80F003F)
+            call(site, end=site + 4)
+            assert mu.reg_read(result_reg) == expected_aspect
+            assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF80F0000 == 0xA80F0000
+        put(0x206B000, 0x5002)
+        put(0x206B07C, 9)
+        assert call('k60_calcrc_aspect', 0x206B000) == 9
+        put(0x143C7BC, 0xDEADBEEF)  # external mutable RAM cannot choose the profile
+        assert call('k60_rc_prepare_bound', C, context + 0xAE4) == 0
+        assert get(context + 0xAE4 + 72) == wh
+        bad_q[0] = True
+        assert call('k60_rc_prepare_bound', C, context + 0xAE4) != 0
+        bad_q[0] = False
+        assert call('k60_rc_prepare_bound', C, context + 0xAE4) == 0
+        assert call('k60_preflight_channels', C, context + 0xB34) == 0
+        assert call('k60_stream_prepare', owner, 0) == owner + 0x460
+        assert get(st + 24076) == 1, hex(get(st + 16))
+        assert get(context + 0xB3C) == wh
+        sp = 0x2C80000
+        config, argv, desc = sp + 40, sp - 56, owner + 0x180
+        for off, val in ((0, 0), (4, C), (8, config), (12, sp + 39)):
+            put(argv + off, val)
+        for off, val in ((0, 1), (4, 1), (8, 729), (16, 0x1000), (24, 13271040)):
+            put(desc + off, val)
+        for off, val in ((20, desc), (0x44, wh), (0x4C, wh), (0x54, 2), (0x58, 1), (0x84, 1)):
+            put(config + off, val)
+        assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 2
+        # Same-profile re-select while active must reuse cleanly (no epoch bump, equiv == 1)
+        ep_before = get(st + 20)
+        publish(tag, rate=1 if len(results) == 3 else 0)
+        assert select() == 0
+        assert get(st + 20) == ep_before
+        assert call(0x449902, source, MODE_PLAN, end=0x449906) == 1
+        # Intra-Extended-Format switch while slot is still ready: must succeed, bump epoch,
+        # break plan equivalence (0x449902 -> 0), and keep draining old slot's metadata valid!
+        next_tag = 0xA8 if tag != 0xA8 else 0xA7
+        next_wh = {0xA6: 0x08700F00, 0xA7: 0x09000D80, 0xA8: 0x04380780}[next_tag]
+        publish(next_tag)
+        assert select() == 0
+        assert get(st + 20) == ep_before + 2
+        assert call('k60_profile_plan_wh', source) == next_wh
+        assert call(0x449902, source, MODE_PLAN, end=0x449906) == 0
+        assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 2
+        put(config + 0x4C, wh ^ 1)
+        assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 1
+        work = 0x206C000
+        mu.mem_write(work, bytes(80))
+        put(work, owner)
+        # Old slot was prepared for ep_before while mode_epoch bumped -> clean finish (4)
+        assert call('k60_stream_execute', work) == 4
+        assert call('k60_stream_clear', owner) == 0x80009201
+        put(owner + 4, 0)
+        assert call('k60_stream_clear', owner) == 0
+        assert get(st + 24076) == 0
+        results.append(hex(tag))
+    publish(0)
+    assert select() == 0x1234
+    assert call('k60_profile_plan_wh', source) == 0
+    assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 0
+    # Both copy bridges reject every reserved protocol code.
+    for code in (0, 1, 5, 6, 7):
+        put(syms['k60_full_format_desired'], 0x100 | code)
+        call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
+        assert get(syms['k60_full_format_snapshot']) == 0
+    # Pure-CP 0x631A90 LCD 3:2 / 16:9 auto-aspect hook tests (LV + PB + photo + malformed SSYC)
+    SUB_ACC, STATE_OBJ, DESC_D, META_H = 0x206D000, 0x206D100, 0x206D200, 0x206D400
+    put(SUB_ACC + 8, STATE_OBJ)
+    mu.mem_write(0x150AB78, b'\x03')
+
+    def build_ssyc(w, h, magic=b'SSYC', etry=b'ETRY', count=2, bad_hi=0, bad_off=False, metadata_size=0x1000):
+        buf = bytearray(0x200)
+        buf[0:4] = magic
+        struct.pack_into('<II', buf, 0x0C, count, 0x20)
+        # Entry 0: type 1 (non-zero, skipped) -> next at 0x40
+        buf[0x20:0x24] = etry
+        struct.pack_into('<IIII', buf, 0x24, 1, 0x10, 0x60, 0)
+        struct.pack_into('<I', buf, 0x34, 0x40)
+        # Entry 1: type 0 -> payload at 0x80 (len 0x50 >= 0x48)
+        buf[0x40:0x44] = etry
+        struct.pack_into('<IIII', buf, 0x44, 0, 0x50, 0xFF0 if bad_off else 0x80, 0)
+        struct.pack_into('<HH', buf, 0x80 + 0x36, w, h)
+        mu.mem_write(META_H, bytes(buf))
+        mu.mem_write(DESC_D, bytes(0x20))
+        struct.pack_into('<I', desc_buf := bytearray(0x20), 0x08, 0x0097E000)
+        struct.pack_into('<II', desc_buf, 0x18, metadata_size, bad_hi)
+        mu.mem_write(DESC_D, bytes(desc_buf))
+
+    def run_631a90(bb_state, h_ptr=META_H, dev=1):
+        put(0x00F580F8, bb_state)
+        mu.mem_write(STATE_OBJ + 0xF6, b'\x00')
+        put(stack + 0x70, h_ptr)
+        put(stack + 0x60, dev)
+        saved_in = {arm.UC_ARM_REG_R4: 0x4444, arm.UC_ARM_REG_R5: 0x5555, arm.UC_ARM_REG_R6: 0x6666,
+                    arm.UC_ARM_REG_R7: 0x7777, arm.UC_ARM_REG_R8: DESC_D, arm.UC_ARM_REG_R10: SUB_ACC,
+                    arm.UC_ARM_REG_R11: 0xBBBB}
+        for r, v in saved_in.items():
+            mu.reg_write(r, v)
+        before_calls = native_63214e_calls[0]
+        call(0x631A90, 0, 0xBBBB, SUB_ACC, end=0x631A94)
+        assert native_63214e_calls[0] == before_calls + 1
+        for r, v in saved_in.items():
+            assert mu.reg_read(r) == v, (r, hex(mu.reg_read(r)), hex(v))
+        return mu.mem_read(0x150AB78, 1)[0], mu.mem_read(STATE_OBJ + 0xF6, 1)[0]
+
+    # 1) LV with 0xA7 active -> switches panel 3 -> 1 & triggers F6=1; 2nd frame doesn't spam F6
+    publish(0xA7)
+    assert select() == 0
+    put(SUB_ACC, pb_vdf_vt)
+    assert run_631a90(1, 0) == (1, 1)
+    assert run_631a90(1, 0) == (1, 0)
+    # EVF panel subsystem instance fixture: static 0x010723F0, vtable 0x00BC4978.
+    # +0xB0 image aspect, +0xCC display rect, +0xF6 force-refresh.
+    EVF_OBJ = 0x010723F0
+
+    def evf_init(rect, aspect, f6=0, vtable=0x00BC4978):
+        put(EVF_OBJ, vtable)
+        put(EVF_OBJ + 0xB0, aspect)
+        mu.mem_write(EVF_OBJ + 0xCC, struct.pack('<4H', *rect))
+        mu.mem_write(EVF_OBJ + 0xF6, bytes([f6]))
+
+    def evf():
+        return (get(EVF_OBJ + 0xB0), struct.unpack('<4H', mu.mem_read(EVF_OBJ + 0xCC, 8)),
+                mu.mem_read(EVF_OBJ + 0xF6, 1)[0])
+
+    R16, R32 = (0, 120, 1280, 720), (0, 53, 1280, 854)
+    # A live-view callback for another sink must not wake or rewrite the finder.
+    evf_init(R16, 2)
+    for dev in (1, 2, 32, 1):
+        run_631a90(1, 0, dev=dev)
+        assert evf() == (2, R16, 0)
+    publish(0xA6)
+    assert select() == 0
+    assert run_631a90(1, 0) == (3, 1)
+    assert run_631a90(1, 0) == (3, 0)
+    # 3) PB with 3456x2304 SSYC -> switches panel 3 -> 1 & triggers F6=1
+    build_ssyc(3456, 2304)
+    assert run_631a90(4, META_H) == (1, 1)
+    assert run_631a90(3, META_H) == (1, 0)
+    # 4) PB with stock 3840x2160 video -> restores panel 1 -> 3 & triggers F6=1
+    build_ssyc(3840, 2160)
+    assert run_631a90(4, META_H) == (3, 1)
+    # Zero metadata size uses the 4 KB fallback for both playback transitions.
+    build_ssyc(3456, 2304, metadata_size=0)
+    assert run_631a90(4, META_H) == (1, 1)
+    build_ssyc(3840, 2160, metadata_size=0)
+    assert run_631a90(4, META_H) == (3, 1)
+    # 5) PB with 3:2 photo (7008x4672) when panel is already 1 -> untouched (non-interference!)
+    mu.mem_write(0x150AB78, b'\x01')
+    build_ssyc(7008, 4672)
+    assert run_631a90(3, META_H) == (1, 0)
+    # 6) Malformed SSYC / ETRY / count=0 / OOB / bad_hi -> safely ignored
+    mu.mem_write(0x150AB78, b'\x03')
+    for kwargs in (dict(magic=b'BAD!'), dict(etry=b'XXXX'), dict(count=0), dict(bad_hi=1), dict(bad_off=True)):
+        build_ssyc(3456, 2304, **kwargs)
+        assert run_631a90(4, META_H) == (3, 0), kwargs
+
+    # 7) Pure-CP 0x1E59A8 (sub_1E5864) Playback LCD 3:2 / 16:9 auto-aspect tests
+    put(pb_vdf_ctx, pb_vdf_vt)
+    put(pb_vdf_vt + 0x400, pb_vdf_get_rect | 1)
+    v18_buf = 0x206E400
+    mu.mem_write(0x150AB78, b'\x03')
+
+    def run_1e59a8(bb_state, dev, src_w, src_h, init_rect=(0, 60, 640, 360)):
+        put(0x00F580F8, bb_state)
+        v18 = bytearray(152)
+        struct.pack_into('<HH', v18, 8, src_w, src_h)
+        struct.pack_into('<HH', v18, 16, src_w, src_h)
+        struct.pack_into('<4H', v18, 108, *init_rect)
+        mu.mem_write(v18_buf, bytes(v18))
+        b_629, b_628 = native_629a9a_calls[0], native_62827e_calls[0]
+        call(0x1E59A8, dev, v18_buf, 0, 0, pb_vdf_ctx, end=0x1E59AC)
+        assert native_629a9a_calls[0] == b_629 + 1
+        rect = struct.unpack('<4H', mu.mem_read(v18_buf + 108, 8))
+        return mu.mem_read(0x150AB78, 1)[0], native_62827e_calls[0] - b_628, rect
+
+    # Use the stock CP rectangle calculator in Unicorn. Alternate a stale finder
+    # request and other sinks; the global EVF object must remain byte-identical.
+    publish(0xA7)
+    assert select() == 0
+    evf_init(R16, 2)
+    evf_before = bytes(mu.mem_read(EVF_OBJ, 0x100))
+    for bb, dev, w, h, rect, expected in (
+        (1, 2, 1728, 1152, R16, R32), (2, 2, 1728, 1152, R16, R32),
+        (1, 2, 1728, 1152, R32, R32), (1, 2, 1920, 1080, R16, R16),
+        (4, 2, 1728, 1152, R16, R16), (1, 4, 1728, 1152, R16, R16),
+        (1, 32, 1728, 1152, R16, R16),
+    ):
+        assert run_1e59a8(bb, dev, w, h, rect) == (3, 0, expected)
+        assert bytes(mu.mem_read(EVF_OBJ, 0x100)) == evf_before
+    publish(0xA6)
+    assert select() == 0
+    assert run_1e59a8(1, 2, 1728, 1152, R16) == (3, 0, R16)
+
+    # PB 3.5K OG on LCD (dev=1): panel 3->1, calls sub_62827E once, reloads full 3:2 rect (0,0,640,480)
+    assert run_1e59a8(4, 1, 3456, 2304) == (1, 1, (0, 0, 640, 480))
+    # 2nd frame: panel already 1, no redundant sub_62827E call
+    assert run_1e59a8(4, 1, 3456, 2304, (0, 0, 640, 480)) == (1, 0, (0, 0, 640, 480))
+    # PB switches to 16:9 3840x2160 clip: restores panel 1->3, calls sub_62827E once, reloads letterbox rect
+    assert run_1e59a8(4, 1, 3840, 2160, (0, 0, 640, 480)) == (3, 1, (0, 60, 640, 360))
+    # HDMI (dev=4) or 16:9 Live View (bb=1, 0xA6): untouched
+    assert run_1e59a8(4, 4, 3456, 2304) == (3, 0, (0, 60, 640, 360))
+    assert run_1e59a8(1, 1, 3456, 2304) == (3, 0, (0, 60, 640, 360))
+
+    # 8) LiveView self-healing after format/rate blackout (XAVC S-I 4K / HS4K 24p <-> 3.5K OG)
+    put(pb_vdf_ctx + 8, STATE_OBJ)
+    put(STATE_OBJ + 0xB0, 2)   # image_aspect_b0 = 16:9
+    put(STATE_OBJ + 0xC4, 1)   # layout_mode_c4 = 1 (auto)
+    put(STATE_OBJ + 0xD4, 0)   # override_aspect_d4 = 0
+    mu.mem_write(STATE_OBJ + 0xF5, b'\x01')  # auto_layout_f5 = 1
+    # Enter 3.5K OG via 0x631A90 (sets *panel=1 & lcd_owned=1, simulating blackout consuming F6)
+    publish(0xA7)
+    assert select() == 0
+    assert run_631a90(1, 0) == (1, 1)
+    # First active LCD frame in sub_1E5864 still carries stale letterbox (0,38,720,404) -> self-heals!
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 38, 720, 404)) == (1, 1, (0, 0, 640, 480))
+    # Subsequent frame already full-screen -> zero redundant sub_62827E calls
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 640, 480)) == (1, 0, (0, 0, 640, 480))
+    # Exit 3.5K OG -> non-5002 (XAVC S-I 4K) via 0x631A90 (restores *panel=3 & lcd_owned=0 during blackout)
+    publish(0)
+    assert select() == 0x1234
+    assert run_631a90(1, 0) == (3, 1)
+    # First active LCD frame still carries stale 3:2 full-screen (0,0,720,480) -> self-heals to 16:9!
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 720, 480)) == (3, 1, (0, 60, 640, 360))
+    # Subsequent frame already letterboxed -> zero redundant calls
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 60, 640, 360)) == (3, 0, (0, 60, 640, 360))
+    # Photo mode (image_aspect_b0=1, 3:2) with full-screen rect -> untouched
+    put(STATE_OBJ + 0xB0, 1)
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 720, 480)) == (3, 0, (0, 0, 720, 480))
+    # Playback with patched AV-CAM.BIN (image_aspect_b0=1, native 3:2) -> keeps *panel=3 (no pillarbox!)
+    assert run_1e59a8(4, 1, 3456, 2304, (0, 0, 720, 480)) == (3, 0, (0, 0, 720, 480))
+    # Custom/PiP layout (layout_mode_c4=0) -> untouched even if 3.5K OG active
+    put(STATE_OBJ + 0xB0, 2)
+    put(STATE_OBJ + 0xC4, 0)
+    publish(0xA7)
+    assert select() == 0
+    assert run_631a90(1, 0) == (1, 1)
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 38, 720, 404)) == (1, 0, (0, 38, 720, 404))
+
+    # 9) 3.5K OG Focus Map ZPD Table 1 65x31 (0xA3C976/0xA3CC96/0xA3CC00) + IDT/SubOut2/AF aspect
+    zpd_arg = 0x206F000
+    zpd_dst = 0x2070000
+    af_c_buf = 0x206F100
+    put(0x01100DF4, af_c_buf)
+    put(af_c_buf + 0x724, 0)
+
+    def run_zpd_t1(tidx=1):
+        put(zpd_arg, tidx)
+        mu.mem_write(zpd_dst, bytes(0x900))
+        assert call(0xA3C976, zpd_dst, 0x900, zpd_arg) == 1
+        hw_cols, hw_rows, hw_y0 = struct.unpack_from('<3H', mu.mem_read(zpd_dst + 0x50, 6), 0)
+        g_ptr = call(0xA3CC96, tidx, 1)
+        g_cols, g_rows = struct.unpack_from('<HH', mu.mem_read(g_ptr + 20, 4), 0)
+        g_y0, g_id48 = get(g_ptr + 28), get(g_ptr + 48)
+        a_ptr = call(0xA3CC00, tidx, g_id48)
+        a_y0, _, a_h, a_rc, a_blk = struct.unpack_from('<5I', mu.mem_read(a_ptr + 4, 20), 0)
+        return (hw_cols, hw_rows, hw_y0), (g_cols, g_rows, g_y0, g_id48), (a_y0, a_h, a_rc >> 16, a_blk)
+
+    def run_idt_site(site, reg_name, slot_va):
+        mu.reg_write(getattr(arm, f'UC_ARM_REG_{reg_name}'), slot_va)
+        mu.reg_write(arm.UC_ARM_REG_R1, 0x11223344)
+        mu.reg_write(arm.UC_ARM_REG_R2, 0x55667788)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0x99AABBCC)
+        mu.reg_write(arm.UC_ARM_REG_R12, 0xDDEEFF00)
+        mu.reg_write(arm.UC_ARM_REG_CPSR, 0xA80F003F)
+        rc = call(site, 0xCAFEBABE, 0x11223344, 0x55667788, 0x99AABBCC, end=site + 4)
+        assert mu.reg_read(arm.UC_ARM_REG_R1) == 0x11223344
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == 0x55667788
+        assert mu.reg_read(arm.UC_ARM_REG_R3) == 0x99AABBCC
+        assert mu.reg_read(arm.UC_ARM_REG_R12) == 0xDDEEFF00
+        assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF8000000 == 0xA8000000
+        return rc
+
+    def run_af_aspect():
+        mu.reg_write(arm.UC_ARM_REG_R1, 0x22334455)
+        mu.reg_write(arm.UC_ARM_REG_R2, 0x66778899)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0xAABBCCDD)
+        mu.reg_write(arm.UC_ARM_REG_R12, 0xEEFF0011)
+        mu.reg_write(arm.UC_ARM_REG_CPSR, 0xA80F003F)
+        rc = call(0x8AA9EA, 0xDEAD0001, 0x22334455, 0x66778899, 0xAABBCCDD)
+        assert mu.reg_read(arm.UC_ARM_REG_R1) == 0x22334455
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == 0x66778899
+        assert mu.reg_read(arm.UC_ARM_REG_R3) == 0xAABBCCDD
+        assert mu.reg_read(arm.UC_ARM_REG_R12) == 0xEEFF0011
+        assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF8000000 == 0xA8000000
+        return rc
+
+    # Active 3.5K OG (0xA7) with prepared owner slot (0x5002, asp=0)
+    put(owner + 0x458, 0)
+    put(owner + 0x4B8, 0x5002)
+    # 0xA23D3E must NOT pulse 0x14B6CB0 when af_last_asp (0x126BE0C) == 0 (uninitialized)
+    put(0x0126BE0C, 0)
+    mu.mem_write(0x014B6CB0, b'\x00')
+    assert run_zpd_t1(1) == ((65, 31, 0x0100), (65, 31, 1, 0), (4294, 100980, 31, 2015))
+    assert run_zpd_t1(3) == ((65, 27, 0x1400), (65, 27, 20, 0), (25612, 58344, 27, 1755))
+    assert run_idt_site(0x44159A, 'R9', owner) == 2
+    assert run_idt_site(0x441AFC, 'R9', owner) == 2
+    assert run_idt_site(0xA23D3E, 'R5', owner) == 2
+    assert mu.mem_read(0x014B6CB0, 1)[0] == 0
+    # Transition 16:9 (2) -> 3:2 (1) pulses 0x14B6CB0=1; steady 3:2 (1->1) leaves it 0
+    put(0x0126BE0C, 2)
+    assert run_idt_site(0xA23D3E, 'R5', owner) == 2
+    assert mu.mem_read(0x014B6CB0, 1)[0] == 1
+    mu.mem_write(0x014B6CB0, b'\x00')
+    put(0x0126BE0C, 1)
+    assert run_idt_site(0xA23D3E, 'R5', owner) == 2
+    assert mu.mem_read(0x014B6CB0, 1)[0] == 0
+    assert run_af_aspect() == 2
+    assert get(af_c_buf + 0x724) == 0      # RAM *(c+0x724) stays unmutated
+
+    # Non-zero aspect or non-5002 slot passes through untouched even during 3.5K OG
+    put(owner + 0x458, 1)
+    assert run_idt_site(0x44159A, 'R9', owner) == 1
+    assert run_idt_site(0x441AFC, 'R9', owner) == 1
+    assert run_idt_site(0xA23D3E, 'R5', owner) == 1
+    put(owner + 0x458, 0)
+    non5002_slot = owner + 0x1608
+    put(non5002_slot + 0x458, 0)
+    put(non5002_slot + 0x4B8, 0x5000)
+    assert run_idt_site(0x44159A, 'R9', non5002_slot) == 0
+    assert run_idt_site(0x441AFC, 'R9', non5002_slot) == 0
+    assert run_idt_site(0xA23D3E, 'R5', non5002_slot) == 0
+    put(af_c_buf + 0x724, 1)
+    assert run_af_aspect() == 1
+    put(af_c_buf + 0x724, 0)
+
+    # 4K60 Full (0xA6), 3.5K HD (0xA8), and stock non-5002 keep native 16:9 (ZPD=1, IDT/AF=0)
+    for tag, exp_sel in ((0xA6, 0), (0xA8, 0), (0, 0x1234)):
+        publish(tag)
+        assert select() == exp_sel
+        put(0x0126BE0C, 1)
+        mu.mem_write(0x014B6CB0, b'\x00')
+        assert run_zpd_t1(1) == ((65, 27, 0x0700), (65, 27, 7, 0), (11026, 87516, 27, 1755))
+        assert run_idt_site(0x44159A, 'R9', owner) == 0
+        assert run_idt_site(0x441AFC, 'R9', owner) == 0
+        assert run_idt_site(0xA23D3E, 'R5', owner) == 0
+        assert mu.mem_read(0x014B6CB0, 1)[0] == 1  # 3:2 (1) -> 16:9 (2) pulses refresh!
+        assert run_af_aspect() == 0
+
+    # 10) Exit from active prepared 3.5K OG (slot[0].ready==1) directly into native 0x5002
+    #     (e.g. Official FHD 60p / Active SteadyShot): mode_epoch must go EVEN immediately!
+    assert run_631a90(1, 0) == (3, 1)      # restore LCD to 16:9 from test 8/9 before re-entering 0xA7
+    publish(0xA7)
+    assert select() == 0
+    mu.mem_write(source, bytes(mu.mem_read(MODE_PLAN, 0xF0)))
+    assert call('k60_rc_prepare_bound', C, context + 0xAE4) == 0
+    assert call('k60_preflight_channels', C, context + 0xB34) == 0
+    assert call('k60_stream_prepare', owner, 0) == owner + 0x460
+    st_ptr = get(syms['k60_stream_bound'])
+    assert get(st_ptr + 24076) == 1        # slot[0].ready == 1
+    assert run_631a90(1, 0) == (1, 1)
+    assert run_zpd_t1(1) == ((65, 31, 0x0100), (65, 31, 1, 0), (4294, 100980, 31, 2015))
+    assert run_af_aspect() == 2
+    # Switch directly to native 0x5002 while slot[0] is still ready (draining)
+    publish(0)
+    assert select() == 0x1234
+    assert (get(st_ptr + 0x14) & 1) == 0   # mode_epoch is EVEN even though native returned 0x5002!
+    assert run_zpd_t1(1) == ((65, 27, 0x0700), (65, 27, 7, 0), (11026, 87516, 27, 1755))
+    assert run_af_aspect() == 0            # AF aspect immediately reverts to 16:9
+    assert run_631a90(1, 0) == (3, 1)      # LCD immediately restores to 16:9
+    # Draining old 3.5K OG slot[0] keeps its own 3:2 until cleared; new native 0x5002 slot[1] gets 16:9
+    put(owner + 0x458, 0)
+    assert run_idt_site(0x44159A, 'R9', owner) == 2
+    put(non5002_slot + 0x458, 0)
+    put(non5002_slot + 0x4B8, 0x5002)
+    put(0x0126BE0C, 1)
+    mu.mem_write(0x014B6CB0, b'\x00')
+    assert run_idt_site(0x44159A, 'R9', non5002_slot) == 0
+    assert run_idt_site(0x441AFC, 'R9', non5002_slot) == 0
+    assert run_idt_site(0xA23D3E, 'R5', non5002_slot) == 0
+    assert mu.mem_read(0x014B6CB0, 1)[0] == 1
+    # Clear draining slot[0]: format_token clears to 0 and slot[0] reverts to 16:9
+    put(owner + 4, 0)
+    assert call('k60_stream_clear', owner) == 0
+    assert run_idt_site(0x44159A, 'R9', owner) == 0
+    assert run_idt_site(0x441AFC, 'R9', owner) == 0
+    assert run_idt_site(0xA23D3E, 'R5', owner) == 0
+
+    # 11) 3.5K OG (0xA7) multi-output sub-pin unification (Pin 1/2 1920x1080 -> 1728x1152)
+    #     through REAL ROM 0x446D7C (cp_BuildSelectedSourceChannelGeometry) + RAM restoration,
+    #     plus 3:2 Proxy (1728x1152 / 1152x768) playback LCD auto-aspect verification.
+    real_446d7c[0] = True
+    try:
+        mu.mem_write(0x0206F800, bytes(0x80))
+        put(C + 0x18, 0x0206F800)
+        publish(0xA7)
+        assert select() == 0
+        mu.mem_write(source, bytes(mu.mem_read(MODE_PLAN, 0xF0)))
+        mu.mem_write(source + 0xF0, bytes(request))
+        put(context + 0x77C, 1)
+        put(source + 0x1C, 0)
+        assert call('k60_rc_prepare_bound', C, context + 0xAE4) == 0
+        mu.mem_write(context + 0xB2C, struct.pack('<2H', 3456, 2304))
+        put(0x0143C77C, 0)
+        mu.mem_write(0x0143C9C9, b'\x00')
+        # Pin indices identify requested channels. The attached consumer varies by configuration.
+        mu.mem_write(context + 0xBF0, struct.pack('<4I', 1, 1920, 1080, 0))
+        mu.mem_write(context + 0xC00, struct.pack('<4I', 1, 1920, 1080, 0))
+        mu.mem_write(context + 0xC10, struct.pack('<4I', 0, 0, 0, 0))
+        ch_buf = context + 0xB34
+        mu.mem_write(ch_buf, bytes(128))
+        call(0x44A5AE, C, ch_buf, end=0x44A5B2)
+        # Pin 0 (+ disabled Pin 3) = 3456x2304 (refcnt=2); Pin 1 & Pin 2 unified into ch1 = 1728x1152 (refcnt=2)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x0C, 4)) == (3456, 2304)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x24, 4)) == (1728, 1152)
+        assert get(ch_buf + 0x04) == 2 and get(ch_buf + 0x1C) == 2
+        assert struct.unpack('<4I', mu.mem_read(ch_buf + 0x6C, 16)) == (0, 1, 1, 0)
+        # PinManager RAM MUST be restored immediately to 1920x1080
+        assert struct.unpack('<3I', mu.mem_read(context + 0xBF0, 12)) == (1, 1920, 1080)
+        assert struct.unpack('<3I', mu.mem_read(context + 0xC00, 12)) == (1, 1920, 1080)
+
+        # Pin 3 may already carry the 3:2 AVC proxy size. Preserve its independent request.
+        mu.mem_write(context + 0xC10, struct.pack('<4I', 1, 1152, 768, 0))
+        mu.mem_write(ch_buf, bytes(128))
+        call(0x44A5AE, C, ch_buf, end=0x44A5B2)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x54, 4)) == (1152, 768)
+        assert struct.unpack('<4I', mu.mem_read(ch_buf + 0x6C, 16)) == (0, 1, 1, 3)
+        mu.mem_write(context + 0xC10, bytes(16))
+
+        # During a transition, the old main geometry can still be 16:9.
+        mu.mem_write(context + 0xB2C, struct.pack('<2H', 3840, 2160))
+        mu.mem_write(ch_buf, bytes(128))
+        call(0x44A5AE, C, ch_buf, end=0x44A5B2)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x24, 4)) == (1920, 1080)
+
+        # Switch to 4K Full (0xA6): Pin 1 & Pin 2 stay 1920x1080
+        publish(0xA6)
+        assert select() == 0
+        mu.mem_write(source, bytes(mu.mem_read(MODE_PLAN, 0xF0)))
+        assert call('k60_rc_prepare_bound', C, context + 0xAE4) == 0
+        mu.mem_write(context + 0xB2C, struct.pack('<2H', 3840, 2160))
+        mu.mem_write(ch_buf, bytes(128))
+        call(0x44A5AE, C, ch_buf, end=0x44A5B2)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x0C, 4)) == (3840, 2160)
+        assert struct.unpack('<HH', mu.mem_read(ch_buf + 0x24, 4)) == (1920, 1080)
+        assert get(ch_buf + 0x1C) == 2
+    finally:
+        real_446d7c[0] = False
+
+    # Playback LCD auto-aspect for 3:2 Proxy clips (1728x1152 HEVC & 1152x768 AVC)
+    put(STATE_OBJ + 0xB0, 2)
+    put(STATE_OBJ + 0xC4, 1)
+    mu.mem_write(0x150AB78, b'\x03')
+    for pw, ph in ((1728, 1152), (1152, 768)):
+        build_ssyc(pw, ph)
+        assert run_631a90(4, META_H) == (1, 1), (pw, ph)
+        build_ssyc(1920, 1080)
+        assert run_631a90(4, META_H) == (3, 1)
+        assert run_1e59a8(4, 1, pw, ph) == (1, 1, (0, 0, 640, 480)), (pw, ph)
+        assert run_1e59a8(4, 1, 1920, 1080, (0, 0, 640, 480)) == (3, 1, (0, 60, 640, 360))
+
+    check_tracking_frame(mu, call, publish, select)
+    return {'status': 'PASS_OFFLINE', 'profiles': results, 'lcd_auto_aspect': 'PASS',
+            'tracking_frame_lcd': 'PASS',
+            'pb_lcd_auto_aspect': 'PASS', 'lv_self_heal': 'PASS',
+            'focusmap_af_aspect': 'PASS', 'og_32_subpin_unification': 'PASS',
+            'cp_sha256': meta['cp_sha256'],
+            'text_bytes': meta['text_bytes'], 'stream_bytes': meta['stream_bytes']}
+
+
+def verify(directory):
+    build_cp(directory, build_id=PROFILES_BUILD, format_profiles=True, overwrite=True)
+    return verify_image(directory)
+
+
+if __name__ == '__main__':
+    print(json.dumps(verify(ROOT / 'build/dev/cp-hs4k-format-profiles'), indent=2))

@@ -6,6 +6,17 @@ Delivering a complete **3:2 Open Gate (`3456×2304`, HEVC 50p/59.94p)** workflow
 
 ---
 
+## 0. End-to-End 3.5K Open Gate Process Architecture
+
+```mermaid
+flowchart LR
+    S1["1. CP Geometry: 0xA7 -> 3456x2304, cp_CalcRcParams=3:2"] --> S2["2. Container & XML: ext_sync_libmpr_og(), MP4 + M01.XML"]
+    S2 --> S3["3. Codec Hot-Patch: /dev/mem 0x401000000, 16 Idempotent Sites + I-cache"]
+    S1 --> S4["4. Dual-Screen & Playback: 0x631A90 / 0x1E59A8, LCD/EVF 3:2 <-> 16:9"]
+    S1 --> S5["5. 65x31 Focus Map: ZPD 27->31 Rows (2015 Blocks) + 36 AF Queries"]
+    S4 --> S6["6. Rear Touch Frame: sub_1297E8 (0x129930), OG+LCD Index 4->3"]
+```
+
 ## 1. Zero Vertical Crop Passthrough (`0xA7` Token)
 
 When AP sends `0xA7` in `0x4000`:

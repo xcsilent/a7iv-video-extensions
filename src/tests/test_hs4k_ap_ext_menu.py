@@ -1,0 +1,568 @@
+"""Focused installed Zero-8K Extended Format test: static ELF guards + Unicorn + native QEMU.
+
+Verifies official 6.02 baseline integrity, all 22 Zero-8K hooks, PIC string/HUD/main-menu-arrow
+contracts, format=6 interlock, boot format=5->6 migration & sidecar persistence, and native
+std::map + 4-buffer layout + HS4K 24p gate + 6->6 File Format exit under QEMU at two ASLR bases.
+"""
+import argparse
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from itertools import product
+
+from elftools.elf.elffile import ELFFile
+from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR
+from unicorn import arm64_const as regs
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools/hs4k/ap'))
+from build_hs4k_ap import EXT_SLOTS, OFFICIAL_APPFW, DEFAULT_OUTPUT, encode_b, encode_bl
+
+
+def instruction_hooks(raw, offset, base):
+    """Check the installed instructions and their LR/register contracts."""
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    mapped = set()
+    def write(at, data):
+        for page in range(at & ~4095, (at + len(data) + 4095) & ~4095, 4096):
+            if page not in mapped:
+                cpu.mem_map(page, 4096)
+                mapped.add(page)
+        cpu.mem_write(at, data)
+    for _, va, size, _ in EXT_SLOTS:
+        write(base + va, raw[offset(va):offset(va) + size])
+    for va in (0x18C4C38, 0x2649B78, 0x18B48AC, 0x1C14748):
+        write(base + va, raw[offset(va):offset(va) + 4])
+    for va in (0x1714DA0, 0x1716EE0, 0x1C1474C):
+        write(base + va, bytes(4))
+    state, native, obj = base + 0x8F60000, base + 0x7FEAED0, base + 0x9001000
+    registers = [getattr(regs, f'UC_ARM64_REG_X{i}') for i in range(31)]
+    def setup():
+        for i, reg in enumerate(registers):
+            cpu.reg_write(reg, 0x123400000000 + i * 0x101)
+        cpu.reg_write(regs.UC_ARM64_REG_SP, 0x70008000)
+    def run(hook, end, linked=True):
+        before = [cpu.reg_read(r) for r in registers]
+        cpu.emu_start(base + hook, base + end, count=1000)
+        assert cpu.reg_read(regs.UC_ARM64_REG_PC) == base + end
+        assert cpu.reg_read(regs.UC_ARM64_REG_SP) == 0x70008000
+        assert cpu.reg_read(regs.UC_ARM64_REG_X30) == (base + hook + 4 if linked else before[30])
+        return before
+
+    # 1. Text IDs (0x0200FFF1..0x0200FFF4)
+    texts = {
+        0x0200FFF1: b'\xee\x99\xa0Extended Format\0',
+        0x0200FFF2: b'XAVC HS 4K Full\0',
+        0x0200FFF3: b'XAVC HS 3.5K OG\0',
+        0x0200FFF4: b'XAVC S 3.5K HD\0',
+    }
+    text_cases = 0
+    for language, text_id in product((0, 24, 25, 26, 0xFFFFFFFF),
+            (0x0200FFF1, 0x0200FFF2, 0x0200FFF3, 0x0200FFF4, 0x0200871F,
+             0x0200A4C9, 0x0200FFF0, 0x0200FFF5, 0, 0xFFFFFFFF)):
+        write(base + 0x7FF05A0, struct.pack('<I', language))
+        texts[0x0200FFF1] = b'\xee\x99\xa0' + {24: '擴展格式', 25: '扩展格式'}.get(language, 'Extended Format').encode() + b'\0'
+        for high in (0, 0xDEADBEEF00000000):
+            setup()
+            cpu.reg_write(regs.UC_ARM64_REG_X0, obj)
+            cpu.reg_write(regs.UC_ARM64_REG_X1, high | text_id)
+            before = run(0x18C4C38, 0x1714DA0 if text_id in texts else 0x1716EE0)
+            for i, reg in enumerate(registers):
+                if i not in (1, 2, 30):
+                    assert cpu.reg_read(reg) == before[i], (text_id, i)
+            if text_id in texts:
+                ptr = cpu.reg_read(regs.UC_ARM64_REG_X1)
+                assert any(base + va <= ptr < base + va + size for _, va, size, _ in EXT_SLOTS)
+                assert bytes(cpu.mem_read(ptr, len(texts[text_id]))) == texts[text_id]
+            else:
+                assert cpu.reg_read(regs.UC_ARM64_REG_X1) == before[1]
+            text_cases += 1
+
+    # 2. Shooting HUD resolution labels (0x18B48AC):
+    #    sel=1/2 require movie & format==6; sel=3 requires movie & format==8
+    hud_expected = {(6, 1): b'4K FULL\0', (6, 2): b'3.5K OG\0', (8, 3): b'HD 3.5K\0'}
+    hud_cases = 0
+    for exp, fmt, selected in product((0, 7, 12, 15, 16), (5, 6, 7, 8, 9), (0, 1, 2, 3, 4)):
+        setup()
+        write(base + 0x8002E68, struct.pack('<I', exp))
+        write(native, struct.pack('<I', fmt))
+        write(state, struct.pack('<4I', 1, 0, selected, selected))
+        before = run(0x18B48AC, 0x18B48B0, linked=True)
+        for i, reg in enumerate(registers):
+            if i not in (3, 4, 30):
+                assert cpu.reg_read(reg) == before[i], ('HUD', exp, fmt, selected, i)
+        ptr = cpu.reg_read(regs.UC_ARM64_REG_X3)
+        if exp in (7, 15) and (fmt, selected) in hud_expected:
+            exp_s = hud_expected[(fmt, selected)]
+            assert bytes(cpu.mem_read(ptr, len(exp_s))) == exp_s
+        else:
+            assert ptr == before[21], (exp, fmt, selected, hex(ptr), hex(before[21]))
+        hud_cases += 1
+
+    # 3. Main-menu File Format (menu 34) arrow 0x0200871F when Movie mode & selected != 0
+    write(0x70007000, bytes(4096))
+    main_val_cases = 0
+    for exp, menu_id, selected in product((0, 7, 12, 15, 16), (34, 35, 1567), (0, 1, 2, 3)):
+        setup()
+        write(base + 0x8002E68, struct.pack('<I', exp))
+        write(state, struct.pack('<4I', 1, 0, selected, selected))
+        cpu.reg_write(regs.UC_ARM64_REG_X0, menu_id)
+        if exp in (7, 15) and menu_id == 34 and selected != 0:
+            cpu.reg_write(regs.UC_ARM64_REG_X30, base + 0x1C1474C)
+            cpu.emu_start(base + 0x1C14748, base + 0x1C1474C, count=100)
+            assert cpu.reg_read(regs.UC_ARM64_REG_W0) == 0x0200871F
+            assert cpu.reg_read(regs.UC_ARM64_REG_SP) == 0x70008000
+        else:
+            cpu.emu_start(base + 0x1C14748, base + 0x1C1474C, count=100)
+            assert cpu.reg_read(regs.UC_ARM64_REG_SP) == 0x70008000 - 0x20
+        main_val_cases += 1
+
+    # 4. Format interlock (0x2649B78): clears selected/preference whenever prop 1324 writes format != base_fmt(sel)
+    interlock_cases = 0
+    for prop, destination, value, selected in product(
+            (1323, 1324, 1325), (native, native + 4),
+            (0, 5, 6, 7, 8, 9, 10), (0, 1, 2, 3)):
+        setup()
+        original_state = bytearray(b'\xa5' * 4096)
+        struct.pack_into('<4I', original_state, 0, 1, 0, selected, selected)
+        write(state, bytes(original_state))
+        write(obj, struct.pack('<5I', 0, 0, 0, 0, prop))
+        write(native, b'\xcc' * 16)
+        cpu.reg_write(regs.UC_ARM64_REG_X0, destination)
+        cpu.reg_write(regs.UC_ARM64_REG_X19, obj)
+        cpu.reg_write(regs.UC_ARM64_REG_X20, 0xFACE00000000 | value)
+        before = run(0x2649B78, 0x2649B7C)
+        for i, reg in enumerate(registers):
+            if i not in (1, 2, 3, 30):
+                assert cpu.reg_read(reg) == before[i], (prop, value, i)
+        expected_store = bytearray(b'\xcc' * 16)
+        struct.pack_into('<I', expected_store, destination - native, value)
+        assert bytes(cpu.mem_read(native, 16)) == expected_store
+        expected_fmt = 8 if selected == 3 else 6
+        if prop == 1324 and destination == native and selected != 0 and value != expected_fmt:
+            struct.pack_into('<2I', original_state, 8, 0, 0)
+        assert bytes(cpu.mem_read(state, 4096)) == original_state, (prop, destination, value, selected)
+        interlock_cases += 1
+
+    return dict(base=hex(base), text_cases=text_cases, hud_cases=hud_cases,
+                main_val_cases=main_val_cases, interlock_cases=interlock_cases, register_and_stack_contracts='PASS')
+
+
+def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
+    """Installed boot/confirm instructions against fault-injected POSIX PLTs."""
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    mapped = set()
+    def write(at, data):
+        for page in range(at & ~4095, (at + len(data) + 4095) & ~4095, 4096):
+            if page not in mapped:
+                cpu.mem_map(page, 4096)
+                mapped.add(page)
+        cpu.mem_write(at, data)
+    for _, va, size, _ in EXT_SLOTS:
+        write(base + va, raw[offset(va):offset(va) + size])
+    write(base + wire_va, raw[wire_va:wire_va + wire_len])
+    write(base + 0x317AAF8, raw[offset(0x317AAF8):offset(0x317AAF8) + 8])
+    write(base + 0x5A58C30, bytes(8))
+    write(base + 0x7FE28D8, struct.pack('<I', 1))  # direct_rec = OFF (Movie dial)
+    write(base + 0x8002328, struct.pack('<I', 1))  # still_movie_switch = Movie/S&Q dial
+    write(base + 0x7FEAED0, struct.pack('<I', 6))
+    write(base + 0x8002E68, struct.pack('<I', 7))  # Movie exposure mode (M)
+    write(base + 0x8003548, struct.pack('<I', 0))
+    state, stack, end = base + 0x8F60000, 0x70008000, base + 0x9000000
+    write(state, bytes(4096))
+    write(stack - 8192, bytes(8192))
+    write(end, bytes(4))
+    addresses = {
+        0x1715170: 'open', 0x1715270: 'read', 0x17163C0: 'write',
+        0x17175B0: 'fsync', 0x17173F0: 'close', 0x1714E50: 'rename',
+        0x17166A0: 'dlsym',
+        0x1C8378C: 'restriction', 0x1C8371C: 'shd_restriction',
+        0x1C34968: 'format', 0x1C360E0: 'hs4k_rate', 0x1C361D0: 'shd_rate',
+        0x26D43FC: 'request', 0x264E0B4: 'request_rate',
+        0x1CCB6BC: 'stage_hs_rate', 0x1CCB5B4: 'stage_hd_rate',
+        0x24EF9BC: 'enqueue_fmt', 0x24F1014: 'enqueue_apsc',
+        0x28F18F0: 'cur_menu_ptr',
+    }
+    for va in addresses:
+        write(base + va, bytes(4))
+    registers = [getattr(regs, f'UC_ARM64_REG_X{i}') for i in range(31)]
+    events = []
+    config = {}
+    disk = b''
+    pending = None
+
+    def selection_state():
+        return struct.unpack('<2I', cpu.mem_read(state + 8, 8))
+
+    def string(at):
+        out = bytearray()
+        while (c := bytes(cpu.mem_read(at + len(out), 1))) != b'\0':
+            out.extend(c)
+        return bytes(out)
+
+    def fixture(mu, pc, size, _):
+        nonlocal disk, pending
+        name = addresses.get(pc - base)
+        if name is None:
+            return
+        assert mu.reg_read(regs.UC_ARM64_REG_SP) % 16 == 0
+        x = [mu.reg_read(r) for r in registers]
+        result = 0
+        events.append(name)
+        if name == 'open':
+            assert string(x[0]) == (b'/log/ext_fmt.bin' if config['load'] else b'/log/ext_fmt.tmp')
+            assert x[1] == (0 if config['load'] else 0x241)
+            if not config['load']:
+                assert x[2] == 0o600
+                assert selection_state() == (config['selection'],) * 2
+            result = -1 if config.get('fail') == name else 17
+        elif name == 'read':
+            assert x[0] == 17 and x[2] == 5
+            data = config['data']
+            write(x[1], data[:5])
+            result = config.get('read_result', min(5, len(data)))
+        elif name == 'write':
+            assert x[0] == 17 and x[2] == 4
+            pending = bytes(mu.mem_read(x[1], 4))
+            assert pending == struct.pack('<I', config['selection'])
+            result = config.get('write_result', 4)
+        elif name in ('fsync', 'close'):
+            assert x[0] == 17
+            result = -1 if config.get('fail') == name else 0
+        elif name == 'rename':
+            assert string(x[0]) == b'/log/ext_fmt.tmp' and string(x[1]) == b'/log/ext_fmt.bin'
+            result = -1 if config.get('fail') == name else 0
+            if result == 0:
+                disk = pending
+        elif name == 'dlsym':
+            result = 0
+        elif name in ('restriction', 'shd_restriction'):
+            result = config.get('blocked', 0)
+        elif name == 'format':
+            result = config['format']
+        elif name in ('hs4k_rate', 'shd_rate'):
+            result = config.get('rate', 0)
+        elif name == 'request':
+            assert struct.unpack('<Q', mu.mem_read(x[0], 8))[0] == base + 0x7FC7C20
+            exp_fmt = 8 if config['selection'] == 3 else 6
+            assert x[1] == exp_fmt, (config['selection'], x[1], exp_fmt)
+            if not config.get('reject'):
+                config['format'] = exp_fmt
+                write(base + 0x7FEAED0, struct.pack('<I', exp_fmt))
+        elif name in ('stage_hs_rate', 'stage_hd_rate'):
+            assert name == ('stage_hd_rate' if config['selection'] == 3 else 'stage_hs_rate')
+            assert selection_state()[0] == 0
+        elif name == 'request_rate':
+            if not config.get('reject_rate'):
+                config['rate'] = x[1]
+        elif name == 'enqueue_fmt':
+            assert struct.unpack('<4I', mu.mem_read(x[0], 16)) == (0xF3, 1, 0, 0)
+        elif name == 'enqueue_apsc':
+            assert struct.unpack('<4I', mu.mem_read(x[0], 16)) == (0x71, 1, 0, 0)
+        elif name == 'cur_menu_ptr':
+            result = base + 0x7FE6C60
+        for i in range(19):
+            mu.reg_write(registers[i], 0xBAD00000 + i)
+        mu.reg_write(regs.UC_ARM64_REG_X30, 0xBAD00030)
+        mu.reg_write(regs.UC_ARM64_REG_X0, result & ((1 << 64) - 1))
+        mu.reg_write(regs.UC_ARM64_REG_PC, x[30])
+
+    cpu.hook_add(UC_HOOK_CODE, fixture)
+    # Map fake patched libmpr & fast-path AV-CAM page so selection=2 (3.5K OG) succeeds when ready
+    FAKE_MPR = 0x30000000
+    FAKE_AV_PG = 0x31000000
+    write(FAKE_MPR + 0x78, struct.pack('<II', 1, 6))
+    write(FAKE_MPR + 0x88, struct.pack('<Q', 0x2FA448))
+    write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A40))
+    write(FAKE_MPR + 0xD2B74, struct.pack('<I', 0x94085CB7))
+    write(FAKE_MPR + 0x45EE80, bytes(8))
+    av_plan = json.loads((ROOT / 'tools/memdbg/plans/opengate_av_iso_35k.json').read_text('utf-8'))
+    sent_patch = next(p for p in av_plan['patches'] if int(p['va'], 16) == 0x20E7F8)
+    write(FAKE_AV_PG + 0x7F8, bytes.fromhex(sent_patch['new']))
+    av_ready = [False]
+
+    def svc_fixture(uc, intno, _):
+        nr = uc.reg_read(regs.UC_ARM64_REG_X8)
+        if not av_ready[0]:
+            uc.reg_write(regs.UC_ARM64_REG_X0, (-2) & ((1 << 64) - 1))
+        elif nr == 56:
+            uc.reg_write(regs.UC_ARM64_REG_X0, 42)
+        elif nr == 222:
+            uc.reg_write(regs.UC_ARM64_REG_X0, FAKE_AV_PG)
+        else:
+            uc.reg_write(regs.UC_ARM64_REG_X0, 0)
+
+    cpu.hook_add(UC_HOOK_INTR, svc_fixture)
+
+    def run(start, stop, arg=0):
+        events.clear()
+        for i, reg in enumerate(registers):
+            cpu.reg_write(reg, 0x12340000 + i * 0x101)
+        cpu.reg_write(regs.UC_ARM64_REG_X0, arg)
+        cpu.reg_write(regs.UC_ARM64_REG_X30, end)
+        cpu.reg_write(regs.UC_ARM64_REG_SP, stack)
+        before = [cpu.reg_read(r) for r in registers]
+        cpu.emu_start(base + start, stop, count=10000)
+        assert cpu.reg_read(regs.UC_ARM64_REG_PC) == stop
+        assert cpu.reg_read(regs.UC_ARM64_REG_SP) == stack
+        for i in range(19, 30):
+            assert cpu.reg_read(registers[i]) == before[i], (hex(start), i)
+        return before
+
+    # Boot load + legacy format=5 -> 6 migration check
+    loads = 0
+    for data, result, fmt_val, expected_sel, expected_pref in [
+            (struct.pack('<I', 0), 4, 6, 0, 0),
+            (struct.pack('<I', 1), 4, 6, 1, 1),
+            (struct.pack('<I', 2), 4, 6, 0, 2),
+            (struct.pack('<I', 3), 4, 8, 3, 3),
+            (struct.pack('<I', 3), 4, 6, 0, 3),  # safe upgrade from old format=6/pref=3
+            (struct.pack('<I', 1), 4, 8, 0, 1),
+            (b'', 0, 6, 0, 0), (b'\x02', 1, 6, 0, 0), (b'\x02\0\0\0x', 5, 6, 0, 0),
+            (b'', -1, 6, 0, 0), (struct.pack('<I', 4), 4, 6, 0, 0), (b'\xff' * 4, 4, 6, 0, 0)]:
+        config = dict(load=True, data=data, read_result=result)
+        write(base + 0x7FEAED0, struct.pack('<I', fmt_val))
+        write(state, struct.pack('<4I', 0, 0, 0, 0))
+        before = run(0x317AAF8, base + 0x317AAFC)
+        assert cpu.reg_read(regs.UC_ARM64_REG_X0) == before[19]
+        assert selection_state() == (expected_sel, expected_pref)
+        assert events[:3] == ['open', 'read', 'close']
+        loads += 1
+
+    # Legacy format=5 migration guard on cold boot (missing sidecar -> migrates 5->6, pref=1)
+    config = dict(load=True, fail='open')
+    write(base + 0x7FEAED0, struct.pack('<I', 5))
+    write(state, struct.pack('<4I', 0, 0, 0, 0))
+    run(0x317AAF8, base + 0x317AAFC)
+    assert struct.unpack('<I', cpu.mem_read(base + 0x7FEAED0, 4))[0] == 6
+    assert selection_state() == (1, 1)
+
+    # Cold boot on Photo dial (still_movie_switch=0): preserves sidecar preference but keeps selected=0!
+    config = dict(load=True, data=struct.pack('<I', 1), read_result=4)
+    write(base + 0x8002328, struct.pack('<I', 0))
+    write(base + 0x7FEAED0, struct.pack('<I', 6))
+    write(state, struct.pack('<4I', 0, 0, 0, 0))
+    run(0x317AAF8, base + 0x317AAFC)
+    assert selection_state() == (0, 1)
+    write(base + 0x8002328, struct.pack('<I', 1))
+
+    # Confirm save fault-injection (rows 1..3 = items 5594..5596)
+    write(state, struct.pack('<4I', 1, 0, 0, 0))
+    for n in range(4):
+        row = bytearray(128)
+        struct.pack_into('<II', row, 0, 5593 + n, 5593 + n)
+        struct.pack_into('<I', row, 52, n)
+        write(state + 0xD8 + n * 128, bytes(row))
+    # Verify selection=2 (3.5K OG) refuses cleanly when AV-CAM is unavailable,
+    # whereas selection=3 (XAVC S 3.5K HD, format=8) uses native AV-CAM/libmpr and succeeds
+    config = dict(load=False, selection=2, format=7, rate=0)
+    av_ready[0] = False
+    write(base + 0x5A58C30, bytes(8))
+    write(state + 8, struct.pack('<2I', 1, 1))
+    run(syms['ext_confirm'], end, 5595)
+    assert selection_state() == (1, 1)
+    config = dict(load=False, selection=3, format=7, rate=0)
+    run(syms['ext_confirm'], end, 5596)
+    assert selection_state() == (3, 3) and config['format'] == 8
+    # Now enable patched libmpr + AV-CAM fast-path so selections 1..3 succeed
+    av_ready[0] = True
+    write(base + 0x5A58C30, struct.pack('<Q', FAKE_MPR + 0xF2EA0))
+    # A restored preference remains dormant until the actual format input can use both libraries.
+    write(base + 0x7FEAED0, struct.pack('<I', 6))
+    write(state + 8, struct.pack('<2I', 0, 2))
+    req = base + 0x9003000
+    write(req, bytes(32))
+    av_ready[0] = False
+    run(syms['ext_prepare_format_input'], end, req)
+    assert selection_state() == (0, 2) and bytes(cpu.mem_read(req, 32)) == bytes(32)
+    av_ready[0] = True
+    run(syms['ext_prepare_format_input'], end, req)
+    assert selection_state() == (2, 2) and struct.unpack_from('<I', cpu.mem_read(req, 32), 24)[0] == 0x4C4C4655
+    for sel in (1, 2, 3):
+        config = dict(load=False, selection=sel, format=6, rate=4, reject_rate=True)
+        write(state + 8, bytes(8))
+        disk = b'old!'
+        run(syms['ext_confirm'], end, 5593 + sel)
+        assert 'request_rate' in events and selection_state() == (0, 0)
+        assert disk == b'old!' and 'enqueue_fmt' not in events
+    # Verify same-format/same-rate transitions (6->6 for 1/2, 8->8 for 3) explicitly enqueue 0x71 + 0xF3
+    for sel_req, base_fmt in ((1, 6), (2, 6), (3, 8)):
+        write(state + 8, struct.pack('<2I', 0, 0))
+        config = dict(load=False, selection=sel_req, format=base_fmt, rate=0)
+        run(syms['ext_confirm'], end, 5593 + sel_req)
+        assert selection_state() == (sel_req, sel_req)
+        assert 'enqueue_apsc' in events and 'enqueue_fmt' in events, (sel_req, events)
+    saves = 0
+    for selection, failure in product((1, 2, 3), (None, 'open', 'write', 'fsync', 'close', 'rename')):
+        config = dict(load=False, selection=selection, fail=failure, format=7, rate=0)
+        if failure == 'write':
+            config['write_result'] = 3
+        disk = b'old!'
+        run(syms['ext_confirm'], end, 5593 + selection)
+        assert selection_state() == (selection, selection)
+        assert disk == (struct.pack('<I', selection) if failure is None else b'old!')
+        saves += 1
+
+    # Rejection rollback
+    for selection in (1, 2, 3):
+        config = dict(load=False, selection=selection, reject=True, format=7, rate=0)
+        old = (0, 2)
+        write(state + 8, struct.pack('<2I', *old))
+        disk = b'old!'
+        run(syms['ext_confirm'], end, 5593 + selection)
+        assert selection_state() == old and disk == b'old!'
+
+    # Dialog menu_id remap (dlg_etc051 / dlg_set088): 1567 -> 34, all other menu IDs untouched
+    for mid in (0, 34, 35, 79, 1567):
+        write(base + 0x7FE6C60, struct.pack('<I', mid))
+        run(syms['ext_dlg_menu_id_ptr'], end)
+        ptr = cpu.reg_read(regs.UC_ARM64_REG_X0)
+        val = struct.unpack('<I', cpu.mem_read(ptr, 4))[0]
+        if mid == 1567:
+            assert val == 34 and ptr != base + 0x7FE6C60
+        else:
+            assert ptr == base + 0x7FE6C60 and val == mid
+
+    # 3.5K OG AfWindow layout-check bypass (0x18B7C08 -> ext_af_window_send -> 0x183C8E0):
+    # Only sets pkt[+0x270] = 1 when Movie mode + format==6 + selected==2 (3.5K OG).
+    write(base + 0x18B7C08, raw[offset(0x18B7C08):offset(0x18B7C08) + 4])
+    write(base + 0x183C8E0, bytes(4))
+    pkt_buf = base + 0x9002000
+    af_win_cases = 0
+    for exp, fmt, sel, orig_flag in product((0, 7, 15), (6, 7, 8), (0, 1, 2, 3), (0, 2)):
+        write(base + 0x8002E68, struct.pack('<I', exp))
+        write(base + 0x7FEAED0, struct.pack('<I', fmt))
+        write(state, struct.pack('<4I', 1, 0, sel, sel))
+        pkt = bytearray(0x280)
+        struct.pack_into('<I', pkt, 0x270, orig_flag)
+        write(pkt_buf, bytes(pkt))
+        for i, reg in enumerate(registers):
+            cpu.reg_write(reg, 0x12340000 + i * 0x101)
+        cpu.reg_write(regs.UC_ARM64_REG_X0, base + 0x9003000)
+        cpu.reg_write(regs.UC_ARM64_REG_X1, base + 0x9003100)
+        cpu.reg_write(regs.UC_ARM64_REG_X2, pkt_buf)
+        cpu.reg_write(regs.UC_ARM64_REG_X30, end)
+        cpu.reg_write(regs.UC_ARM64_REG_SP, stack)
+        before = [cpu.reg_read(r) for r in registers]
+        cpu.emu_start(base + 0x18B7C08, base + 0x183C8E0, count=2000)
+        assert cpu.reg_read(regs.UC_ARM64_REG_PC) == base + 0x183C8E0
+        assert cpu.reg_read(regs.UC_ARM64_REG_SP) == stack
+        assert cpu.reg_read(regs.UC_ARM64_REG_X0) == base + 0x9003000
+        assert cpu.reg_read(regs.UC_ARM64_REG_X1) == base + 0x9003100
+        assert cpu.reg_read(regs.UC_ARM64_REG_X2) == pkt_buf
+        assert cpu.reg_read(regs.UC_ARM64_REG_X30) == base + 0x18B7C0C
+        for i in range(19, 30):
+            assert cpu.reg_read(registers[i]) == before[i], ('af_win', exp, fmt, sel, i)
+        got_flag = struct.unpack('<I', cpu.mem_read(pkt_buf + 0x270, 4))[0]
+        want_flag = 1 if (exp in (7, 15) and fmt == 6 and sel == 2) else orig_flag
+        assert got_flag == want_flag, (exp, fmt, sel, orig_flag, got_flag, want_flag)
+        af_win_cases += 1
+
+    return dict(base=hex(base), boot_cases=loads + 1, save_cases=saves, rejection_cases=3,
+                dlg_menu_cases=5, af_win_cases=af_win_cases,
+                atomic_order_and_failure_paths='PASS', callee_saved_and_stack='PASS')
+
+
+def linux(p):
+    p = p.resolve()
+    return '/mnt/' + p.drive[0].lower() + p.as_posix()[2:]
+
+
+def verify_ap(ap, binary, lib):
+    appfw = ap / 'lib/appFw.so'
+    raw = appfw.read_bytes()
+    meta = json.loads((ap / 'manifest.json').read_text('utf-8'))
+    digest = sha256(raw).hexdigest()
+    assert digest == meta['files']['lib/appFw.so']['output_sha256']
+    extension = meta['extended_format']
+    assert extension['architecture'] == 'zero_8k_format6_native'
+    assert extension['av_cam_35k']['patch_count'] == 17
+    assert extension['items'] == [5593, 5594, 5595, 5596]
+    assert extension['rows'] == 4
+    elf = ELFFile(BytesIO(raw))
+    source = OFFICIAL_APPFW.read_bytes()
+    original = ELFFile(BytesIO(source))
+    loads = [s for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
+    def offset(va):
+        s = next(s for s in loads if s['p_vaddr'] <= va < s['p_vaddr'] + s['p_filesz'])
+        return s['p_offset'] + va - s['p_vaddr']
+    assert len(raw) == len(source)
+    assert loads[0]['p_filesz'] == int(extension['pt_load0_end'], 16)
+    assert loads[0]['p_memsz'] == loads[0]['p_filesz']
+    assert loads[1]['p_vaddr'] + loads[1]['p_memsz'] == 0x8F61000
+    a = list(original.get_section_by_name('.rela.dyn').iter_relocations())
+    b = list(elf.get_section_by_name('.rela.dyn').iter_relocations())
+    allowed = {int(r['table_va'], 16): int(r['new_fn_va'], 16)
+               for r in meta['custom_lut']['haita_relocs']}
+    assert len(a) == len(b)
+    changed = {new['r_offset']: new['r_addend'] for old, new in zip(a, b) if old['r_addend'] != new['r_addend']}
+    assert changed == allowed
+
+    for name, va, size, expected in EXT_SLOTS:
+        off = offset(va)
+        assert source[off:off + 8] == bytes.fromhex(expected)
+        row = next(r for r in extension['slots'] if r['name'] == name)
+        assert 0 < row['bytes'] <= size
+        assert raw[off + row['bytes']:off + size] == source[off + row['bytes']:off + size]
+
+    wire_row = next(r for r in extension['slots'] if r['name'] == 'ext_wire')
+    wire_va, wire_len = int(wire_row['va'], 16), wire_row['bytes']
+    syms = extension['symbols']
+    for va, name, link in (
+        (0x17379B0, 'ext_init', False), (0x1C15C18, 'ext_display', True),
+        (0x1C9F054, 'ext_restriction', False), (0x18C4C38, 'ext_set_string', True),
+        (0x1C14748, 'ext_main_val_text', False), (0x1CD2F40, 'ext_file_format_confirm', True),
+        (0x2649B78, 'ext_format_interlock', True), (0x18B48AC, 'ext_hud_text', True),
+        (0x317AAF8, 'ext_boot_load', True), (0x2221878, 'ext_list_populate', True),
+        (0x222122C, 'ext_ctrl_select', True), (0x359F2CC, 'ext_format_input', False),
+        (0x35F8DF8, 'ext_format_wire', False), (0x35E5474, 'ext_apsc_wire', False),
+        (0x35F2DE0, 'ext_frame_size_wire', False), (0x1C7B2F4, 'ext_s35_value', False),
+        (0x1C7B214, 'ext_s35_restr', False), (0x1CA21DC, 'ext_s35_set', False),
+        (0x1CD2FD8, 'ext_s35_action', False), (0x361E568, 'ext_set_movie_rec_param', True),
+        (0x361E65C, 'ext_set_movie_rec_param', True), (0x35BD250, 'ext_vdt_proxy_pin_fmt', False),
+        (0x18B7C08, 'ext_af_window_send', True),
+        (0x1B374E0, 'ext_dlg_menu_id_ptr', True), (0x1B510E4, 'ext_dlg_menu_id_ptr', True),
+    ):
+        assert struct.unpack_from('<I', raw, offset(va))[0] == (encode_bl if link else encode_b)(va, syms[name])
+
+    bases = (0, 0x5000000000)
+    instruction_runs = [instruction_hooks(raw, offset, base) for base in bases]
+    sidecar_runs = [sidecar_hooks(raw, offset, syms, base, wire_va, wire_len) for base in bases]
+    runs = []
+    for base in bases:
+        done = subprocess.run(['wsl', '-d', 'Ubuntu-26.04', '--', 'qemu-aarch64',
+            '-L', '/usr/aarch64-linux-gnu', linux(binary), linux(appfw),
+            linux(lib), hex(base)], capture_output=True, text=True, timeout=90)
+        assert done.returncode == 0, (base, done.stdout, done.stderr)
+        runs.append(json.loads(done.stdout))
+    return dict(appfw_sha256=digest, added_dynamic_relocations=0,
+                slots={r['name']: r['bytes'] for r in extension['slots']},
+                instruction_runs=instruction_runs, sidecar_runs=sidecar_runs, runs=runs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ap', type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    lib = ROOT / 'build/official/extracted/nflasha15/lib/libstdc++.so.6.0.22'
+    assert sha256(lib.read_bytes()).hexdigest() == '28f2d082aea5206c42ba15664f39e2eaf7febed8f6264305e7e16aa44c878389'
+    out = ROOT / 'build/tests'
+    out.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='ap-ext-menu-', dir=out) as tmp:
+        binary = Path(tmp) / 'test_ap_ext_menu.elf'
+        command = ['wsl', '-d', 'Ubuntu-26.04', '--', 'aarch64-linux-gnu-gcc', '-O2',
+                   '-fno-pie', '-no-pie', '-Wall', '-Wextra',
+                   linux(Path(__file__).with_suffix('.c')), '-ldl', '-o', linux(binary)]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        assert done.returncode == 0, done.stderr
+        res = verify_ap(args.ap, binary, lib)
+    print(json.dumps(dict(status='PASS', result=res), indent=2))
+
+
+if __name__ == '__main__':
+    main()

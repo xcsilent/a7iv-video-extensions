@@ -6,6 +6,25 @@ CXD90057 硬件原生内置 **17×17×17 RGB 3D-LUT 引擎（VFX MLUT）**，且
 
 ---
 
+## 0. 原生 17³ VFX MLUT 全链路过程架构图
+
+```mermaid
+flowchart TD
+    SD["SD 卡 /PRIVATE/SONY/PRO/LUT/*.cube"] --> STOR["AP 导入持久化 -> /setting/lut (重定向自 /usr/data/lut)"]
+    STOR --> DMM["装载至 DMM 0x62A: 48,000 B (17^3 表) + 124 B (非均匀网格)"]
+    MENU["AP 菜单解锁 (menu_col=19 / 11 HAITA / PPLUT1-4)"] --> ISP["S-Log3 ISP 同步: DRO=OFF, CL=OFF, Base ISO=800 (0x4029)"]
+    DMM --> UIPC["AP 发送 56 B 'LUT1' UIPC (QID 0x92AE085A)"]
+    UIPC --> T160["CP Task 160 + DMAC-5 (清除屏蔽字 0x0143C9F5)"]
+    T160 --> STEP1["1. DMA 48,000 B LUT 表"]
+    STEP1 --> STEP2["2. 加载 Look 模板 (含 Look 5 SG3CTOSG3)"]
+    STEP2 --> STEP3["3. MLUT_CONFIG_ENABLE (0x4C334443): DMA 124 B -> MLUT+0x400 后使能"]
+    STEP3 --> VSYNC["VSYNC 逐帧输出路由 k60_mlut_frame_apply()"]
+    ISP --> VSYNC
+    VSYNC --> LOG["Log 模式: Out0 旁路纯 S-Log3 | Out1..3 监看套 LUT"]
+    VSYNC --> PPLUT["PPLUT1-4: Out0..3 四路烘焙直出"]
+    VSYNC --> DRAIN["退场排空 (drain_hold): 按逐帧 a9[0..3] 保持至尾帧排空"]
+```
+
 ## 1. AP 侧解锁：菜单、HAITA 与 `/setting/lut` 重定向
 
 1. **菜单与权限表解锁**：

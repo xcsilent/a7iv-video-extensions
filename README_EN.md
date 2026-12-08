@@ -40,7 +40,8 @@ a7iv-video-extensions/
 ├── CHANGELOG.md / CHANGELOG_EN.md # Release notes, checksums & verification status
 ├── assets/                        # Charts and static media assets
 ├── features/                      # Shooter-facing feature guides (with en/ translations)
-├── docs/technical/                # Developer code-level implementation docs (with en/)
+├── docs/technical/                # Developer code-level docs & architecture diagrams (with en/)
+├── src/                           # Stable main-branch source code (AP/CP C & ASM, builders, tests)
 └── patch/                         # Zero-dependency apply.py & classified JSON diffs
 ```
 

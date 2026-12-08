@@ -6,7 +6,25 @@
 
 ---
 
-## 1. 常驻代码布局与启动搬运
+## 1. `0x5002` SplitEE 管线过程架构图
+
+```mermaid
+flowchart TD
+    TOK["AP 0x4000 令牌 (0xA6 / 0xA7 / 0xA8)"] --> EQ["0x449902 等价性拦截 (令牌变化强制重建)"]
+    EQ --> STK["私有 16 KB 栈: k60_split5002_build()"]
+    STK --> BLDR["调用原厂双路构造器 0x6CCDBF -> config[0..1]"]
+    BLDR --> L2["填充 L2 主描述符 (+4 = 0xBF5EC8 / 0xBF6A80)"]
+    L2 --> RECONF["呼吸效应补偿 / 变焦矩形重配 (0x6CE7A2 安全读取 +0x250)"]
+    L2 --> BIND["k60_split5002_bind() -> 绑定父控制器 (0x11CC B)"]
+    BIND --> CANVAS["左右 SplitEE 拼合 -> 4352x2904 中间画布"]
+    BPC["本机出厂/用户坏点表 -> SplitEE 双窗口坐标重投影 + 缓存失效"] --> CANVAS
+    CANVAS --> RC["RC 缩放输出 (3840x2160 / 3456x2304 / 1920x1080)"]
+    RC --> DMM["PFR DMM 双槽扩容 (0x25B480 -> 0x303600 @ 0xAFF302)"]
+    DMM --> PIN0["Pin 0 主录 (unit 729, 校验 13,271,040 B)"]
+    DMM --> PIN13["Pin 1/2/3 多路预览 (LCD / EVF / HDMI / Proxy / UVC)"]
+```
+
+## 2. 常驻代码布局与启动搬运
 
 CP ROM 尾部存在一段已核验的全零初始化数据扩展缝隙（`0x1044110..0x1046000`）及可预留的 `.stream` RAM 区（`0x1564410..0x1568000`，`15,344 B`）：
 

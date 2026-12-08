@@ -1,0 +1,214 @@
+{
+  "name": "opengate_av_iso_35k",
+  "description": "Zero-flash AV-CAM.BIN (phys 0x401000000) isolated 3.5K Open Gate (3456x2304 main + 1728x1152 HEVC / 1152x768 AVC 3:2 proxy) encoder and playback decoder patch with clip-specific decoder presets. The underflow and done-queue limits are shared.",
+  "domain": "ap_kernel",
+  "phys_base": "0x401000000",
+  "guards": [
+    {
+      "va": "0x0",
+      "expected": "58000001c0ffffff4f52494c05000000",
+      "note": "AV-CAM.BIN ORIL header magic"
+    },
+    {
+      "va": "0x3838bc",
+      "expected": "8604000074040000770400007a040000",
+      "note": "AV DMM Row 2 valid pool IDs"
+    },
+    {
+      "va": "0x213c54",
+      "expected": "e00313aae10314aa82020094003f0036",
+      "note": "sub_213BDC CreateCh call before skipped debug dump at 0x213C64"
+    },
+    {
+      "va": "0x2146a0",
+      "expected": "08128052690b00f029f12491fa26a89b562b40b9",
+      "note": "sub_214664 desc ptr & tbl_id load before 0x2146B4"
+    },
+    {
+      "va": "0x214774",
+      "expected": "491b42390821cb1a4a1f4239",
+      "note": "sub_214664 CreateCh height shift before 0x214780"
+    },
+    {
+      "va": "0x214800",
+      "expected": "e00313aae103162a991c0094",
+      "note": "sub_214664 BL sub_21ba6c before 0x21480C"
+    },
+    {
+      "va": "0x21b794",
+      "expected": "f44f09a9fd7b0aa9f30301aaf40300aa",
+      "note": "sub_21b780 prologue before 0x21B7A4"
+    },
+    {
+      "va": "0x21b894",
+      "expected": "e3979f1a6f12407910128052",
+      "note": "sub_21b780 width/stride setup before 0x21B8A0"
+    },
+    {
+      "va": "0xf7000",
+      "expected": "08050011c901a05209739172480300b9",
+      "note": "sfmc_dec_output_video m_pic_info_==0 underflow counter before 0x0F7010"
+    },
+    {
+      "va": "0xf70fc",
+      "expected": "08050011c901a05209739172c80200b9",
+      "note": "sfmc_dec_output_video send_pin_num==0 underflow counter before 0x0F710C"
+    },
+    {
+      "va": "0x229440",
+      "expected": "08b59952086868b8e9031c322801084b",
+      "note": "vld_done_queue room check prologue before 0x229450"
+    },
+    {
+      "va": "0x235414",
+      "expected": "bfc22171e0030054",
+      "note": "get_aspect_ratio: cmp w21, #0x870; b.eq #0x235494"
+    },
+    {
+      "va": "0x2354d8",
+      "expected": "081c00121f19007161020054",
+      "note": "get_aspect_ratio: unsupported fallthrough before 0x2354E4"
+    },
+    {
+      "va": "0xbaceb4",
+      "expected": "0102000002000000030007",
+      "note": "ImolaCreateCh(Dec) entry[0] middle fields"
+    },
+    {
+      "va": "0x214824",
+      "expected": "a8fbff97c0010037",
+      "note": "Original allocator call and success branch"
+    },
+    {
+      "va": "0x214994",
+      "expected": "f3031f2ae003132af37b46a9f55345a9f75b44a9f96343a9fa1340f9ffc30191c0035fd6",
+      "note": "Existing false-return epilogue"
+    },
+    {
+      "va": "0x214e6c",
+      "expected": "ffc300d1f55301a9f37b02a9f30300aa",
+      "note": "Native partial-allocation release function"
+    }
+  ],
+  "patches": [
+    {
+      "kind": "cave",
+      "va": "0x2146b4",
+      "old": "78100090",
+      "new": "21000014",
+      "note": "Skip sub_214664 debug dump (anchor)"
+    },
+    {
+      "kind": "cave",
+      "va": "0x213c64",
+      "old": "ba7a019465ae50b9741000b094fa3291010d8052e2031f32e407003207438052e3031f2ae60314aa681000b0088d3a91e80300f9bd7a0194ac7a019465ae50b9e8e34139010d8052e2031f32e3070032e407003227438052e60314aae80b00b9681000b008093b91e80300f9af7a01949e7a019465ae50b9e8e74139010d8052e2031f32e3070032e407003247438052e60314aae80b00b9681000b0089d3b91e80300f9a17a0194907a019475ae50b9e8eb4139f60300aae003082a36300094e80300aa010d8052e2031f32e3070032e407003267438052e00316aae503152ae60314aa691000b029313c91e92300a98e7a01947d7a019465ae50b9e8ef4139",
+      "new": "f5430291ba01001471164079651a40b93f022471c1010054ff013671a1030054bf380071610300549f05007128030054df050071e10200547f050071a8020054110e81520fe08152120000143f02127101010054ff011b71c1010054bf54007181010054118780520ff08052090000143f020c71e1000054ff011271a1000054bf50007161000054115a80520fa08052ec1e0014880a40b909b081520920a1721f01096b4001005409d880520990a0721f01096bc0030054099080520960a0721f01096b0006005446000014693a40912a0140f96a0800b42b4100910c0280d24d39c1a86d3981a88c0500f1a1ffff542b410091680500b90c3d00536c3500b9",
+      "note": "3.5K Main + 3:2 Proxy lookup & private StartTbl copy (0x213C64 cave) [+0x0]"
+    },
+    {
+      "kind": "cave",
+      "va": "0x213d64",
+      "old": "010d8052e2031f32e3070032e407003287438052e60314aae80b00b9681000b008b53c91e80300f9807a01946f7a019465ae50b9e8f34139010d8052e2031f32e3070032e4070032a7438052e60314aae80b00b9681000b008493d91e80300f9727a0194617a019475ae50b9e8f74139f60300aae003082a10300094e80300aa010d8052e2031f32e3070032e4070032c7438052e00316aae503152ae60314aa691000b029dd3d91e92300a95f7a01944e7a019465ae50b9e8fb4139010d8052e2031f32e3070032e4070032e7438052e60314aae80b00b9681000b008613e91e80300f9517a0194",
+      "new": "6c1501790d7d10536d3900b96d1901790c9080526cad00794d0b40b90d0600358e1380526e7902392d000014693a40912a0140f96a0500b42b4100910c0280d24d39c1a86d3981a88c0500f1a1ffff542b410091680500b90c3d00536c3500b96c1501790d7d10536d3900b96d1901796cad40794c0300340c4880526cad007917000014693a4091292100d12a0140f98a0200b42b6100910c0280d24d39c1a86d3981a88c0500f1a1ffff542b610091680500b90c3d00536c3500b96c1d01790d7d10536d3900b96d2101796cad40796c0000340c3080526cad00792b0100f9088e9c5272020014",
+      "note": "3.5K Main + 3:2 Proxy lookup & private StartTbl copy (0x213C64 cave) [+0x100]"
+    },
+    {
+      "kind": "cave",
+      "va": "0x21b7a4",
+      "old": "ea5b019494ae50b9681a40b9f50300aae003082ae05d0194682640b9f60300aae003082ad35d0194682240b9f70300aae003082ae15d0194683a40b9f80300aae003082ae85d01947b1e40b97c1240797d164079687a40b9f90300aae003082a375e0194687e40b9fa0300aae003082a",
+      "new": "740080523000001488160079ac0a40b908b081520820a1729f01086b2001005408d880520890a0729f01086ba0000054089080520860a0729f01086b410000548c0a00b9e7e3ff17610e432965124079bf003671c100005465164079bf0024716100005443000035830780522a000014",
+      "note": "3.5K Main + 3:2 Proxy CreateCh & dual-core helpers in skipped logging"
+    },
+    {
+      "kind": "cave",
+      "va": "0x213808",
+      "old": "d17b019465ae50b98812407989164079661000b0c6f83291010d8052e2031f32e3031f32f53300b9e4070032e92b00b9c7338052e82300b9f86701a9681000b008853591",
+      "new": "14000014bf022471e0000054bf022871a0000054bf02127160000054bf020c71e1000054683e0053a906150b3f05086b61000054200080523b870014c27b019428870014",
+      "note": "Playback 3:2 aspect helper (3456x2304/3840x2560/1728x1152/1152x768)"
+    },
+    {
+      "kind": "data",
+      "va": "0x3838cc",
+      "old": "00000000730400007604000079040000",
+      "new": "8604000074040000770400007a040000",
+      "note": "DMM Row 3 valid pool IDs {0x486,0x474,0x477,0x47a}"
+    },
+    {
+      "kind": "data",
+      "va": "0xf7010",
+      "old": "896a69b8",
+      "new": "89078052",
+      "note": "sfmc_dec_output_video m_pic_info_==0 threshold: mov w9,#60"
+    },
+    {
+      "kind": "data",
+      "va": "0xf710c",
+      "old": "896a69b8",
+      "new": "89078052",
+      "note": "sfmc_dec_output_video send_pin_num==0 threshold: mov w9,#60"
+    },
+    {
+      "kind": "data",
+      "va": "0x229450",
+      "old": "1f410071",
+      "new": "1f210071",
+      "note": "vld_done_queue cap: cmp w8, #8"
+    },
+    {
+      "kind": "cave",
+      "va": "0x213f00",
+      "old": "010d8052e2031f32e3070032e407003267448052e60314aae80b00b9681000d008b10091e80300f9197a0194087a019465ae50b9e8174239010d8052e2031f32e3070032e407003287448052e60314aae80b00b9681000d008450191e80300f90b7a0194fa79019465ae50b9e81b4239010d8052e2031f32e3070032e4070032a7448052e60314aae80b00b9681000d008d90191e80300f9fd790194ec79019465ae50b9",
+      "new": "e8fe41d3280200b58892407908013651a8000035889640790801245108010034090000148892407908013c51c800003588964079080128516800003509020010020000148900001088028052e826089b2beaff17001070080102000002000000030007080100000000107008010200000200000003000703010000000010000a010200000200000003000706010000000010000a01020000020000000300070301000000",
+      "note": "Select stock or Open Gate decoder preset by clip dimensions"
+    },
+    {
+      "kind": "hook",
+      "va": "0x20e7f8",
+      "old": "e826089b",
+      "new": "c2150014",
+      "note": "ImolaCreateCh(Dec) clip-specific preset"
+    },
+    {
+      "kind": "hook",
+      "va": "0x214780",
+      "old": "88160079",
+      "new": "0b1c0014",
+      "note": "3.5K Main + 3:2 Proxy CreateCh hook"
+    },
+    {
+      "kind": "hook",
+      "va": "0x21480c",
+      "old": "088e9c52",
+      "new": "3bfdff17",
+      "note": "3.5K Main + 3:2 Proxy StartTbl hook"
+    },
+    {
+      "kind": "hook",
+      "va": "0x21b8a0",
+      "old": "71164079",
+      "new": "f3e0ff17",
+      "note": "3.5K Main + 3:2 Proxy lookup hook"
+    },
+    {
+      "kind": "hook",
+      "va": "0x21b8b4",
+      "old": "610e4329",
+      "new": "ceffff17",
+      "note": "3.5K dual-core policy hook"
+    },
+    {
+      "kind": "hook",
+      "va": "0x2354e4",
+      "old": "9af40094",
+      "new": "ca78ff17",
+      "note": "Accept 3:2 Main & Proxy playback aspect"
+    },
+    {
+      "kind": "hook",
+      "va": "0x21482c",
+      "old": "c877019465ae50b966100090",
+      "new": "e00313aa8f01009458000014",
+      "note": "Fail-closed CreateCh allocator release on failure"
+    }
+  ]
+}

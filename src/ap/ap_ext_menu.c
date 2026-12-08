@@ -1,0 +1,710 @@
+/* AP6.02 clean Zero-8K Extended Format + 3.5K OG/FHD + AV-CAM.BIN auto-patch.
+ *
+ * Architecture (zero retired-8K format=5 hooks, zero UXC edits, zero .rela.dyn):
+ *   - Native format=6 (XAVC HS 4K) is the clean AP base for 4K Full & 3.5K OG.
+ *   - Native format=8 (XAVC S HD, H.264) is the clean AP base for 3.5K HD so
+ *     recording, MP4 muxing, Record Settings (50M 4:2:2 10b / 50M 4:2:0 8b /
+ *     25M 4:2:0 8b), HUD HD icon, Log Shooting exclusions & in-camera playback
+ *     all run 100% natively without AV-CAM.BIN or libmpr.so FHD patches.
+ *   - Independent Extended Format menu (raw_page=1589, menu=1567) offers:
+ *       row 0 (5593, hidden col19=0, text 0x0200871F -> native '>' arrow)
+ *       row 1 (5594, visible): XAVC HS 4K Full -> format=6 + CP wire 0xA6 (3840x2160)
+ *       row 2 (5595, visible): XAVC HS 3.5K OG -> format=6 + CP wire 0xA7 (3456x2304 OG)
+ *       row 3 (5596, visible): XAVC S 3.5K HD  -> format=8 + CP wire 0xA8 (1920x1080)
+ *   - Stock File Format (menu=34) keeps all 5 native rows untouched; on main
+ *     menu it shows native '>' (0x0200871F) while an extended profile is active.
+ *   - Selecting any stock File Format (0x1CD2F40) cleanly exits extended mode.
+ *   - 3.5K OG syncs libmpr+0x45EE80 (guarded by GOT + ELF PH1.p_memsz + hook word)
+ *     and idempotently applies the 16 AV-CAM.BIN patches via /dev/mem.
+ */
+#include <stdint.h>
+#include "av_cam_35k_patches.h"
+
+#pragma GCC visibility push(hidden)
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define H __attribute__((visibility("hidden")))
+#define INIT __attribute__((section(".text.ext_init"), noinline))
+#define DISP __attribute__((section(".text.ext_display"), noinline))
+#define CB   __attribute__((section(".text.ext_callbacks"), noinline))
+#define WIRE __attribute__((section(".text.ext_wire"), noinline))
+
+enum {
+    RAW_PAGE  = 1589,
+    MENU      = 1567,
+    ITEM_OFF  = 5593,
+    ITEM_FULL = 5594,
+    ITEM_OG   = 5595,
+    ITEM_FHD  = 5596,
+    ROW_COUNT = 4,
+    ARROW_ID  = 0x0200871FU,
+};
+
+typedef struct {
+    u32 ready;
+    u32 av_patched;
+    u32 selected;
+    u32 preference;
+    u64 mpr_og_flag; /* Cached volatile u32* (mpr_base + 0x45EE80), 0 if unverified */
+    u64 page[24];
+    u64 rows[ROW_COUNT][16];
+} State;
+
+_Static_assert(__builtin_offsetof(State, selected) == 8 &&
+               __builtin_offsetof(State, preference) == 12 &&
+               sizeof(State) <= 4096,
+               "State layout / BSS capacity");
+
+extern State ext_state H; /* 0x8F60000 */
+extern const u64 ext_page_template[24] H, ext_row_template[16] H;
+extern unsigned char ext_pages[], ext_items[], ext_parents[], ext_raw_ui[],
+    ext_ui_raw[], ext_indices[], ext_inverse[] H;
+extern unsigned char ext_layout0[], ext_layout1[], ext_layout2[], ext_layout3[] H;
+extern unsigned char ext_image_base[] H;
+extern u32 ext_format_value H;     /* 0x7FEAED0 */
+extern const volatile u32 ext_hs_rate_value H, ext_hd_rate_value H;
+extern u32 ext_exposure_mode H;      /* 0x8002E68 */
+extern u32 ext_direct_rec H;         /* 0x7FE28D8: 0=Direct Rec ON (from Photo), 1=OFF */
+extern u32 ext_still_movie_switch H; /* 0x8002328: 0=Still dial, 1=Movie/S&Q dial */
+extern u32 ext_video_standard H;     /* 0x8003548 */
+extern u32 ext_lang_value H;       /* 0x7FF05A0 */
+extern u64 ext_mpr_got_slot H;     /* 0x5A58C30 (SetMovieRecParam GOT) */
+extern unsigned char ext_service[] H; /* 0x7FC7C20 */
+
+extern u64  ext_factory_init(void) H;
+extern u64  ext_factory_display(void *, u32, u32 *) H;
+extern void ext_insert_page(void *, const void *, const void *) H;
+extern void ext_insert_item(void *, const void *, const void *) H;
+extern void ext_insert_parent(void *, const void *, const void *) H;
+extern void ext_insert_raw_ui(void *, const void *, const void *) H;
+extern void ext_insert_ui_raw(void *, const void *, const void *) H;
+extern void ext_insert_index(void *, const void *, const void *) H;
+extern void ext_insert_inverse(void *, const void *, const void *) H;
+extern u32  ext_native_format(void) H;        /* 0x1C34968 */
+extern u32  ext_native_hs4k_rate(void) H;     /* 0x1C360E0 */
+extern u32  ext_native_shd_rate(void) H;      /* 0x1C361D0 */
+extern u32  ext_native_page_restr(void) H;    /* 0x1C83604 */
+extern u32  ext_native_item_restr(void) H;    /* 0x1C8378C (format=6) */
+extern u32  ext_native_shd_item_restr(void) H;/* 0x1C8371C (format=8) */
+extern void ext_request(void *, u32) H;       /* 0x26D43FC */
+extern void ext_request_rate(void *, u32) H;  /* 0x264E0B4 */
+extern void ext_stage_hd_rate(u32) H, ext_stage_hs_rate(u32) H;
+extern void ext_enqueue_movie_format(const u32 *) H; /* 0x24EF9BC */
+extern void ext_enqueue_apsc(const u32 *) H;         /* 0x24F1014 */
+extern const u32 *ext_current_menu_id_ptr(void) H;   /* 0x28F18F0 */
+extern void *ext_dlsym(void *, const char *) H; /* 0x17166A0 */
+extern int  ext_open(const char *, int, ...) H;
+extern long ext_read(int, void *, u64) H, ext_write(int, const void *, u64) H;
+extern int  ext_fsync(int) H, ext_close(int) H;
+extern int  ext_rename(const char *, const char *) H;
+
+/* ---------- Direct AArch64 syscalls for /dev/mem AV-CAM.BIN patching ---------- */
+WIRE static long sys6(long nr, long a0, long a1, long a2, long a3, long a4, long a5) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    register long x3 __asm__("x3") = a3;
+    register long x4 __asm__("x4") = a4;
+    register long x5 __asm__("x5") = a5;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                     : "memory", "cc");
+    return x0;
+}
+
+WIRE static void flush_icache_range(const unsigned char *start, u32 len) {
+    uintptr_t p = (uintptr_t)start & ~(uintptr_t)63U;
+    uintptr_t end = ((uintptr_t)start + len + 63U) & ~(uintptr_t)63U;
+    for (uintptr_t a = p; a < end; a += 64U)
+        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t a = p; a < end; a += 64U)
+        __asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb ish\nisb" ::: "memory");
+}
+
+/* Idempotently apply the isolated 3.5K OG + 3:2 Proxy encoder+playback patches to AV-CAM.BIN
+ * in reserved DRAM (phys 0x401000000). Fast-exits in ~5 us when already patched. */
+WIRE u32 ext_ensure_av_cam_35k(void) {
+    static const char dev_mem[] = "/dev/mem";
+    long fd = sys6(56, -100, (long)dev_mem, 2 /* O_RDWR */, 0, 0, 0);
+    if (fd < 0) return 0;
+
+    /* Fast path: check the decoder preset hook installed last. */
+    long chk = sys6(222 /* mmap */, 0, 0x1000, 3 /* PROT_R|W */, 1 /* MAP_SHARED */, fd, AV_CAM_35K_SENTINEL_PAGE);
+    if (chk < 0 && chk > -4096) {
+        sys6(57, fd, 0, 0, 0, 0, 0);
+        return 0;
+    }
+    const volatile u32 *sent = (const volatile u32 *)((const unsigned char *)chk + AV_CAM_35K_SENTINEL_OFF);
+    int already = (*sent == AV_CAM_35K_SENTINEL_WORD);
+    sys6(215 /* munmap */, chk, 0x1000, 0, 0, 0, 0);
+    if (already) {
+        ext_state.av_patched = 1;
+        sys6(57, fd, 0, 0, 0, 0, 0);
+        return 1;
+    }
+
+    /* Full 12 MB mapping covering 0x000000..0xBBFFFF (all 16 patches <= 0xBACEC6) */
+    const u64 map_len = 0xBC0000ULL;
+    long m = sys6(222, 0, (long)map_len, 3, 1, fd, 0x401000000LL);
+    if (m < 0 && m > -4096) {
+        sys6(57, fd, 0, 0, 0, 0, 0);
+        return 0;
+    }
+    unsigned char *base = (unsigned char *)m;
+    u32 ok = 1;
+    /* Verify ORIL header magic (+8="ORIL", +12=5) */
+    if (*(const u32 *)(base + 8) != 0x4C49524FU || *(const u32 *)(base + 12) != 5U)
+        ok = 0;
+
+    /* Pass 1: every patch must match either official old bytes (FNV-1a) or already-applied new bytes */
+    for (u32 i = 0; ok && i < AV_CAM_35K_PATCH_COUNT; ++i) {
+        u32 off = av_cam_35k_patches[i].off;
+        u32 len = av_cam_35k_patches[i].len;
+        u32 doff = av_cam_35k_patches[i].data_off;
+        if (off + len > map_len) { ok = 0; break; }
+        u32 h = 0x811C9DC5U;
+        int m_new = 1;
+        for (u32 j = 0; j < len; ++j) {
+            unsigned char cur = base[off + j];
+            h = (h ^ (u32)cur) * 0x01000193U;
+            if (cur != av_cam_35k_new[doff + j]) m_new = 0;
+        }
+        if (h != av_cam_35k_patches[i].old_fnv && !m_new) ok = 0;
+    }
+
+    /* Pass 2: write new bytes and flush D/I cache */
+    if (ok) {
+        for (u32 i = 0; i < AV_CAM_35K_PATCH_COUNT; ++i) {
+            u32 off = av_cam_35k_patches[i].off;
+            u32 len = av_cam_35k_patches[i].len;
+            u32 doff = av_cam_35k_patches[i].data_off;
+            for (u32 j = 0; j < len; ++j)
+                base[off + j] = av_cam_35k_new[doff + j];
+            flush_icache_range(base + off, len);
+        }
+        ext_state.av_patched = 1;
+    }
+
+    sys6(215, m, (long)map_len, 0, 0, 0, 0);
+    sys6(57, fd, 0, 0, 0, 0, 0);
+    return ok;
+}
+
+/* Map menu=1567 -> 34 inside dlg_etc051 (0x1B37494) & dlg_set088 (0x1B510C0)
+ * so dismissing any popup dialog on screen 749 returns cleanly instead of aborting. */
+DISP const u32 *ext_dlg_menu_id_ptr(void) {
+    static const u32 file_format_menu = 34U;
+    const u32 *p = ext_current_menu_id_ptr();
+    return (*p == MENU) ? &file_format_menu : p;
+}
+
+/* ---------- libmpr.so +0x45EE80 guarded synchronization ---------- */
+DISP u32 ext_sync_libmpr_og(u32 enable) {
+    u64 flag_va = ext_state.mpr_og_flag;
+    if (!flag_va) {
+        u64 p = ext_mpr_got_slot;
+        u64 app_base = (u64)ext_image_base;
+        if (!p || p == app_base + 0x8F61ED8ULL || p == app_base + 0x1714D60ULL) {
+            static const char sym[] = "_ZN3mpr16SetMovieRecParamERKNS_13movieRecParamE";
+            p = (u64)ext_dlsym((void *)0, sym);
+        }
+        if (p < 0xF2EA0ULL) return 0U;
+        u64 mpr_base = p - 0xF2EA0ULL;
+        /* Verify BOTH patched OG hook word at +0xD2B74 AND expanded PH1.p_memsz at +0xA0 */
+        if (*(const u32 *)(mpr_base + 0xD2B74ULL) != 0x94085CB7U) return 0U;
+        if (*(const u32 *)(mpr_base + 0x78ULL) != 1U) return 0U;
+        if ((*(const u32 *)(mpr_base + 0x7CULL) & 2U) == 0U) return 0U;
+        if (*(const u64 *)(mpr_base + 0x88ULL) != 0x2FA448ULL) return 0U;
+        if (*(const u64 *)(mpr_base + 0xA0ULL) < 0x164A40ULL) return 0U;
+        flag_va = mpr_base + 0x45EE80ULL;
+        ext_state.mpr_og_flag = flag_va;
+    }
+    *(volatile u32 *)flag_va = enable ? 1U : 0U;
+    return 1U;
+}
+
+/* ---------- Active movie profile predicate (Movie dial, non-Direct-Rec) ---------- */
+INIT static u32 ext_is_movie_mode(void) {
+    u32 exp = ext_exposure_mode;
+    return ext_still_movie_switch != 0U && ext_direct_rec != 0U &&
+           exp <= 15U && (((0x83E0U >> exp) & 1U) != 0U);
+}
+
+static inline __attribute__((always_inline)) u32 ext_base_format(u32 sel) {
+    return sel == 3U ? 8U : 6U;
+}
+
+static inline __attribute__((always_inline)) u32 ext_matches(u32 sel, u32 fmt) {
+    return sel >= 1U && sel <= 3U && fmt == ext_base_format(sel) &&
+           (sel == 3U ? ext_hd_rate_value : ext_hs_rate_value) == (ext_video_standard & 1U);
+}
+
+/* Called only at configuration boundaries. The per-frame hooks read selected. */
+INIT static u32 ext_restore_profile(u32 fmt) {
+    u32 sel = ext_state.preference;
+    if (!ext_matches(sel, fmt)) sel = 0U;
+    if (sel == 2U && (!ext_ensure_av_cam_35k() || !ext_sync_libmpr_og(1U)))
+        sel = 0U;
+    if (sel != 2U && ext_state.mpr_og_flag) ext_sync_libmpr_og(0U);
+    ext_state.selected = sel;
+    return sel;
+}
+
+WIRE static u32 ext_selected_active(void) {
+    u32 sel = ext_state.selected;
+    return ext_matches(sel, ext_format_value) ? sel : 0U;
+}
+
+WIRE u32 ext_active_movie(void) {
+    return ext_is_movie_mode() ? ext_selected_active() : 0U;
+}
+
+/* Lazy restore for configuration-boundary wire hooks (0x4063/0x40A2, 0x4000, 0x40A3)
+ * that may execute in Movie mode before SetMovieFormat/SetMovieRecParam runs. */
+WIRE u32 ext_active_movie_or_restore(void) {
+    if (!ext_is_movie_mode()) return 0U;
+    if (!ext_state.selected && ext_state.preference && ext_state.ready != 2U)
+        ext_restore_profile(ext_format_value);
+    return ext_active_movie();
+}
+
+/* ---------- Persistence (/log/ext_fmt.bin) ---------- */
+INIT void ext_load_sidecar(void) {
+    /* Safety guard: migrate any legacy v147 format=5 before sequence_boot::run_i */
+    if (ext_format_value == 5U) {
+        ext_format_value = 6U;
+        if (!ext_state.preference) ext_state.preference = 1U;
+    }
+    int fd = ext_open("/log/ext_fmt.bin", 0);
+    if (fd >= 0) {
+        u32 buf[2] = {0, 0};
+        long size = ext_read(fd, buf, 5);
+        ext_close(fd);
+        if (size == 4 && buf[0] <= 3U)
+            ext_state.preference = buf[0];
+    }
+    /* Pre-patch AV-CAM.BIN at boot so 3.5K OG playback works immediately after cold boot */
+    if (ext_state.preference != 2U || !ext_matches(2U, ext_format_value))
+        ext_ensure_av_cam_35k();
+    ext_restore_profile(ext_is_movie_mode() ? ext_format_value : 0U);
+}
+
+INIT void ext_save_sidecar(u32 val) {
+    int fd = ext_open("/log/ext_fmt.tmp", 0x241, 0600);
+    if (fd < 0) return;
+    int ok = ext_write(fd, &val, 4) == 4;
+    if (ok) ok = ext_fsync(fd) == 0;
+    if (ext_close(fd)) ok = 0;
+    if (ok) ext_rename("/log/ext_fmt.tmp", "/log/ext_fmt.bin");
+}
+
+/* ---------- Menu callbacks ---------- */
+CB u32 ext_available(void) { return 1U; }
+CB u32 ext_always_blocked(void) { return 1U; }
+CB u32 ext_screen_749(void) { return 749U; }
+CB void ext_stage(u32 value) { (void)value; }
+
+CB u32 ext_get(void) {
+    if (!ext_is_movie_mode()) return 0U;
+    u32 fmt = ext_native_format();
+    u32 sel = ext_state.selected;
+    return ext_matches(sel, fmt) ? sel : 0U;
+}
+
+INIT static void ext_resync_cp(u32 force_format) {
+    u32 msg[4] = {0x71U, 1U, 0U, 0U};
+    ext_enqueue_apsc(msg);
+    if (force_format) {
+        msg[0] = 0xF3U;
+        ext_enqueue_movie_format(msg);
+    }
+}
+
+CB void ext_confirm(u32 item) {
+    u32 n = item - ITEM_OFF;
+    if (ext_state.ready != 1U || !ext_is_movie_mode() || n == 0U || n >= ROW_COUNT) return;
+    const u32 *row = (const u32 *)ext_state.rows[n];
+    if (row[0] != item || row[1] != item || row[13] != n) return;
+    if (n == 3U ? ext_native_shd_item_restr() : ext_native_item_restr()) return;
+
+    u32 old_sel = ext_state.selected, old_pref = ext_state.preference;
+    u32 target_fmt = ext_base_format(n);
+    if (n == 2U && (!ext_ensure_av_cam_35k() || !ext_sync_libmpr_og(old_sel == 2U))) return;
+    ext_state.ready = 2U;
+    ext_state.selected = 0U;
+    ext_sync_libmpr_og(0U);
+
+    void *object = ext_service;
+    ext_request(&object, target_fmt);
+    if (ext_native_format() != target_fmt) goto rejected;
+    /* Ensure 60p (NTSC=0) / 50p (PAL=1) for 0x5002 profiles */
+    u32 target_rate = ext_video_standard & 1U;
+    u32 old_rate = (n == 3U) ? ext_native_shd_rate() : ext_native_hs4k_rate();
+    if (old_rate != target_rate) {
+        if (n == 3U) ext_stage_hd_rate(target_rate);
+        else ext_stage_hs_rate(target_rate);
+        ext_request_rate(&object, target_rate);
+    }
+    u32 cur_rate = (n == 3U) ? ext_native_shd_rate() : ext_native_hs4k_rate();
+    if (cur_rate != target_rate || (n == 2U && !ext_sync_libmpr_og(1U))) goto rejected;
+    ext_state.selected = ext_state.preference = n;
+    ext_state.ready = 1U;
+    ext_resync_cp(1U);
+    ext_save_sidecar(n);
+    return;
+
+rejected:
+    ext_state.preference = old_pref;
+    if (old_sel) ext_restore_profile(ext_native_format());
+    ext_state.ready = 1U;
+    if (old_sel) ext_resync_cp(1U);
+}
+
+/* Called when user confirms ANY stock File Format (including XAVC HS 4K = 6 or XAVC S HD = 8). */
+CB void ext_file_format_confirm(void *svc, u32 fmt) {
+    u32 was_ext = ext_state.selected;
+    u32 old_fmt = ext_native_format();
+    if (ext_state.selected || ext_state.preference) {
+        ext_state.selected = 0U;
+        ext_state.preference = 0U;
+        ext_sync_libmpr_og(0U);
+        ext_save_sidecar(0U);
+    }
+    ext_request(svc, fmt);
+    if (was_ext && old_fmt == fmt && ext_is_movie_mode())
+        ext_resync_cp(1U);
+}
+
+/* ---------- MPR / CP Wire helpers ---------- */
+WIRE void ext_prepare_format_input(u32 *req) {
+    /* Preserve active 0xA6/A7/A8 tag across Movie->Still pre-0x3003 0x4000
+     * (while selected is still non-zero before post-0x3012 SetMovieRecParam)
+     * so CP stays in 0x5002 until 0x3003/0x3012 switches cleanly to Still LV. */
+    if (!ext_active_movie_or_restore() &&
+        (ext_state.ready == 2U || !ext_selected_active()))
+        return;
+    req[1] = 4U;                                    /* 4K size -> CP message[8]=3 */
+    req[2] = 2U;                                    /* HEVC/HS codec family */
+    req[3] = (ext_video_standard & 1U) ? 18U : 20U; /* 50p / 60p selector */
+    req[4] = 1U;
+    req[5] = 0U;
+    req[6] = 0x4C4C4655U;                           /* "FULL" wire marker */
+    req[7] = 0U;                                    /* 10-bit DCE50% YC from CP */
+}
+
+WIRE void ext_before_set_movie_rec_param(unsigned char *rec_param) {
+    (void)rec_param;
+    if (ext_state.ready == 2U) return;
+    u32 movie = ext_is_movie_mode();
+    u32 old = ext_state.selected;
+    u32 sel = ext_restore_profile(movie ? ext_format_value : 0U);
+    if (old != sel && movie) ext_resync_cp(1U);
+}
+
+/* ---------- Assembly glue (callbacks section) ---------- */
+__asm__(".section .text.ext_callbacks,\"ax\"\n"
+        /* 0x1C9F054: private restriction 4231 -> XAVC HS 4K item restriction;
+         * block HS4K 24p (idx=117) while 4K Full/3.5K OG active in Movie mode;
+         * block XAVC S HD non-60p/50p (idx=131..135: 30p/25p/24p/120p/100p)
+         * while XAVC S 3.5K HD (selected==3) active in Movie mode. */
+        ".global ext_restriction\n.hidden ext_restriction\next_restriction:\n"
+        "uxth w0,w0\n"
+        "mov w1,4231\ncmp w0,w1\nb.eq 1f\n"
+        "cmp w0,117\nb.eq 4f\n"
+        "sub w1,w0,131\ncmp w1,4\nb.hi 2f\n"
+        "adrp x1,ext_exposure_mode\nldr w1,[x1,:lo12:ext_exposure_mode]\n"
+        "cmp w1,15\nb.eq 5f\nsub w1,w1,5\ncmp w1,4\nb.hi 2f\n"
+        "5: adrp x1,ext_state\nldr w1,[x1,:lo12:ext_state+8]\ncmp w1,3\nb.ne 2f\n"
+        "b 6f\n"
+        "4: adrp x1,ext_exposure_mode\nldr w1,[x1,:lo12:ext_exposure_mode]\n"
+        "cmp w1,15\nb.eq 3f\nsub w1,w1,5\ncmp w1,4\nb.hi 2f\n"
+        "3: adrp x1,ext_state\nldr w1,[x1,:lo12:ext_state+8]\n"
+        "sub w1,w1,1\ncmp w1,1\nb.hi 2f\n"
+        "6: adrp x0,ext_always_blocked\nadd x0,x0,:lo12:ext_always_blocked\nret\n"
+        "2: b ext_native_restriction\n"
+        "1: adrp x0,ext_native_item_restr\nadd x0,x0,:lo12:ext_native_item_restr\nret\n"
+
+        /* 0x18C4C38: PIC menu title & Extended Format options (clobbers only x1/x2). */
+        ".section .text.ext_init,\"ax\"\n"
+        ".global ext_set_string\n.hidden ext_set_string\next_set_string:\n"
+        "mov w2,0xfff1\nmovk w2,0x0200,lsl 16\ncmp w1,w2\nb.eq 1f\n"
+        "add w2,w2,1\ncmp w1,w2\nb.eq 2f\n"
+        "add w2,w2,1\ncmp w1,w2\nb.eq 3f\n"
+        "add w2,w2,1\ncmp w1,w2\nb.eq 4f\n"
+        "b ext_native_set_id\n"
+        "1: adrp x2,ext_lang_value\nldr w2,[x2,:lo12:ext_lang_value]\n"
+        "cmp w2,25\nb.eq 5f\ncmp w2,24\nb.eq 6f\n"
+        "adr x1,.Lext_title\nb ext_native_set_text\n"
+        "5: adr x1,.Lext_title_sc\nb ext_native_set_text\n"
+        "6: adr x1,.Lext_title_tc\nb ext_native_set_text\n"
+        "2: adr x1,.Lext_full\nb ext_native_set_text\n"
+        "3: adr x1,.Lext_og\nb ext_native_set_text\n"
+        "4: adr x1,.Lext_fhd\nb ext_native_set_text\n"
+        ".Lext_title: .byte 0xee,0x99,0xa0\n.asciz \"Extended Format\"\n"
+        ".Lext_title_sc: .byte 0xee,0x99,0xa0\n.asciz \"扩展格式\"\n"
+        ".Lext_title_tc: .byte 0xee,0x99,0xa0\n.asciz \"擴展格式\"\n"
+        ".Lext_full: .asciz \"XAVC HS 4K Full\"\n"
+        ".Lext_og: .asciz \"XAVC HS 3.5K OG\"\n"
+        ".Lext_fhd: .asciz \"XAVC S 3.5K HD\"\n"
+        ".balign 4\n"
+        ".section .text.ext_callbacks,\"ax\"\n"
+
+        /* 0x1C14748: main menu current-value getter; show native '>' (0x0200871F)
+         * on stock File Format (menu 34) while an extended format is active in Movie mode. */
+        ".global ext_main_val_text\n.hidden ext_main_val_text\next_main_val_text:\n"
+        "cmp w0,34\nb.ne 1f\n"
+        "adrp x2,ext_exposure_mode\nldr w2,[x2,:lo12:ext_exposure_mode]\n"
+        "cmp w2,15\nb.eq 2f\nsub w2,w2,5\ncmp w2,4\nb.hi 1f\n"
+        "2: adrp x2,ext_state\nldr w2,[x2,:lo12:ext_state+8]\ncbz w2,1f\n"
+        "mov w0,0x871f\nmovk w0,0x0200,lsl 16\nret\n"
+        "1: stp x29,x30,[sp,-0x20]!\nb ext_native_main_val_continue\n"
+
+        /* 0x2649B78: model prop 1324 interlock when external path writes format != base_fmt(sel).
+         * Preserves all regs except x1/x2/x3/x30. */
+        ".global ext_format_interlock\n.hidden ext_format_interlock\next_format_interlock:\n"
+        "str w20,[x0]\nldr w1,[x19,16]\ncmp w1,1324\nb.ne 1f\n"
+        "adrp x2,ext_format_value\nadd x2,x2,:lo12:ext_format_value\n"
+        "cmp x0,x2\nb.ne 1f\n"
+        "adrp x3,ext_state\nadd x3,x3,:lo12:ext_state\n"
+        "ldr w1,[x3,8]\ncbnz w1,2f\nldr w1,[x3,12]\ncbz w1,1f\n"
+        "2: cmp w1,3\nmov w2,8\nmov w1,6\ncsel w1,w2,w1,eq\n"
+        "cmp w20,w1\nb.eq 1f\n"
+        "str xzr,[x3,8]\n1: ret\n"
+
+        /* 0x18B48AC: independent shooting HUD resolution label (Movie mode only).
+         * 4K Full/3.5K OG require format==6; 3.5K HD requires format==8. Clobbers only x3/x4. */
+        ".global ext_hud_text\n.hidden ext_hud_text\next_hud_text:\n"
+        "mov x3,x21\n"
+        "adrp x4,ext_exposure_mode\nldr w4,[x4,:lo12:ext_exposure_mode]\n"
+        "cmp w4,15\nb.eq 5f\nsub w4,w4,5\ncmp w4,4\nb.hi 9f\n"
+        "5: adrp x4,ext_state\nldr w4,[x4,:lo12:ext_state+8]\ncbz w4,9f\n"
+        "cmp w4,3\nb.eq 8f\n"
+        "adrp x3,ext_format_value\nldr w3,[x3,:lo12:ext_format_value]\ncmp w3,6\nb.ne 10f\n"
+        "cmp w4,1\nb.eq 6f\ncmp w4,2\nb.eq 7f\n"
+        "10: mov x3,x21\nret\n"
+        "8: adrp x3,ext_format_value\nldr w3,[x3,:lo12:ext_format_value]\ncmp w3,8\nb.ne 10b\n"
+        "adr x3,.Lhud_fhd\nret\n"
+        "6: adr x3,.Lhud_full\nret\n"
+        "7: adr x3,.Lhud_og\n9: ret\n"
+        ".Lhud_full: .asciz \"4K FULL\"\n"
+        ".Lhud_og: .asciz \"3.5K OG\"\n"
+        ".Lhud_fhd: .asciz \"HD 3.5K\"\n"
+        ".balign 4\n"
+
+        /* 0x317AAF8: cold-boot sidecar load + AV-CAM.BIN pre-patch. */
+        ".global ext_boot_load\n.hidden ext_boot_load\next_boot_load:\n"
+        "stp x29,x30,[sp,-16]!\nbl ext_load_sidecar\nmov x0,x19\n"
+        "ldp x29,x30,[sp],16\nret\n"
+
+        /* 0x2221878: screen 749 presenter default focus = row 0 (widget 9). */
+        ".global ext_list_populate\n.hidden ext_list_populate\next_list_populate:\n"
+        "stp x29,x30,[sp,-16]!\nbl ext_native_list_items\ncbz w0,8f\n"
+        "ldr x1,[x19,0x30]\nldr w2,[x1,0x40]\ncmp w2,0x35\nb.ne 8f\n"
+        "ldr x1,[x1,0x48]\nadd x1,x1,0xd,lsl 12\nmov w2,9\nstr w2,[x1,0xf38]\n"
+        "8: ldp x29,x30,[sp],16\nret\n"
+
+        /* 0x222122C: screen 749 controller cursor sync & OK focused-item fallback. */
+        ".global ext_ctrl_select\n.hidden ext_ctrl_select\next_ctrl_select:\n"
+        "ldr x2,[x0,0x80]\ncbz x2,12f\nmov x3,x2\nldr w5,[x2,8]\n"
+        "9: ldr w4,[x2,12]\ncmp w4,w1\nb.eq 11f\n"
+        "ldr w4,[x2,8]\ncmp w4,w5\nb.hs 10f\nmov w5,w4\nmov x3,x2\n"
+        "10: ldr x2,[x2]\ncbnz x2,9b\nmov x2,x3\n"
+        "11: ldr w1,[x2,8]\nb ext_native_set_cursor\n"
+        "12: ret\n"
+
+        /* ---------- Assembly glue (wire/S35/MPR section at PT_LOAD[0] tail) ---------- */
+        ".section .text.ext_wire,\"ax\"\n"
+
+        /* 0x359F2CC: single entry covering all 5 CP format_input callers. */
+        ".global ext_format_input\n.hidden ext_format_input\next_format_input:\n"
+        "stp x29,x30,[sp,-32]!\nstp x0,x1,[sp,16]\n"
+        "bl ext_prepare_format_input\n"
+        "ldp x0,x1,[sp,16]\nldp x29,x30,[sp],32\n"
+        "stp x29,x30,[sp,-0x20]!\nb ext_native_format_wrapper_continue\n"
+
+        /* 0x35F8DF8: write 0xA6/0xA7/0xA8 into message[19] (FP+0x4B). */
+        ".global ext_format_wire\n.hidden ext_format_wire\next_format_wire:\n"
+        "ldr w8,[x19,4]\ncmp w8,4\nb.ne 1f\n"
+        "ldr w8,[x19,0x18]\nmov w9,0x4655\nmovk w9,0x4c4c,lsl 16\ncmp w8,w9\nb.ne 1f\n"
+        "adrp x8,ext_state\nldr w8,[x8,:lo12:ext_state+8]\n"
+        "sub w9,w8,1\ncmp w9,2\nb.hi 1f\n"
+        "add w8,w8,0xa5\nstrb w8,[x29,0x4b]\n"
+        "1: ldrh w0,[x29,0x3a]\nb ext_native_format_wire_continue\n"
+
+        /* 0x35E5474: force Full Frame (w0=2) in APS-C wire while extended active. */
+        ".global ext_apsc_wire\n.hidden ext_apsc_wire\next_apsc_wire:\n"
+        "stp x0,x1,[sp,-32]!\nstp x2,x30,[sp,16]\n"
+        "bl ext_active_movie_or_restore\nmov w9,w0\n"
+        "ldp x2,x30,[sp,16]\nldp x0,x1,[sp],32\n"
+        "cbz w9,1f\nmov w0,2\n"
+        "1: cmp w0,1\nb ext_native_apsc_wire_continue\n"
+
+        /* 0x35F2DE0: force Full Frame (w0=0) in frame_size wire while extended active. */
+        ".global ext_frame_size_wire\n.hidden ext_frame_size_wire\next_frame_size_wire:\n"
+        "ldr w0,[x0,8]\nstp x0,x1,[sp,-32]!\nstp x2,x30,[sp,16]\n"
+        "bl ext_active_movie_or_restore\nmov w9,w0\n"
+        "ldp x2,x30,[sp,16]\nldp x0,x1,[sp],32\n"
+        "cbz w9,1f\nmov w0,0\n"
+        "1: b ext_native_frame_size_wire_continue\n"
+
+        /* 4 Super35 menu callbacks: lock APS-C/S35 OFF while extended active. */
+        ".global ext_s35_value\n.hidden ext_s35_value\next_s35_value:\n"
+        "str x30,[sp,-16]!\nbl ext_active_movie\nldr x30,[sp],16\n"
+        "cbz w0,1f\nmov w0,2\nret\n"
+        "1: stp x29,x30,[sp,-0x30]!\nb ext_native_s35_value_continue\n"
+
+        ".global ext_s35_restr\n.hidden ext_s35_restr\next_s35_restr:\n"
+        "str x30,[sp,-16]!\nbl ext_active_movie\nldr x30,[sp],16\n"
+        "cbz w0,1f\nmov w0,1\nret\n"
+        "1: stp x29,x30,[sp,-0x30]!\nb ext_native_s35_restr_continue\n"
+
+        ".global ext_s35_set\n.hidden ext_s35_set\next_s35_set:\n"
+        "stp x0,x30,[sp,-16]!\nbl ext_active_movie\nmov w9,w0\nldp x0,x30,[sp],16\n"
+        "cbnz w9,1f\nstp x29,x30,[sp,-0x70]!\nb ext_native_s35_set_continue\n1: ret\n"
+
+        ".global ext_s35_action\n.hidden ext_s35_action\next_s35_action:\n"
+        "stp x0,x30,[sp,-16]!\nbl ext_active_movie\nmov w9,w0\nldp x0,x30,[sp],16\n"
+        "cbnz w9,1f\nstp x29,x30,[sp,-0x30]!\nb ext_native_s35_action_continue\n1: ret\n"
+
+        /* 0x361E568 / 0x361E65C: before mpr::SetMovieRecParam(x0) */
+        ".global ext_set_movie_rec_param\n.hidden ext_set_movie_rec_param\next_set_movie_rec_param:\n"
+        "stp x0,x30,[sp,-16]!\nbl ext_before_set_movie_rec_param\n"
+        "ldp x0,x30,[sp],16\nb ext_native_set_movie_rec_param\n"
+
+        /* 0x35BD250: infra_vdt_set_output_pin_format_param case 3 (VDT_OUT_YC_PIN_PROXY = 0x303).
+         * When 3.5K OG (ext_active_movie()==2) is active:
+         *   a1[4]==0 (HEVC Proxy): 1920x1080 -> 1728x1152 (3:2)
+         *   a1[4]==1 (AVC Proxy):  1280x720  -> 1152x768  (3:2)
+         * All other modes / pin types stay untouched. */
+        ".global ext_vdt_proxy_pin_fmt\n.hidden ext_vdt_proxy_pin_fmt\next_vdt_proxy_pin_fmt:\n"
+        "bl ext_active_movie\n"
+        "cmp w0,2\n"
+        "ldr w0,[x19,0x10]\n"
+        "b.ne 2f\n"
+        "cbnz w0,1f\n"
+        "mov w0,1728\n"
+        "strh w0,[x29,0x60]\n"
+        "mov w0,1152\n"
+        "b ext_native_vdt_proxy_store_h\n"
+        "1: cmp w0,1\n"
+        "b.ne 2f\n"
+        "mov w0,1152\n"
+        "strh w0,[x29,0x60]\n"
+        "mov w0,768\n"
+        "b ext_native_vdt_proxy_store_h\n"
+        "2: b ext_native_vdt_proxy_continue\n"
+
+        /* 0x18B7C08 (BL sub_183C8E0 in view_mp_af_window::send_to_mp_distributor):
+         * During 3.5K OG (ext_active_movie()==2), set s[+0x270] = 1 (CP sub_5A4152)
+         * so CP cpActAfWindow::sub_128438 skips its strict 16:9 (0,38,640,404) +-5px
+         * layout assertion while LCD displays 3:2 (0,0,640,480) and EVF/HDMI display 16:9. */
+        ".global ext_af_window_send\n.hidden ext_af_window_send\next_af_window_send:\n"
+        "stp x0,x1,[sp,-32]!\nstp x2,x30,[sp,16]\n"
+        "bl ext_active_movie\nmov w9,w0\n"
+        "ldp x2,x30,[sp,16]\nldp x0,x1,[sp],32\n"
+        "cmp w9,2\nb.ne 1f\n"
+        "mov w9,1\nstr w9,[x2,0x270]\n"
+        "1: b ext_native_mp_send\n"
+        ".previous\n");
+
+/* ---------- Boot-time 7-map registration ---------- */
+INIT u64 ext_init(void) {
+    u64 result = ext_factory_init();
+    if (ext_state.ready) return result;
+    volatile u64 page[2], rows[2 * ROW_COUNT];
+    for (u32 i = 0; i < 24; ++i) ext_state.page[i] = ext_page_template[i];
+    for (u32 n = 0; n < ROW_COUNT; ++n) {
+        for (u32 i = 0; i < 16; ++i) ext_state.rows[n][i] = ext_row_template[i];
+        u32 *r = (u32 *)ext_state.rows[n];
+        r[0] = r[1] = ITEM_OFF + n;
+        r[2] = n ? (0x0200FFF1U + n) : ARROW_ID;
+        r[13] = n;
+        r[16] = 0x3B98U;
+        for (u32 i = 68; i < 108; i += 2)
+            *(uint16_t *)((unsigned char *)r + i) = n ? 1U : 0U;
+        *(uint16_t *)((unsigned char *)r + 116) = (n == 3U) ? 106U : 4231U;
+        rows[2 * n] = ITEM_OFF + n;
+        rows[2 * n + 1] = (u64)r;
+    }
+    u32 *p = (u32 *)ext_state.page;
+    p[0] = 0x0200FFF1U;
+    p[6] = 0x02FF0004U; p[7] = 0x02FF0005U;
+    p[21] = ROW_COUNT;
+    ext_state.page[11] = (u64)ext_state.rows;
+    ext_state.page[14] = (u64)ext_available;
+    ext_state.page[15] = (u64)ext_get;
+    ext_state.page[16] = (u64)ext_stage;
+    ext_state.page[17] = (u64)ext_confirm;
+    ((unsigned char *)p)[144] = 0;
+    ext_state.page[19] = (u64)ext_screen_749;
+    ext_state.page[20] = 0;
+    ext_state.page[21] = (u64)ext_native_page_restr;
+    ext_state.page[22] = 0;
+    page[0] = RAW_PAGE; page[1] = (u64)ext_state.page;
+    u32 parents[] = {ITEM_OFF, MENU, ITEM_FULL, MENU, ITEM_OG, MENU, ITEM_FHD, MENU};
+    u32 forward[] = {RAW_PAGE, MENU}, reverse[] = {MENU, RAW_PAGE};
+    u32 indices[] = {ITEM_OFF, ITEM_OFF, ITEM_FULL, ITEM_FULL, ITEM_OG, ITEM_OG, ITEM_FHD, ITEM_FHD};
+    ext_insert_page(ext_pages, (const void *)page, (const void *)(page + 2));
+    ext_insert_item(ext_items, (const void *)rows, (const void *)(rows + 2 * ROW_COUNT));
+    ext_insert_parent(ext_parents, parents, parents + 2 * ROW_COUNT);
+    ext_insert_raw_ui(ext_raw_ui, forward, forward + 2);
+    ext_insert_ui_raw(ext_ui_raw, reverse, reverse + 2);
+    ext_insert_index(ext_indices, indices, indices + 2 * ROW_COUNT);
+    ext_insert_inverse(ext_inverse, indices, indices + 2 * ROW_COUNT);
+    ext_state.ready = 1U;
+    return result;
+}
+
+/* ---------- 4-buffer back-screen layout publication ---------- */
+DISP static void insert_layout(u32 *d) {
+    if (d[1] > 8) return;
+    u32 *target = 0, at = 0;
+    for (u32 t = 0; t < d[1]; ++t) {
+        u32 *tab = d + 2 + 1009 * t;
+        if (tab[0] > 16) return;
+        for (u32 g = 0; g < tab[0]; ++g) {
+            u32 *group = tab + 1 + 63 * g;
+            if (group[2] > 30) return;
+            for (u32 i = 0; i < group[2]; ++i) {
+                u32 id = group[3 + 2 * i];
+                if (id == MENU) return;
+                if (d[8074 + t] == 2 && group[1] == 0 && id == 34) {
+                    if (target) return;
+                    target = group; at = i + 1;
+                }
+            }
+        }
+    }
+    if (!target || target[2] == 30) return;
+    for (u32 i = target[2]; i > at; --i) {
+        target[3 + 2 * i] = target[1 + 2 * i];
+        target[4 + 2 * i] = target[2 + 2 * i];
+    }
+    target[3 + 2 * at] = MENU;
+    ++target[2];
+    u32 page = 0;
+    for (u32 t = 0; t < d[1]; ++t) {
+        u32 *tab = d + 2 + 1009 * t;
+        for (u32 g = 0; g < tab[0]; ++g) {
+            u32 *group = tab + 1 + 63 * g;
+            for (u32 i = 0; i < group[2]; ++i) {
+                if (i % 7 == 0) ++page;
+                group[4 + 2 * i] = page;
+            }
+        }
+    }
+    d[0] = page;
+}
+
+DISP u64 ext_display(void *util, u32 type, u32 *out) {
+    u64 result = ext_factory_display(util, type, out);
+    if (!type && ext_state.ready && ext_is_movie_mode() &&
+        ((void *)out == ext_layout0 || (void *)out == ext_layout1 ||
+         (void *)out == ext_layout2 || (void *)out == ext_layout3))
+        insert_layout(out);
+    return result;
+}

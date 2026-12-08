@@ -4,18 +4,62 @@
 
 This directory documents the **memory layouts, data structures, cross-core IPC protocols, hardware registers, and core C/assembly implementation principles** behind **A7 IV Video Extensions** (targeting Sony α7 IV / CXD90057 on official firmware Ver. 6.02).
 
-> All addresses, struct offsets, and logic below correspond to the stock Ver. 6.02 baseline and the fully classified JSON diffs in [patch/](../../../patch/) (`0` unclassified runs). No proprietary Sony firmware binaries are redistributed.
+> All addresses, struct offsets, and logic below correspond to the stock Ver. 6.02 baseline, the open `main` source code in [src/](../../../src/), and the fully classified JSON diffs in [patch/](../../../patch/) (`0` unclassified runs). No proprietary Sony firmware binaries are redistributed.
 
 ---
 
 ## Technical Deep-Dive Index
 
-| Guide | Core Topics Covered |
-| --- | --- |
-| [1. AP/CP Protocol, Zero-UXC Menu Injection & Mode Isolation](ap-cp-protocol-and-menu.md) | Zero-UXC dynamic menu registration (`menu 1567`), `State` layout, `0x4000` tail-byte tokens (`0xA6/0xA7/0xA8`), Photo & Direct-Rec isolation, lazy restore before `0x4063/0x40A2` |
-| [2. CP `0x5002` SplitEE Pipeline, Breathing Comp & Bad-Pixel Mapping](cp-splitee-pipeline.md) | `k60_split5002_build`/`bind` ABI, private 16 KB stack, `4352×2904` intermediate canvas, L2 main descriptor (`0xBF5EC8/0xBF6A80`) fix, PFR DMM expansion, Pin 0–3 sinks & defect re-projection |
-| [3. End-to-End 3.5K Open Gate (`3456×2304`, 3:2)](open-gate-3k5.md) | RC 3:2 aspect bypass, `libmpr.so` / `M01.XML` sync, `/dev/mem` idempotent runtime `AV-CAM.BIN` hot-patching (16 sites), 65×31 ZPD in-place expansion & `sub_1297E8` touch-tracking frame mapping |
-| [4. Native 17³ VFX MLUT Hardware 3D-LUT & Tail-Frame Drain](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA unlock, `/setting/lut` redirect, 56-byte `'LUT1'` UIPC frames, DMM `0x62A` phys mapping, `MLUT_CONFIG_ENABLE` 124-byte grid DMA, VSYNC routing & S-Log3 `a9` drain hold |
+| Guide | Core Topics Covered | Source Code |
+| --- | --- | --- |
+| [1. AP/CP Protocol, Zero-UXC Menu Injection & Mode Isolation](ap-cp-protocol-and-menu.md) | Zero-UXC dynamic menu registration (`menu 1567`), `State` layout, `0x4000` tail-byte tokens (`0xA6/0xA7/0xA8`), Photo & Direct-Rec isolation, lazy restore before `0x4063/0x40A2` | [ap_ext_menu.c](../../../src/ap/ap_ext_menu.c) · [hs4k_menu_format.S](../../../src/ap/hs4k_menu_format.S) |
+| [2. CP `0x5002` SplitEE Pipeline, Breathing Comp & Bad-Pixel Mapping](cp-splitee-pipeline.md) | `k60_split5002_build`/`bind` ABI, private 16 KB stack, `4352×2904` intermediate canvas, L2 main descriptor (`0xBF5EC8/0xBF6A80`) fix, PFR DMM expansion, Pin 0–3 sinks & defect re-projection | [hs4k_splitee.c](../../../src/cp/hs4k_splitee.c) · [hs4k_pipeline.c](../../../src/cp/hs4k_pipeline.c) · [hs4k_ddx.c](../../../src/cp/hs4k_ddx.c) |
+| [3. End-to-End 3.5K Open Gate (`3456×2304`, 3:2)](open-gate-3k5.md) | RC 3:2 aspect bypass, `libmpr.so` / `M01.XML` sync, `/dev/mem` idempotent runtime `AV-CAM.BIN` hot-patching (16 sites), 65×31 ZPD in-place expansion & `sub_1297E8` touch-tracking frame mapping | [ap_ext_menu.c](../../../src/ap/ap_ext_menu.c) · [plans/](../../../src/ap/plans/) · [hs4k_pipeline.c](../../../src/cp/hs4k_pipeline.c) |
+| [4. Native 17³ VFX MLUT Hardware 3D-LUT & Tail-Frame Drain](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA unlock, `/setting/lut` redirect, 56-byte `'LUT1'` UIPC frames, DMM `0x62A` phys mapping, `MLUT_CONFIG_ENABLE` 124-byte grid DMA, VSYNC routing & S-Log3 `a9` drain hold | [ap_lut_uipc.c](../../../src/ap/ap_lut_uipc.c) · [vfx_mlut.c](../../../src/cp/vfx_mlut.c) |
+
+---
+
+## Dual-Core System Architecture
+
+```mermaid
+flowchart TB
+    subgraph AP["AP: Linux / AArch64 (appFw.so + libmpr.so)"]
+        M["Zero-UXC Dynamic Menu (menu 1567)"]
+        ISO["Photo/Direct-Rec Isolation & Lazy Restore"]
+        MPR["libmpr.so + M01.XML 3:2 Sync"]
+        AVP["/dev/mem Idempotent AV-CAM.BIN Hot-Patch"]
+        LUTAP["LUT Menu/HAITA + /setting/lut + S-Log3 ISP"]
+        M --> ISO
+        M --> MPR
+        M --> AVP
+    end
+
+    subgraph IPC["Cross-Core IPC & Shared DRAM"]
+        CMD4000["0x4000 Tail Token (0xA6 / 0xA7 / 0xA8)"]
+        CMD4063["0x4063 / 0x40A2 / 0x4029 / 0x4056"]
+        UIPC["'LUT1' 56 B UIPC (QID 0x92AE085A) + DMM 0x62A"]
+    end
+
+    subgraph CP["CP: RTOS / ARM Thumb-2 (CPAPP-B.BIN)"]
+        BOOT["Boot Loader -> .text (7712 B) + .stream (15344 B)"]
+        SPLIT["0x5002 SplitEE Dual Builder + L2 Main Desc"]
+        BPC["SplitEE Per-Body Defect Re-Projection"]
+        OG["3.5K OG Geometry + ZPD 65x31 + Touch Frame"]
+        MLUT["Task 160 + DMAC-5 + 124 B Grid DMA + VSYNC"]
+        SPLIT --> BPC
+        SPLIT --> OG
+        OG --> MLUT
+    end
+
+    ISO --> CMD4000
+    ISO --> CMD4063
+    LUTAP --> CMD4063
+    LUTAP --> UIPC
+    CMD4000 --> SPLIT
+    CMD4063 --> SPLIT
+    CMD4063 --> MLUT
+    UIPC --> MLUT
+```
 
 ---
 

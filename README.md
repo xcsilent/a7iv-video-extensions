@@ -40,7 +40,8 @@ a7iv-video-extensions/
 ├── CHANGELOG.md / CHANGELOG_EN.md # 版本说明、包哈希与验证状态
 ├── assets/                        # 图表与静态资源
 ├── features/                      # 面向摄影师的功能上手指南（含 en/ 英文版）
-├── docs/technical/                # 面向开发者的核心代码实现原理与架构文档（含 en/ 英文版）
+├── docs/technical/                # 面向开发者的核心代码实现原理与过程架构图（含 en/ 英文版）
+├── src/                           # 稳定主分支核心源码（AP / CP C 与汇编、构建脚本、离线回归测试）
 └── patch/                         # 零依赖重建脚本 apply.py 与全分类 JSON 差分
 ```
 
