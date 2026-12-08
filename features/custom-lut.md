@@ -35,6 +35,6 @@
 | `appFw.so` · `0x35F4A74`、`0x35F66FC`、`0x35EEE70`、`0x359EFB4` | 同步 S-Log3 ISP（DRO/CL 关闭 + PP8/9 参数）、Base ISO 800（`0x4029`）与冷开机/唤醒/回放返回重放；在 PPLUT 模式下令 ISP 源固定为 S-Log3 / SG3.Cine，使 `S-Gamut3` 用户槽由 CP Look 5 `SG3CTOSG3` 完成单次色域转换，并在批量回复后重载 48,000 + 124 B 完整用户表实现开机自动恢复。 |
 | `appFw.so` · `0x4AB7CBC..0x4AB7CBF` | 开放图片配置文件表中的 `PPLUT1–PPLUT4` 四个槽位。 |
 | `CPAPP-B.BIN` · `0x150A66`、`0xA64ACA`、`0xA94A0C..0xA94AA4` | 启动时清除出厂屏蔽字节 `0x0143C9F5`、激活 Task 160 并开启 DMAC-5；替换 5 个空桩 `ddl_VfxSetMlut*`；在 `0xA94A7E` 与 `0xA64ACA` 新增 `MLUT_CONFIG_ENABLE (0x4C334443)` 命令，通过原厂 DMA 描述符链将用户表尾部 **124 字节（31 字）非均匀采样网格配置**传输至 `MLUT+0x400` 后再启用 3D-LUT。 |
-| `CPAPP-B.BIN` · `0xA9520A`、`0xA97E7A`、`0xA97EA0` | VSYNC 帧级输出路由：Log 模式下保持 `Out0` 主录旁路（纯灰片）、按「显示 LUT」单帧无闪烁翻转 `Out1..3` 监看（FHD 同步拆通道），PPLUT 模式下四路全开；并保护 `bit21/bit28` 不被次级重载覆盖。 |
+| `CPAPP-B.BIN` · `0xA9520A`、`0xA97E7A`、`0xA97EA0` | VSYNC 帧级输出路由：Log 模式下保持 `Out0` 主录旁路（纯灰片）、按「显示 LUT」单帧无闪烁翻转 `Out1..3` 监看（FHD 同步拆通道），PPLUT 模式下四路全开；保护 `bit21/bit28` 不被次级重载覆盖，并在 `v6.03-beta2` 通过逐帧 `a9` 状态在 S-Log3 尾帧排空阶段保持 VFX MLUT 路由，消除尾帧闪灰/色偏（详见[技术路线说明](../TECHNICAL_ROADMAP.md)）。 |
 
 **实机验证范围**：用户 `.cube` 导入、S-Log3 Base ISO 800、主录/监看双路分流、双色域实拍切换、MP4 `SONYBCUB` 内嵌、PPLUT 烘焙直出（恒等与 ASTIA 亮度对齐）以及关机重启自动恢复均已真机通过；PPLUT `S-Gamut3` 用户槽的实拍色块对照仍待完成。

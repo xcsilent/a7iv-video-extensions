@@ -7,7 +7,7 @@
 
 Video feature extensions for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**, adding three extended recording formats, 3:2 Open Gate, extended-format bad-pixel mapping, and native custom 3D-LUT support.
 
-**Every public release is delivered as a complete, stock-6.02-based full SD update package (one-step install of patched CP + AP libraries, with no SSH and no separate CP-only/SSH deployment).** Releases and distribution channels provide two complete `BODYDATA.DAT` packages (**Standard 6.03** and **Official-Return 6.01**) along with detached signatures (`.sig`) and the public key. This repository also publishes byte-level JSON diffs and a zero-dependency Python rebuild script for independent offline verification or self-building.
+**Every public release is delivered as a complete, stock-6.02-based full SD update package (one-step install of patched CP + AP libraries, with no SSH and no separate CP-only/SSH deployment).** Releases and distribution channels provide two complete `BODYDATA.DAT` packages (**Standard 6.03** and **Official-Return 6.01**) along with detached signatures (`.sig`) and the public key. This repository also publishes byte-level JSON diffs, a zero-dependency Python rebuild script, and the [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md) for independent offline verification, review, or self-building.
 
 ---
 
@@ -21,6 +21,8 @@ Video feature extensions for the **Sony α7 IV (ILCE-7M4, based on official firm
 | **XAVC S 3.5K HD** | Downscales the 3.5K readout path to **1920×1080 (16:9, H.264)** in 50p / 59.94p with three standard recording settings | [HD Direct Delivery](features/en/3k5-hd.md) |
 | **Extended Bad-Pixel Mapping** | Automatically projects the camera's own factory and user defect tables onto the split-window frontend to suppress fixed hot pixels (no manual setup required) | [Dark-Frame Results & Mapping](features/en/bad-pixels.md) |
 | **Native Custom 3D-LUT** | Imports `.cube` files (`User1–User16`) plus built-in `s709` / `709(800%)`, with S-Log3 monitoring split, MP4 embedded LUTs, baked PPLUT direct output, Base ISO 800 alignment, and cold-boot auto-restore | [LUT Import, Monitoring & Direct Output](features/en/custom-lut.md) |
+
+> For an in-depth look at AP/CP coordination, zero-UXC menu injection, the `0x5002` SplitEE pipeline (including Breathing Compensation fixes), end-to-end 3:2 Open Gate, bad-pixel re-projection, hardware VFX MLUT, and Photo/Direct-Rec isolation, see **[Technical Architecture & Implementation Roadmap (TECHNICAL_ROADMAP_EN.md)](TECHNICAL_ROADMAP_EN.md)**.
 
 ### Theoretical Sensor Readout Times
 
@@ -80,13 +82,13 @@ Run from the repository root (`--out` must be a new directory):
 python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 ```
 
-The script verifies all inputs, applies the diffs, and checks every output SHA-256 (byte-identical to the payloads inside the 6.03 / 6.01 full SD packages):
+The script verifies all inputs, applies the diffs, and checks every output SHA-256 (current **`v6.03-beta2`**):
 
 | Diff File | Output Component | Output SHA-256 |
 | --- | --- | --- |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `7c7a85ba94e6a59ffd7f72c09dcab0bff8b1625a525e21040e78cb0dabb5e6cc` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `e7565081344ea1dfe4928bbda8d13f26114363b99c68e54a54fa3a50ca87dca2` |
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `10bdecdd989b7ff0aa0f8f43c538ac2b23d73668f9742257814fe25e94c63476` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `a9431ae69b98137afbb41ef093c16783433edaba8b0b884ca3c1a9c74a75c437` |
 
 ### Verifying the Detached Release Signature (OpenSSL)
 

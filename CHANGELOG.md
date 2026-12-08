@@ -13,6 +13,30 @@
 
 ---
 
+## XAVC 6.03-beta2（2026-12-08，预发布）
+
+基于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**，在 `v6.03` 初版基础上合入两项核心稳定性修复，并新增中英双语[实现技术路线说明](TECHNICAL_ROADMAP.md)。本次预发布先更新三份全分类 `patch/*.json` 差分与文档（可通过 `python patch/apply.py` 基于官方 6.02 离线逐字节重建；未单独发布新全量 `BODYDATA.DAT` 资产）。
+
+### 本次修复内容
+
+1. **呼吸效应补偿 / 电子变焦矩形重配修复（CP `SplitEE`）**：在 `0x5002` SplitEE 管线的 L2 主描述符构建路径完整填充几何矩形参数，解决开启「呼吸效应补偿」或变焦矩形变化触发运行期重配时的画面异常。
+2. **照片模式 / 直接录像（Direct Rec）隔离与 S-Log3 尾帧排空修复（AP + CP）**：
+   - 在照片模式及照片模式下按 REC 触发的直接录像（Direct Rec）链路中，显式禁用扩展格式与 Log 拍摄，避免扩展态泄漏到原厂拍照或直接录像。
+   - 在 Movie→Still 的 `pre-0x3003` 过渡期保留 `0x4000` 扩展标记，并在返回电影模式时于 `0x4063/0x40A2` 与 `0x40A3` 下发前延迟恢复扩展配置，消除模式切换时的瞬态 APS-C 裁切闪屏。
+   - CP 侧通过逐帧 `a9` 状态在 S-Log3 停录/切离的尾帧排空阶段保持 VFX MLUT 硬件路由，消除尾帧提前退出 LUT 导致的闪灰或色偏。
+
+### 核心组件校验信息（已全分类，0 未归类项，`patch/apply.py` 逐字节验证通过）
+
+| 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `a9431ae69b98137afbb41ef093c16783433edaba8b0b884ca3c1a9c74a75c437` | `1018` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `e7565081344ea1dfe4928bbda8d13f26114363b99c68e54a54fa3a50ca87dca2` | `814` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` | `161` |
+
+- **离线验证**：CP Unicorn 全量回归（含呼吸效应补偿 L2 矩形重配与 VFX MLUT 尾帧排空用例）、AP Unicorn / QEMU 双 ASLR 回归（含照片模式与直接录像禁用扩展格式与 Log 拍摄用例）、Hook VA 与段容量审计及 `patch/apply.py` 逐字节重建全部通过。
+
+---
+
 ## XAVC 6.03（2026-12-05，公开初版）
 
 适用于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**。包含三档扩展录制格式（XAVC HS 4K Full / XAVC HS 3.5K OG / XAVC S 3.5K HD）、扩展格式坏点校正与原生自定义 3D-LUT。

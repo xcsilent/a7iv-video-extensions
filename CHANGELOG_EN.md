@@ -13,6 +13,30 @@ Both packages carry independent SHA-256 digests and detached signatures (`BODYDA
 
 ---
 
+## XAVC 6.03-beta2 (2026-12-08, Pre-release)
+
+Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Merges two stability fix sets on top of `v6.03` and adds the bilingual [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md). This pre-release updates the classified `patch/*.json` manifests and documentation (reproducible byte-for-byte from stock 6.02 via `python patch/apply.py`; no new full `BODYDATA.DAT` release assets are attached in this pre-release).
+
+### Key Fixes
+
+1. **Breathing Compensation / Zoom Rect Reconfiguration Fix (CP `SplitEE`)**: Populates SplitEE L2 main descriptors during runtime geometry reconfiguration so Focus Breathing Compensation and zoom rect changes work cleanly in `0x5002` extended formats.
+2. **Photo Mode / Direct-Rec Isolation & S-Log3 Tail-Frame Drain Fix (AP + CP)**:
+   - Explicitly disables Extended Format and Log Shooting in Photo mode and Direct Rec (pressing REC from Photo mode), preventing Movie extensions from leaking into still-mode paths.
+   - Preserves the `0x4000` extended tag across the Movie-to-Still `pre-0x3003` transition and lazily restores the extended profile before `0x4063/0x40A2` and `0x40A3` are sent, eliminating transient APS-C crop glitches during mode switches.
+   - Holds VFX MLUT routing via per-frame `a9` state across draining S-Log3 tail frames so final frames never flash flat/ungraded when stopping or exiting S-Log3.
+
+### Core Component Checksums (Fully Classified, 0 Unclassified, Verified via `patch/apply.py`)
+
+| Diff Manifest | Output Component | Output SHA-256 | Diff Runs |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `a9431ae69b98137afbb41ef093c16783433edaba8b0b884ca3c1a9c74a75c437` | `1018` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `e7565081344ea1dfe4928bbda8d13f26114363b99c68e54a54fa3a50ca87dca2` | `814` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` | `161` |
+
+- **Offline Verification**: Passed CP Unicorn regression (including Breathing Compensation L2 rect reconfig and VFX MLUT tail-frame drain), AP Unicorn & dual-ASLR QEMU regression (including Photo mode and Direct-Rec isolation), Hook VA/section budget audit, and byte-for-byte `patch/apply.py` rebuild.
+
+---
+
 ## XAVC 6.03 (2026-12-05, Initial Public Release)
 
 Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Includes the three extended recording formats (XAVC HS 4K Full / XAVC HS 3.5K OG / XAVC S 3.5K HD), extended-format bad-pixel mapping, and native custom 3D-LUT support.

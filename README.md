@@ -7,7 +7,7 @@
 
 面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的视频功能扩展项目，提供三档扩展录制格式、3:2 Open Gate、扩展格式坏点校正与原生自定义 3D-LUT。
 
-**公开版统一采用基于官方 6.02 补丁后的全量 SD 刷机包（一步刷入 CP 与 AP，不含 SSH 也不采用 CP 单刷分步部署）。** 配合 Releases 或发布渠道提供「**常规 6.03**」与「**回官方 6.01**」两份完整 `BODYDATA.DAT` 及其签名文件（`.sig` 与公钥）；本仓库同时公开全部字节级 JSON 差分与纯 Python 重建脚本，供社区离线核验或自行构建全量包。
+**公开版统一采用基于官方 6.02 补丁后的全量 SD 刷机包（一步刷入 CP 与 AP，不含 SSH 也不采用 CP 单刷分步部署）。** 配合 Releases 或发布渠道提供「**常规 6.03**」与「**回官方 6.01**」两份完整 `BODYDATA.DAT` 及其签名文件（`.sig` 与公钥）；本仓库同时公开全部字节级 JSON 差分、纯 Python 重建脚本与[实现技术路线说明](TECHNICAL_ROADMAP.md)，供社区离线核验、审阅或自行构建全量包。
 
 ---
 
@@ -21,6 +21,8 @@
 | **XAVC S 3.5K HD** | 由 3.5K 路径缩放输出 **1920×1080（16:9，H.264）** 50p / 59.94p，三档记录设置开箱即用 | [HD 直出录制](features/3k5-hd.md) |
 | **扩展格式坏点校正** | 自动将本机出厂与用户校准表映射到左右分路窗口，消除暗部固定亮点（无需手动设置） | [暗场实测与坏点映射](features/bad-pixels.md) |
 | **原生自定义 3D-LUT** | 支持导入 `.cube`（User1–User16）与内置 s709 / 709(800%)，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烘焙直出、Base ISO 800 对齐与开机自动恢复 | [LUT 导入、监看与直出指南](features/custom-lut.md) |
+
+> 想深入了解 AP/CP 协同机制、零 UXC 菜单注入、`0x5002` SplitEE 管线（含呼吸效应补偿修复）、3:2 Open Gate 全链路、坏点重投影、硬件 VFX MLUT 与照片/直接录像隔离设计，请阅读 **[实现技术路线说明（TECHNICAL_ROADMAP.md）](TECHNICAL_ROADMAP.md)**。
 
 ### 理论传感器读出时间对照
 
@@ -80,13 +82,13 @@
 python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 ```
 
-脚本会校验输入原件、按偏移应用差分并校验全部输出哈希。通过后输出如下三份文件（与 6.03 / 6.01 全量包内置载荷逐字节一致）：
+脚本会校验输入原件、按偏移应用差分并校验全部输出哈希。通过后输出如下三份文件（当前对应 **`v6.03-beta2`**）：
 
 | 差分清单 | 输出组件 | 输出 SHA-256 |
 | --- | --- | --- |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `7c7a85ba94e6a59ffd7f72c09dcab0bff8b1625a525e21040e78cb0dabb5e6cc` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `e7565081344ea1dfe4928bbda8d13f26114363b99c68e54a54fa3a50ca87dca2` |
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `10bdecdd989b7ff0aa0f8f43c538ac2b23d73668f9742257814fe25e94c63476` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `a9431ae69b98137afbb41ef093c16783433edaba8b0b884ca3c1a9c74a75c437` |
 
 ### 独立核验发布包分离签名（OpenSSL）
 
