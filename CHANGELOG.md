@@ -13,9 +13,20 @@
 
 ---
 
-## XAVC 6.03-beta2（2026-12-08，预发布）
+## XAVC 6.03-beta2（2026-12-08，预发布 · 开放 SSH 调试版）
 
-基于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**，在 `v6.03` 初版基础上合入两项核心稳定性修复，并新增中英双语[实现技术路线说明](TECHNICAL_ROADMAP.md)。本次预发布先更新三份全分类 `patch/*.json` 差分与文档（可通过 `python patch/apply.py` 基于官方 6.02 离线逐字节重建；未单独发布新全量 `BODYDATA.DAT` 资产）。
+基于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**，在 `v6.03` 初版基础上合入两项核心稳定性修复，更新三份全分类 `patch/*.json` 差分，并新增中英双语[实现技术路线说明](TECHNICAL_ROADMAP.md)。
+
+> [!CAUTION]
+> **开放 SSH 调试版说明**：本预发布在 GitHub Releases 附带的 `BODYDATA-6.03-beta2-ssh.DAT` 为**开放持久 root SSH / SFTP（端口 22）的调试全量包**，仅限开发者在**备用测试机**上调试使用，切勿用于工作机或不可信网络；核对 SHA-256 与分离签名后，刷前须重命名为 `BODYDATA.DAT`。如需无 SSH 版本，请使用下方 `patch/apply.py` 基于官方 6.02 自行离线重建并打包。
+
+### 开放 SSH 调试包校验信息（离线验签与 125 项分区/TAR CRC 已通过）
+
+| 附件文件 | 文件大小 | SHA-256 |
+| --- | ---: | --- |
+| **`BODYDATA-6.03-beta2-ssh.DAT`**（开放 SSH `6.03`） | `757,480,856` B | `9d559872d5216ed0f86e454948ca8faf1681213e2c6f12734e620157cf0e4d83` |
+| **`BODYDATA-6.03-beta2-ssh.DAT.sig`** | `256` B | `9994c4d2cf4da688f8e18ef2d60bbabc65dd58477facc1d8a8e0f13f15fa47b3` |
+| **`A7M4_updater_public.pem`** | `451` B | `c39f3d878e129bbac87ad346182df754d7dd99d80c35c38bbb6517e37ca8e449` |
 
 ### 本次修复内容
 

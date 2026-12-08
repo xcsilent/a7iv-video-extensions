@@ -13,9 +13,20 @@ Both packages carry independent SHA-256 digests and detached signatures (`BODYDA
 
 ---
 
-## XAVC 6.03-beta2 (2026-12-08, Pre-release)
+## XAVC 6.03-beta2 (2026-12-08, Pre-release · Open-SSH Debug Variant)
 
-Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Merges two stability fix sets on top of `v6.03` and adds the bilingual [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md). This pre-release updates the classified `patch/*.json` manifests and documentation (reproducible byte-for-byte from stock 6.02 via `python patch/apply.py`; no new full `BODYDATA.DAT` release assets are attached in this pre-release).
+Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Merges two stability fix sets on top of `v6.03`, updates the classified `patch/*.json` manifests, and adds the bilingual [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md).
+
+> [!CAUTION]
+> **Open-SSH Debug Variant Notice**: The full SD package attached to the `v6.03-beta2` GitHub Pre-release (`BODYDATA-6.03-beta2-ssh.DAT`) is an **Open-SSH debug build with persistent root SSH / SFTP enabled on port 22**, strictly intended for developer testing on **spare test cameras**. Do NOT use on production cameras or untrusted networks. Verify SHA-256 and the detached signature, then rename to `BODYDATA.DAT` before flashing. For a non-SSH build, reconstruct the three components from official 6.02 via `patch/apply.py` and repackage offline.
+
+### Open-SSH Debug Package Checksums (Offline Signature & 125 Partition/TAR CRCs Passed)
+
+| Release Asset | Size | SHA-256 |
+| --- | ---: | --- |
+| **`BODYDATA-6.03-beta2-ssh.DAT`** (Open-SSH `6.03`) | `757,480,856` B | `9d559872d5216ed0f86e454948ca8faf1681213e2c6f12734e620157cf0e4d83` |
+| **`BODYDATA-6.03-beta2-ssh.DAT.sig`** | `256` B | `9994c4d2cf4da688f8e18ef2d60bbabc65dd58477facc1d8a8e0f13f15fa47b3` |
+| **`A7M4_updater_public.pem`** | `451` B | `c39f3d878e129bbac87ad346182df754d7dd99d80c35c38bbb6517e37ca8e449` |
 
 ### Key Fixes
 
