@@ -15,7 +15,7 @@ Both packages carry independent SHA-256 digests and detached signatures (`BODYDA
 
 ## XAVC 6.03-beta2 (2026-12-08, Pre-release · Open-SSH Debug Variant)
 
-Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Merges two stability fix sets on top of `v6.03`, updates the classified `patch/*.json` manifests, and adds the bilingual [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md).
+Targets **Sony α7 IV (ILCE-7M4) official firmware Ver. 6.02**. Merges two stability fix sets on top of `v6.03`, updates the classified `patch/*.json` manifests, and adds the bilingual [Core Code Implementation Principles](docs/technical/en/README.md).
 
 > [!CAUTION]
 > **Open-SSH Debug Variant Notice**: The full SD package attached to the `v6.03-beta2` GitHub Pre-release (`BODYDATA-6.03-beta2-ssh.DAT`) is an **Open-SSH debug build with persistent root SSH / SFTP enabled** (port `22`, username `service`, password `123456`, e.g. `ssh service@<camera-ip>`), strictly intended for developer testing on **spare test cameras**. Do NOT use on production cameras or untrusted networks. Verify SHA-256 and the detached signature, then rename to `BODYDATA.DAT` before flashing. For a non-SSH build, reconstruct the three components from official 6.02 via `patch/apply.py` and repackage offline.

@@ -7,7 +7,7 @@
 
 面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的视频功能扩展项目，提供三档扩展录制格式、3:2 Open Gate、扩展格式坏点校正与原生自定义 3D-LUT。
 
-**公开版统一采用基于官方 6.02 补丁后的全量 SD 刷机包（一步刷入 CP 与 AP，不含 SSH 也不采用 CP 单刷分步部署）。** 配合 Releases 或发布渠道提供「**常规 6.03**」与「**回官方 6.01**」两份完整 `BODYDATA.DAT` 及其签名文件（`.sig` 与公钥）；本仓库同时公开全部字节级 JSON 差分、纯 Python 重建脚本与[实现技术路线说明](TECHNICAL_ROADMAP.md)，供社区离线核验、审阅或自行构建全量包。
+**公开版统一采用基于官方 6.02 补丁后的全量 SD 刷机包（一步刷入 CP 与 AP，不含 SSH 也不采用 CP 单刷分步部署）。** 配合 Releases 或发布渠道提供「**常规 6.03**」与「**回官方 6.01**」两份完整 `BODYDATA.DAT` 及其签名文件（`.sig` 与公钥）；本仓库同时公开全部字节级 JSON 差分、纯 Python 重建脚本与[核心代码实现原理文档](docs/technical/README.md)，供社区离线核验、审阅或自行构建全量包。
 
 ---
 
@@ -22,13 +22,27 @@
 | **扩展格式坏点校正** | 自动将本机出厂与用户校准表映射到左右分路窗口，消除暗部固定亮点（无需手动设置） | [暗场实测与坏点映射](features/bad-pixels.md) |
 | **原生自定义 3D-LUT** | 支持导入 `.cube`（User1–User16）与内置 s709 / 709(800%)，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烘焙直出、Base ISO 800 对齐与开机自动恢复 | [LUT 导入、监看与直出指南](features/custom-lut.md) |
 
-> 想深入了解 AP/CP 协同机制、零 UXC 菜单注入、`0x5002` SplitEE 管线（含呼吸效应补偿修复）、3:2 Open Gate 全链路、坏点重投影、硬件 VFX MLUT 与照片/直接录像隔离设计，请阅读 **[实现技术路线说明（TECHNICAL_ROADMAP.md）](TECHNICAL_ROADMAP.md)**。
+> 想深入了解 AP/CP 协议与零 UXC 菜单注入、`0x5002` SplitEE 管线（含呼吸效应补偿 L2 矩形重配）、3:2 Open Gate 六环全链路、坏点重投影、硬件 17³ VFX MLUT（含 124 B 网格 DMA 与尾帧 `a9` 排空）以及照片/直接录像状态机隔离的代码实现细节，请阅读 **[核心代码实现原理与技术架构（docs/technical/）](docs/technical/README.md)**：
+> [AP/CP 协议与模式隔离](docs/technical/ap-cp-protocol-and-menu.md) · [CP SplitEE 与坏点重投影](docs/technical/cp-splitee-pipeline.md) · [3.5K Open Gate 六环全链路](docs/technical/open-gate-3k5.md) · [VFX MLUT 硬件 3D-LUT](docs/technical/vfx-mlut-3d-lut.md)
 
 ### 理论传感器读出时间对照
 
 下图按传感器有效行数和行时计算各录制模式的理论读出时间（尚未经独立实测）。以 59.94p 为例，原生 S35 4K 约为 12.99 ms，本项目的 4K Full、3.5K OG 和 3.5K HD 均约为 11.55 ms。图中下半部分 4K / 5.7K Open Gate 数据来自 ArcaneLantern 项目供对照。
 
-![Sony α7 IV 原生与扩展录制模式的理论读出时间对照表](./a7iv-recording-mode-readout-times.jpg)
+![Sony α7 IV 原生与扩展录制模式的理论读出时间对照表](./assets/a7iv-recording-mode-readout-times.jpg)
+
+### 仓库目录结构
+
+```text
+a7iv-video-extensions/
+├── README.md / README_EN.md       # 项目首页、离线重建与部署总览
+├── AGENTS.md / AGENTS_EN.md       # AI Agent 安全上机部署规程
+├── CHANGELOG.md / CHANGELOG_EN.md # 版本说明、包哈希与验证状态
+├── assets/                        # 图表与静态资源
+├── features/                      # 面向摄影师的功能上手指南（含 en/ 英文版）
+├── docs/technical/                # 面向开发者的核心代码实现原理与架构文档（含 en/ 英文版）
+└── patch/                         # 零依赖重建脚本 apply.py 与全分类 JSON 差分
+```
 
 ---
 

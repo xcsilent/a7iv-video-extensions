@@ -17,7 +17,7 @@ In **Movie** mode, a dedicated **Extended Format** submenu is added under `Shoot
 
 3. **Bitrate & bit depth**: **Extended Format** selects the aspect ratio and codec family; **Record Setting** selects bitrate, chroma subsampling (4:2:2 / 4:2:0), and bit depth (10-bit / 8-bit). Switching from OG (HEVC) to HD (H.264) changes codec family—check **Record Setting** afterwards to confirm your target profile.
 4. **Return to stock formats**: Simply select any stock format in the native **File Format** menu (e.g., XAVC S 4K or XAVC HS 4K) to exit Extended Format immediately.
-5. **Photo, Direct Rec & S&Q isolation**: Switching to Photo or S&Q—or pressing REC from Photo mode (Direct Rec)—automatically disables Extended Format and Log Shooting so stock stills, direct recording, and S&Q stay unaffected; returning to Movie mode restores your previous extended selection (`v6.03-beta2` eliminates transient APS-C crop glitches during mode switches; see [Technical Roadmap](../../TECHNICAL_ROADMAP_EN.md)).
+5. **Photo, Direct Rec & S&Q isolation**: Switching to Photo or S&Q—or pressing REC from Photo mode (Direct Rec)—automatically disables Extended Format and Log Shooting so stock stills, direct recording, and S&Q stay unaffected; returning to Movie mode restores your previous extended selection (`v6.03-beta2` eliminates transient APS-C crop glitches during mode switches; see [AP/CP Protocol & Mode Isolation](../../docs/technical/en/ap-cp-protocol-and-menu.md)).
 
 ## Patch Locations & Implementation Details
 

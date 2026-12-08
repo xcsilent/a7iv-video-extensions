@@ -1,0 +1,52 @@
+# 核心代码实现原理与技术架构
+
+简体中文 | [English](en/README.md) | [返回首页](../../README.md)
+
+本目录面向固件逆向研究者与社区开发者，从**内存布局、数据结构、跨核协议、硬件寄存器与核心 C/汇编逻辑**层面完整阐述 **A7 IV Video Extensions**（基于 Sony α7 IV / CXD90057 官方 Ver. 6.02）的实现原理。
+
+> 本文档体系中的所有地址、结构体偏移与代码逻辑均对应官方 6.02 基线与 [patch/](../../patch/) 中的全分类 JSON 差分（`0` 未归类项）。不分发任何 Sony 专有固件原件。
+
+---
+
+## 专题文档索引
+
+| 专题文档 | 核心覆盖内容 |
+| --- | --- |
+| [1. AP/CP 协议、零 UXC 菜单注入与模式隔离](ap-cp-protocol-and-menu.md) | `appFw.so` 零 UXC 动态菜单注册（`menu 1567`）、`State` 布局、`0x4000` 尾字节标记（`0xA6/0xA7/0xA8`）、照片模式与直接录像（Direct Rec）隔离、`0x4063/0x40A2` 延迟恢复状态机 |
+| [2. CP `0x5002` SplitEE 双路管线与呼吸效应补偿](cp-splitee-pipeline.md) | `k60_split5002_build` / `bind` ABI、私有 16 KB 栈、`4352×2904` 中间画布、L2 主描述符（`0xBF5EC8/0xBF6A80`）补齐、PFR DMM 扩容、Pin 0–3 分发与 SplitEE 坏点重投影 |
+| [3. 3.5K Open Gate（3456×2304）六环全链路](open-gate-3k5.md) | RC 3:2 比例旁路、`libmpr.so` / `M01.XML` 尺寸传递、`/dev/mem` 运行期 `AV-CAM.BIN` 16 处幂等热补丁、ZPD 65×31 原地扩展与后屏触摸跟踪框 `sub_1297E8` 精确映射 |
+| [4. 原生 17³ VFX MLUT 硬件 3D-LUT 驱动](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA 解锁、`/setting/lut` 重定向、`'LUT1'` 56 B UIPC 帧、DMM `0x62A` 物理地址映射、`MLUT_CONFIG_ENABLE` 124 B 非均匀网格 DMA、VSYNC 路由与 S-Log3 尾帧 `a9` 排空保护 |
+
+---
+
+## 双核总体分工与常驻内存布局
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ AP: Linux / AArch64 (appFw.so + libmpr.so)                                   │
+│  ├─ 独立菜单注入: menu=1567 / raw_page=1589 (零 UXC 改动, 零 .rela.dyn)      │
+│  ├─ 静态死槽代码段: ext_init / ext_display / ext_callbacks / ext_wire        │
+│  │                 + lut_main / lut_isp / lut_iso / lut_sync (0x3137FE0+)    │
+│  ├─ 自有 BSS 尾部: ext_state @ 0x8F60000 (<=4 KB), g_lut_isp_state @ 0x8F5FFD0│
+│  └─ 跨核通道: 0x4000 尾字节标记 (0xA6/A7/A8) · 'LUT1' UIPC (QID 0x92AE085A)  │
+└────────────────────────────────────┬─────────────────────────────────────────┘
+                                     │ UIPC / Infra Exec / DMM 0x62A 共享物理内存
+┌────────────────────────────────────▼─────────────────────────────────────────┐
+│ CP: RTOS / ARM Thumb-2 (CPAPP-B.BIN, VA = file_offset + 0x108000)            │
+│  ├─ 启动搬运器: 0x1044110..0x10441E0 -> 常驻跳板 .text @ 0x10441E0 (7712 B)  │
+│  ├─ 核心逻辑与状态: .stream @ 0x1564410..0x1568000 (15344 B, 无 libgcc 依赖)  │
+│  ├─ SplitEE 管线: 0x5002 双侧前端 + L2 主描述符 + Pin 0–3 Sink + 坏点重投影   │
+│  └─ VFX MLUT 驱动: Task 160 + DMAC-5 + 124 B 网格 DMA + VSYNC 逐帧路由        │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 关键工程约束
+
+1. **零 `.rela.dyn` / 零外部运行时依赖**：
+   - AP 侧补丁编译为 freestanding AArch64（`-fvisibility=hidden`），全部链接进原厂已验证 `0-xref` 死槽与 `PT_LOAD[0]` 尾部，不新增动态重定位项；
+   - CP 侧编译为 freestanding ARM Thumb-2（无 `.data` / 无 `.bss` / 无 `libgcc` 除法辅助函数），所有持久化状态显式映射到 `.stream` 预留区间。
+2. **向后兼容的拦截策略**：所有 ROM / ELF Hook 在未激活扩展模式或未启用自定义 LUT 时，均严格走原厂逻辑，保证原厂拍录、拍照与 S&Q 行为零回归。
+3. **离线验证门禁**：
+   - **CP Unicorn（Thumb-2）回归**：覆盖 SplitEE 双路构造、呼吸效应补偿 L2 矩形重配、3.5K OG 几何/焦点图/触控、VFX MLUT 初始化/DMA/尾帧排空。
+   - **AP Unicorn + QEMU 双 ASLR 回归**：覆盖菜单注册、帧率约束、照片模式与直接录像状态机隔离、S-Log3 Base ISO 800 同步。
+   - **全分类 JSON 差分审计**：[patch/](../../patch/) 中每一项字节替换均归属 5 类功能标签之一（`recording-profiles` / `open-gate` / `bad-pixels` / `lut` / `shared-runtime`），要求 `unclassified == 0` 且经 `patch/apply.py` 逐字节复现一致。

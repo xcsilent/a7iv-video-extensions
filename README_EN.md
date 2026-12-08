@@ -7,7 +7,7 @@
 
 Video feature extensions for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**, adding three extended recording formats, 3:2 Open Gate, extended-format bad-pixel mapping, and native custom 3D-LUT support.
 
-**Every public release is delivered as a complete, stock-6.02-based full SD update package (one-step install of patched CP + AP libraries, with no SSH and no separate CP-only/SSH deployment).** Releases and distribution channels provide two complete `BODYDATA.DAT` packages (**Standard 6.03** and **Official-Return 6.01**) along with detached signatures (`.sig`) and the public key. This repository also publishes byte-level JSON diffs, a zero-dependency Python rebuild script, and the [Technical Architecture & Implementation Roadmap](TECHNICAL_ROADMAP_EN.md) for independent offline verification, review, or self-building.
+**Every public release is delivered as a complete, stock-6.02-based full SD update package (one-step install of patched CP + AP libraries, with no SSH and no separate CP-only/SSH deployment).** Releases and distribution channels provide two complete `BODYDATA.DAT` packages (**Standard 6.03** and **Official-Return 6.01**) along with detached signatures (`.sig`) and the public key. This repository also publishes byte-level JSON diffs, a zero-dependency Python rebuild script, and [Core Code Implementation Principles](docs/technical/en/README.md) for independent offline verification, review, or self-building.
 
 ---
 
@@ -22,13 +22,27 @@ Video feature extensions for the **Sony α7 IV (ILCE-7M4, based on official firm
 | **Extended Bad-Pixel Mapping** | Automatically projects the camera's own factory and user defect tables onto the split-window frontend to suppress fixed hot pixels (no manual setup required) | [Dark-Frame Results & Mapping](features/en/bad-pixels.md) |
 | **Native Custom 3D-LUT** | Imports `.cube` files (`User1–User16`) plus built-in `s709` / `709(800%)`, with S-Log3 monitoring split, MP4 embedded LUTs, baked PPLUT direct output, Base ISO 800 alignment, and cold-boot auto-restore | [LUT Import, Monitoring & Direct Output](features/en/custom-lut.md) |
 
-> For an in-depth look at AP/CP coordination, zero-UXC menu injection, the `0x5002` SplitEE pipeline (including Breathing Compensation fixes), end-to-end 3:2 Open Gate, bad-pixel re-projection, hardware VFX MLUT, and Photo/Direct-Rec isolation, see **[Technical Architecture & Implementation Roadmap (TECHNICAL_ROADMAP_EN.md)](TECHNICAL_ROADMAP_EN.md)**.
+> For code-level deep dives into AP/CP protocol & zero-UXC menu injection, the `0x5002` SplitEE pipeline (including Breathing Comp L2 rect reconfig), end-to-end 3:2 Open Gate, bad-pixel re-projection, hardware 17³ VFX MLUT (124-byte grid DMA & S-Log3 `a9` tail drain), and Photo/Direct-Rec isolation, see **[Core Code Implementation Principles (docs/technical/en/)](docs/technical/en/README.md)**:
+> [AP/CP Protocol & Mode Isolation](docs/technical/en/ap-cp-protocol-and-menu.md) · [CP SplitEE & Bad-Pixel Mapping](docs/technical/en/cp-splitee-pipeline.md) · [3.5K Open Gate Pipeline](docs/technical/en/open-gate-3k5.md) · [VFX MLUT 3D-LUT](docs/technical/en/vfx-mlut-3d-lut.md)
 
 ### Theoretical Sensor Readout Times
 
 The chart below compares theoretical sensor readout times derived from active row counts and line periods (not independently measured on hardware). At 59.94p, stock S35 4K is ~12.99 ms, while 4K Full, 3.5K OG, and 3.5K HD are each ~11.55 ms. The lower 4K / 5.7K Open Gate figures are referenced from ArcaneLantern's project for comparison.
 
-![Theoretical sensor readout times for native and extended recording modes on Sony α7 IV](./a7iv-recording-mode-readout-times.jpg)
+![Theoretical sensor readout times for native and extended recording modes on Sony α7 IV](./assets/a7iv-recording-mode-readout-times.jpg)
+
+### Repository Layout
+
+```text
+a7iv-video-extensions/
+├── README.md / README_EN.md       # Project overview, offline rebuild & deployment guide
+├── AGENTS.md / AGENTS_EN.md       # AI agent safe deployment runbook
+├── CHANGELOG.md / CHANGELOG_EN.md # Release notes, checksums & verification status
+├── assets/                        # Charts and static media assets
+├── features/                      # Shooter-facing feature guides (with en/ translations)
+├── docs/technical/                # Developer code-level implementation docs (with en/)
+└── patch/                         # Zero-dependency apply.py & classified JSON diffs
+```
 
 ---
 

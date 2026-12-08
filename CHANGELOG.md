@@ -15,7 +15,7 @@
 
 ## XAVC 6.03-beta2（2026-12-08，预发布 · 开放 SSH 调试版）
 
-基于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**，在 `v6.03` 初版基础上合入两项核心稳定性修复，更新三份全分类 `patch/*.json` 差分，并新增中英双语[实现技术路线说明](TECHNICAL_ROADMAP.md)。
+基于 **Sony α7 IV（ILCE-7M4）官方固件 Ver. 6.02**，在 `v6.03` 初版基础上合入两项核心稳定性修复，更新三份全分类 `patch/*.json` 差分，并新增中英双语[核心代码实现原理文档](docs/technical/README.md)。
 
 > [!CAUTION]
 > **开放 SSH 调试版说明**：本预发布在 GitHub Releases 附带的 `BODYDATA-6.03-beta2-ssh.DAT` 为**开放持久 root SSH / SFTP 的调试全量包**（端口 `22`，用户名 `service`，密码 `123456`，`ssh service@<相机IP>`），仅限开发者在**备用测试机**上调试使用，切勿用于工作机或不可信网络；核对 SHA-256 与分离签名后，刷前须重命名为 `BODYDATA.DAT`。如需无 SSH 版本，请使用下方 `patch/apply.py` 基于官方 6.02 自行离线重建并打包。
