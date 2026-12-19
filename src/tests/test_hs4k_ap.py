@@ -361,6 +361,8 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     main1_str_draw_calls = []
     main1_swipe_calls = []
     MAIN1_POS_ADDR = 0x09141000
+    CUR_MENU_ID_ADDR = 0x0900E000
+    mu.mem_write(CUR_MENU_ID_ADDR, struct.pack('<I', 34))
 
     def hook64(uc, addr, size, _):
         if addr == 0x1717FA0:  # mkdir@plt
@@ -456,6 +458,33 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         elif addr == 0x1C153F8:  # ext_native_selected_item
             m = uc.reg_read(UC_ARM64_REG_W0)
             uc.reg_write(UC_ARM64_REG_X0, 136 if m == 34 else 1001)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x1C0E52C:  # ext_native_list_items_util(util, menu, out, max)
+            m = uc.reg_read(UC_ARM64_REG_W1)
+            out = uc.reg_read(UC_ARM64_REG_X2)
+            mx = uc.reg_read(UC_ARM64_REG_W3)
+            src = (136, 137, 138, 139, 140) if m == 34 else (1001, 1002)
+            n = min(len(src), mx)
+            if out and n:
+                uc.mem_write(out, struct.pack(f'<{n}I', *src[:n]))
+            uc.reg_write(UC_ARM64_REG_X0, n)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x1C09974:  # ext_native_item_index_util(util, item)
+            item = uc.reg_read(UC_ARM64_REG_W1)
+            uc.reg_write(UC_ARM64_REG_X0, item - 136 if 136 <= item <= 140 else 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x1C14F8C:  # ext_native_item_index(item)
+            item = uc.reg_read(UC_ARM64_REG_W0)
+            uc.reg_write(UC_ARM64_REG_X0, item - 136 if 136 <= item <= 140 else 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x1C15704:  # ext_native_item_at_index(menu, idx)
+            m = uc.reg_read(UC_ARM64_REG_W0)
+            idx = uc.reg_read(UC_ARM64_REG_W1)
+            src = (136, 137, 138, 139, 140) if m == 34 else (1001, 1002)
+            uc.reg_write(UC_ARM64_REG_X0, src[idx] if idx < len(src) else 11062)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x28F18F0:  # ext_current_menu_id_ptr
+            uc.reg_write(UC_ARM64_REG_X0, CUR_MENU_ID_ADDR)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr == 0x1715190:  # ux::wgtsys::Widget::getLocalPos
             uc.reg_write(UC_ARM64_REG_X0, MAIN1_POS_ADDR)
@@ -1314,6 +1343,67 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         assert mu.reg_read(UC_ARM64_REG_W2) == 0 and mu.reg_read(UC_ARM64_REG_W3) == 12
         assert mu.reg_read(UC_ARM64_REG_SP) == 0x09010000 - 0x70
     cases.append('screen749_merged_list_and_main1_tile_with_photo_sq_isolation_verified')
+
+    # Screen 212 (scr7036_0009, Fn / Custom Key black-belt) merged File Format:
+    # 0x1C09EE4 & 0x1C0C09C (list_items), 0x1C0C0B8 & 0x1C02A2C (item_index), 0x2231368 (selected_item)
+    mu.mem_write(0x08002328, struct.pack('<I', 1))
+    mu.mem_write(0x07FE28D8, struct.pack('<I', 1))
+    mu.mem_write(0x08002E68, struct.pack('<I', 7))
+    mu.mem_write(0x08003548, struct.pack('<I', 1))
+    mu.mem_write(0x07FEAF48, struct.pack('<I', 1))
+    mu.mem_write(0x07FEAF98, struct.pack('<I', 1))
+    mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 0, 0))
+    mu.mem_write(CUR_MENU_ID_ADDR, struct.pack('<I', 34))
+    for hook_va in (0x1C09EE4, 0x1C0C09C):
+        mu.mem_write(LIST_BUF, bytes(64))
+        cnt = run64(hook_va, 0x0900C000, 34, LIST_BUF, 256, stop=hook_va + 4)
+        assert cnt == len(ext_merged_expected), (hex(hook_va), cnt)
+        assert struct.unpack(f'<{cnt}I', mu.mem_read(LIST_BUF, 4 * cnt)) == ext_merged_expected
+        # Capacity clamp (max=6)
+        mu.mem_write(LIST_BUF, struct.pack('<8I', *([0xDEADBEEF] * 8)))
+        cnt6 = run64(hook_va, 0x0900C000, 34, LIST_BUF, 6, stop=hook_va + 4)
+        assert cnt6 == 6 and struct.unpack('<8I', mu.mem_read(LIST_BUF, 32)) == (136, 137, 138, 139, 140, 5594, 0xDEADBEEF, 0xDEADBEEF)
+        # Non-34 menu passes through untouched
+        mu.mem_write(LIST_BUF, bytes(32))
+        assert run64(hook_va, 0x0900C000, 35, LIST_BUF, 256, stop=hook_va + 4) == 2
+        assert struct.unpack('<2I', mu.mem_read(LIST_BUF, 8)) == (1001, 1002)
+    # Item index mapping: native 136..140 -> 0..4; extended 5594..5598 -> 5..9
+    # And reverse index->item lookup in sub_2230C00 (0x2230C60): 0..9 -> 136..140, 5594..5598
+    for idx_off, item_id in enumerate(ext_merged_expected):
+        assert run64(0x1C0C0B8, 0x0900C000, item_id, stop=0x1C0C0BC) == idx_off, (item_id, idx_off)
+        assert run64(0x1C02A2C, item_id, stop=0x1C02A30) == idx_off, (item_id, idx_off)
+        assert run64(0x2230C60, 34, idx_off, stop=0x2230C64) == item_id, (idx_off, item_id)
+    assert run64(0x2230C60, 34, len(ext_merged_expected), stop=0x2230C64) == 11062
+    assert run64(0x2230C60, 35, 1, stop=0x2230C64) == 1002
+    # When current_menu != 34 (e.g. menu 1567), extended items fall back to native index (0)
+    mu.mem_write(CUR_MENU_ID_ADDR, struct.pack('<I', 1567))
+    assert run64(0x1C0C0B8, 0x0900C000, 5594, stop=0x1C0C0BC) == 0
+    assert run64(0x1C02A2C, 5594, stop=0x1C02A30) == 0
+    mu.mem_write(CUR_MENU_ID_ADDR, struct.pack('<I', 34))
+    # Initial selected item on Screen 212 open (0x2231368)
+    mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+    mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 0, 0))
+    assert run64(0x2231368, 34, stop=0x223136C) == 136
+    assert run64(0x2231368, 35, stop=0x223136C) == 1001
+    for sel, fmt in ((1, 6), (2, 6), (3, 8)) + (((4, 6), (5, 8)) if ext.get('hs58k') else ()):
+        mu.mem_write(0x07FEAED0, struct.pack('<I', fmt))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, sel, sel))
+        assert run64(0x2231368, 34, stop=0x223136C) == 5593 + sel
+    # Non-movie isolation across all 11 Photo/S&Q/Timelapse/Direct-Rec/ready=0 states
+    for sw, drec, exp_m, rdy in non_movie_cases:
+        mu.mem_write(0x08002328, struct.pack('<I', sw))
+        mu.mem_write(0x07FE28D8, struct.pack('<I', drec))
+        mu.mem_write(0x08002E68, struct.pack('<I', exp_m))
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', rdy, 0, 1, 1))
+        assert run64(0x1C09EE4, 0x0900C000, 34, LIST_BUF, 256, stop=0x1C09EE8) == 5
+        assert run64(0x1C0C09C, 0x0900C000, 34, LIST_BUF, 256, stop=0x1C0C0A0) == 5
+        assert run64(0x1C0C0B8, 0x0900C000, 5594, stop=0x1C0C0BC) == 0
+        assert run64(0x1C02A2C, 5594, stop=0x1C02A30) == 0
+        assert run64(0x2230C60, 34, 5, stop=0x2230C64) == 11062
+        if rdy:
+            assert run64(0x2231368, 34, stop=0x223136C) == 136
+    cases.append('screen212_black_belt_merged_file_format_verified')
 
     # 5. Verify static libmpr.so 3.5K OG + AV-CAM.BIN Unicorn execution
     cases.extend(verify_libmpr_35k(ap_dir / 'lib/libmpr.so', meta['libmpr_35k']))

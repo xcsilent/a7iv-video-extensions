@@ -14,7 +14,7 @@
 
 | 文件 | 职责说明 |
 | --- | --- |
-| [ap_ext_menu.c](ap/ap_ext_menu.c) | 零 UXC 独立「扩展格式」菜单（`menu 1567`）、持久化恢复、照片/直接录像隔离、`0x4000` 尾字节令牌与 `/dev/mem` 运行期 `AV-CAM.BIN` 幂等热补丁 |
+| [ap_ext_menu.c](ap/ap_ext_menu.c) | 零 UXC 独立「扩展格式」菜单（`menu 1567`）、Main1 瓷贴与 Screen 749 / Screen 212（Fn 与自定义键）合并列表、持久化恢复、照片/直接录像隔离、`0x4000` 尾字节令牌与 `/dev/mem` 运行期 `AV-CAM.BIN` 幂等热补丁 |
 | [ap_lut_uipc.c](ap/ap_lut_uipc.c) | `'LUT1'` 56 B UIPC 发送器、DMM `0x62A` 共享内存传递、S-Log3 Base ISO 800（`0x4029`）与 PPLUT 开机自动重放 |
 | [hs4k_menu_format.S](ap/hs4k_menu_format.S) | AP 侧 AArch64 菜单与格式钩子汇编桥接 |
 | [build_hs4k_ap.py](ap/build_hs4k_ap.py) | 交叉编译、链接进 `0-xref` 死槽并基于官方 6.02 基线生成 `appFw.so` 与 `libmpr.so`（默认全量必编 6 行含 5.8K 扩展菜单；当前公开补丁使用 `--lut-storage cert-link`，需配合 `dev/nflasha15` 的 `data/lut -> /cert/lut` 软链） |

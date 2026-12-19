@@ -11,19 +11,19 @@ When asked to assist with deployment (partition backup, offline component rebuil
 ## 1. Disclose Risks, Check Hardware & Confirm Consent
 
 1. **Explicit Risk Disclosure**: Inform the user that write errors, power loss, or version/verifier mismatches can cause boot loops, recording failures, calibration loss, or permanent bricking—even with backups. Confirm the target body is a **spare test camera**, never a production camera.
-2. **Read Pinned Upstream Docs First**: Before issuing any hardware instructions, read the pinned Erlla commit (`79c3663b1ac4fda98047c2c4f5769b9d60d25920`) covering setup, wiring, backup, full firmware packaging, and verifier patching (public vs. private signing certificates), and verify commit hash consistency. [Pinned Commit](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) · [Setup](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/docs/setup.md) · [Wiring](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/docs/wiring.md)
-3. **Check Flashing Hardware**: Verify whether the user has a Multi cable, RP2040-Zero boot bridge, working Fastboot tools/drivers, a fully charged genuine battery, and offline backup space:
-   - **With Multi hardware (strongly recommended)**: Verify recovery access and proceed with full hardware-level backup.
-   - **Without Multi hardware (requires explicit user consent)**: Do not refuse outright, but clearly state the permanent-brick and service-center risks without hardware recovery, and **wait for explicit consent** before proceeding with environment-available backup, local packaging, verifier patching, and SD flashing.
+2. **Read Local Toolbox & Pinned Upstream Docs First**: Before issuing any hardware instructions, read this repository's [Android USB-C OTG Toolbox guide](tools/a7iv_android_tool/README_EN.md) and the pinned Erlla commit (`79c3663b1ac4fda98047c2c4f5769b9d60d25920`) covering setup, wiring, backup, full firmware packaging, and verifier patching (public vs. private signing certificates), and verify commit hash consistency. [Pinned Commit](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) · [Setup](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/docs/setup.md) · [Wiring](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/docs/wiring.md)
+3. **Check Hardware & On-Camera Tool Path**: Verify the user has a fully charged genuine battery and offline backup space, and confirm their on-camera preparation path:
+   - **With Multi hardware (full hardware-level recovery backup, strongly recommended)**: Verify recovery access with the Multi cable + RP2040-Zero boot bridge and proceed with full hardware-level backup (subsequent verifier/version edits can also use the Android USB Toolbox).
+   - **Without Multi hardware (requires explicit user consent)**: Do not refuse outright, but clearly state the permanent-brick and service-center risks without hardware recovery, and **wait for explicit consent**. Once consented, **prefer the repository's [Android USB-C OTG Toolbox](tools/a7iv_android_tool/README_EN.md)** for on-camera partition backup, verifier/public-key flashing, and report version editing (no phone root, no camera Fastboot); fall back to the PC Erlla workflow if no Android phone is available.
 4. **Authorization Boundary**: Every device connection and write requires per-action user confirmation. All physical button presses, card swaps, and battery cycles are performed manually by the user.
 
 ---
 
 ## 2. Complete Local Partition Backup & Dual-Copy Verification
 
-1. Follow the pinned Erlla docs according to the user's hardware path:
-   - **With Multi hardware**: Back up full eMMC partitions, `boot0`, `boot1`, partition table, and physical CP NOR from the exact target body.
-   - **Without Multi hardware (consented)**: Capture all partitions available under the current environment and explicitly list uncovered areas (such as physical CP NOR, `boot0`, `boot1`) and recovery boundaries.
+1. Complete the backup according to the user's confirmed hardware and tool path:
+   - **With Multi hardware**: Follow the pinned Erlla docs to back up full eMMC partitions, `boot0`, `boot1`, partition table, and physical CP NOR from the exact target body.
+   - **Without Multi hardware (consented)**: Prefer the **Android USB-C OTG Toolbox** to dump `cnflasha1`, `nflasha2`, `nflasha15`, etc. to the camera's SD card under `A7IV_BACKUP/` (with `.sha256` files) and archive an offline copy (or follow the PC Erlla docs), and explicitly list uncovered areas (such as physical CP NOR, `boot0`, `boot1`) and recovery boundaries.
 2. Verify partition names, counts, and byte lengths against the partition table, generate a backup manifest (body ID, timestamp, sizes, SHA-256), duplicate to secondary offline storage, and recompute SHA-256 on the copy. Keep backups strictly local.
 3. Stop immediately if the source body is uncertain, any hash mismatches, or available backups are incomplete.
 
@@ -59,9 +59,10 @@ When asked to assist with deployment (partition backup, offline component rebuil
 
 ## 4. Choose Signing Certificate, Patch Verifier & Flash in One Step
 
-1. **Choose Signing Certificate & Patch Verifier**: Before signing and patching the camera's verifier, explain **public certificate** vs. **private signing certificate** and wait for the user's choice:
+1. **Choose Signing Certificate, Patch Verifier & Adjust Version**: Before signing and patching the camera's verifier, explain **public certificate** vs. **private signing certificate** and wait for the user's choice:
    - **Public community certificate**: Simple setup using the community test keypair, suitable only when paired with strict local hash verification.
    - **Private signing certificate (recommended for self-built packages)**: Generate your own RSA-2048 keypair and sign your local `BODYDATA.DAT`; the camera trusts only firmware signed by your private key (keep the private key safe for future updates).
+   After local signing, **hand the user the exact path to the paired RSA-2048 `.pem` public key**: prefer guiding them to flash it to `/dev/cnflasha1` (or enable bypass as needed) and set the camera report version below the package version via the **Android USB-C OTG Toolbox** before rebooting; if not using the Android toolbox, follow the PC Erlla docs.
 2. **Pre-Flash Final Check**: Present the local `BODYDATA.DAT` version, byte size, SHA-256, offline decode/signature verification result, inner 3-component hashes, **`dev/nflasha15` `data/lut -> /cert/lut` symlink verification & `e2fsck -fn` result**, backup manifest, and recovery boundaries. Stop and repackage if the `data/lut -> /cert/lut` symlink is missing or incorrect. Confirm the camera version satisfies the update condition, the genuine battery is fully charged, and the user confirms writing.
 3. **One-Step Flash & Cold-Boot Acceptance**:
    - Have the user copy the verified `BODYDATA.DAT` to the root of a formatted spare SD card (Slot 1) and run the camera's software update menu without interrupting power or removing the card.

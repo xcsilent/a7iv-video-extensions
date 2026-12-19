@@ -2,9 +2,9 @@
 
 [简体中文](../custom-lut.md) | English | [Back to README](../../README_EN.md)
 
-Unlocks the α7 IV silicon's built-in **17×17×17 RGB hardware 3D-LUT engine (VFX MLUT)** and Sony's hidden native LUT menus. Import custom `.cube` files into **User1–User16** or use the built-in **s709** and **709(800%)** looks across both stock video modes and all three extended formats.
+Unlocks the α7 IV silicon's built-in **17×17×17 RGB hardware 3D-LUT engine (VFX MLUT)** and Sony's hidden native LUT menus. Import custom `.cube` files into **User1–User16** or use the built-in **s709** and **709(800%)** looks across both stock video modes and all five extended formats.
 
-## Shooter Guide: Import & Three Workflows
+## Usage Workflow & Key Capabilities
 
 ### Step 1: Import `.cube` Files
 
@@ -19,7 +19,7 @@ Unlocks the α7 IV silicon's built-in **17×17×17 RGB hardware 3D-LUT engine (V
 | **Log Shooting + LUT Monitoring (for grading)** | Enable **Log Shooting (Flexible ISO)** → select LUT → turn **Display LUT** ON | Real-time 3D-LUT preview (toggle **Display LUT** OFF to view raw Log instantly) | **Clean 10-bit S-Log3** (`S-Gamut3` or `S-Gamut3.Cine`) | When **Embed LUT File** is ON, embeds the selected user `.cube` inside the MP4 & `M01.XML` |
 | **Baked PPLUT Direct Output (ready to deliver)** | Turn **Log Shooting** OFF → select Picture Profile **`PPLUT1–PPLUT4`** (linked to your LUT) | Real-time 3D-LUT preview | **3D-LUT baked directly into recorded pixels** (do not re-apply the same LUT in post) | Not embedded |
 
-### Three Key Capabilities for Shooters
+### Key Runtime Capabilities
 
 - **Automatic S-Log3 Base ISO 800 alignment**: Enabling Log Shooting automatically disables DRO and Creative Look, applies S-Log3 ISP parameters, and aligns Base ISO to 800 to match stock PP8 metering.
 - **Accurate direct-output contrast**: Loads the 124-byte non-uniform hardware sampling grid via DMA so baked user LUTs match offline transforms (verified identity LUT luminance slope is **`0.996`**, and ASTIA direct output matches offline LUT application within **`0.43%` MAE**).

@@ -3,7 +3,7 @@
   "file": "appFw.so",
   "size": 98212632,
   "source_sha256": "1e1b9202eaa69198f20df03dbfdab2f103b206cc4ebcd2e7bd817e6a710018a2",
-  "target_sha256": "09a408a997a4efec9bc4c86010a5e3bed580f217de4cad785d43d19852333342",
+  "target_sha256": "675df8dff033f606ed3e1e39b2641c788aa07f41825d1ed49c8ef697d2b9a052",
   "patches": [
     {
       "offset": "0x60",
@@ -111,6 +111,26 @@
       "feature": "recording-profiles"
     },
     {
+      "offset": "0x1c02a2c",
+      "hex": "5d1c58",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x1c09ee4",
+      "hex": "08ff5794",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x1c0c09c",
+      "hex": "9af65794",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x1c0c0b8",
+      "hex": "adf65794",
+      "feature": "recording-profiles"
+    },
+    {
       "offset": "0x1c14748",
       "hex": "5b042f14",
       "feature": "recording-profiles"
@@ -183,6 +203,16 @@
     {
       "offset": "0x2221a00",
       "hex": "5bd01694",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x2230c60",
+      "hex": "e7633f94",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x2231368",
+      "hex": "18623f94",
       "feature": "recording-profiles"
     },
     {
@@ -1428,6 +1458,76 @@
     {
       "offset": "0x317aaf8",
       "hex": "cf6bd997",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209aa4",
+      "hex": "1f880071a1",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209aaa",
+      "hex": "0054a0ea02f0000040b940000034a911001400008052c0035fd6fe4fbf",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209ac8",
+      "hex": "21bb82121300010b7f1200718900005400008012fe4fc1a8c0035fd6839fdb97",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209ae9",
+      "hex": "0040b9eeffff9740ffff3440048052bb2fa8976002000bf7ff",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b03",
+      "hex": "17fe4fbea9f30302aaf45701a9f403032af503012a8512a897e303002a",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b21",
+      "hex": "0100b4e003152adfffff9780010034734a238b000080d29f0203",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b3c",
+      "hex": "0901005441bb825201",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b46",
+      "hex": "010b617a20b800040091630400111f1400f101ffff54f45741a9e003032afe4fc2a8c0",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b6a",
+      "hex": "5fd6fe4fbea9f30300aae003012ae11f00b9d2ffff97e11f40b91f04003181000054e0",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209b90",
+      "hex": "fe4fc2a878ffa717fe4fc2a8c0035fd6fe4fbfa9f303",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209ba7",
+      "hex": "2ac7ffff971f04003181000054e0",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209bb7",
+      "hex": "2afe4fc1a8f42ca817fe4fc1a8c0035fd6fe0f1ff8e303002ab5ffff976000003439c87a9480000035fe0741f8e003032a042ea817fe0741f821bb82520000010bc0035fd6fe4fbea9f303012af40b00f9f403002aa6ffff970001003440048052732fa8971f00136b8800",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209c23",
+      "hex": "546002004b1f100071c9000054e103132ae003142af40b40f9fe4fc2",
+      "feature": "recording-profiles"
+    },
+    {
+      "offset": "0x3209c40",
+      "hex": "b12ea817f40b40f941bb8252fe4fc2a80000010bc0035fd6",
       "feature": "recording-profiles"
     },
     {

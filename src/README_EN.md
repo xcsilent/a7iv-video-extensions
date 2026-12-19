@@ -14,7 +14,7 @@ This directory publishes the complete AP/CP extension source code (**with 5.8K o
 
 | File | Responsibility |
 | --- | --- |
-| [ap_ext_menu.c](ap/ap_ext_menu.c) | Zero-UXC standalone Extended Format submenu (`menu 1567`), persistent restore, Photo/Direct-Rec isolation, `0x4000` tail-byte signaling, and `/dev/mem` runtime `AV-CAM.BIN` idempotent patching |
+| [ap_ext_menu.c](ap/ap_ext_menu.c) | Zero-UXC standalone Extended Format submenu (`menu 1567`), Main1 tile plus Screen 749 / Screen 212 (Fn & Custom Key) merged lists, persistent restore, Photo/Direct-Rec isolation, `0x4000` tail-byte signaling, and `/dev/mem` runtime `AV-CAM.BIN` idempotent patching |
 | [ap_lut_uipc.c](ap/ap_lut_uipc.c) | 56-byte `'LUT1'` UIPC sender, DMM `0x62A` shared-memory handoff, S-Log3 Base ISO 800 (`0x4029`) alignment, and cold-boot PPLUT replay |
 | [hs4k_menu_format.S](ap/hs4k_menu_format.S) | AArch64 assembly bridges for AP menu and format hooks |
 | [build_hs4k_ap.py](ap/build_hs4k_ap.py) | Cross-compiles, links into verified `0-xref` dead slots, and builds `appFw.so` + `libmpr.so` onto the stock Ver. 6.02 baseline (always compiles the full 6-row Extended Format menu including 5.8K; current public patch uses `--lut-storage cert-link`, paired with `data/lut -> /cert/lut` symlink in `dev/nflasha15`) |

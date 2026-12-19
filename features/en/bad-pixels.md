@@ -4,7 +4,7 @@
 
 All five extended formats (**5.8K>4K / 5.8K>HD** on the `0x0882` frontend, plus **4K Full / 3.5K OG / 3.5K HD** on the `0x5002` frontend) use split left/right SplitEE imaging frontends. Because stock firmware lacks defect-table entries for both modes, this patch automatically reads **your camera's own factory and user-added calibration tables** and builds four hardware tables in real time—using **exact 1:1 local window cropping (`0x0882` 5.8K)** or **2×2 phase-preserving projection (`0x5002`)**.
 
-## Shooter Notes
+## Behavior & Key Characteristics
 
 - **Completely automatic**: No menu toggle or external defect file is required—it activates automatically whenever you select any extended format.
 - **Per-camera calibration**: Defect coordinates are unique to every sensor; the patch reads your body's native calibration catalog directly and never mixes tables across cameras.

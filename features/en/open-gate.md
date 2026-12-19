@@ -4,7 +4,10 @@
 
 **XAVC HS 3.5K OG** removes the 16:9 top/bottom crop and records the full **3:2** frame at **3456×2304 HEVC (50p / 59.94p)**. Rear LCD and EVF live view, native 3:2 full-screen playback, companion XML metadata, the 65×31 full-height Focus Map, and the rear LCD touch-tracking frame are all adapted to 3:2.
 
-## Shooter Guide: Framing, Shooting & Post Workflow
+## Usage & Key Specifications
+
+- **Menu Path & Mapping**: In Movie mode, open `Menu → Shooting → Image Quality → Extended Format → XAVC HS 3.5K OG` (or tap the `XAVC HS 3.5K OG` tile on **Main1**). Reuses stock `format = 6` (XAVC HS 4K) on the `0x5002` frontend (CP token `0xA7`, theoretical sensor readout ~`11.55 ms`), paired with runtime `AV-CAM.BIN` codec hot-patches and `libmpr.so` container sizing.
+- **Record Settings**: Reuses all 5 native XAVC HS 4K 10-bit HEVC tiers (`200M 4:2:2`, `150M 4:2:0`, `100M 4:2:2`, `75M 4:2:0`, `45M 4:2:0`), auto-matching **59.94p** (NTSC) or **50p** (PAL).
 
 | Workflow Stage | What to Expect & Practical Tips |
 | --- | --- |

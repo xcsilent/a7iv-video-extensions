@@ -6,12 +6,12 @@ The **5.8K Oversampled** modes use an independent `0x0882` (`5760×3240`, 16:9) 
 
 ## Crop Factor & Oversampling Ratio Comparison
 
-| Mode | Active Readout | Crop Factor vs. FF | Retained FOV | Oversampling Ratio |
-| --- | --- | ---: | ---: | --- |
-| Stock FF 4K 25p/30p | `7008×3942` | **`1.00×`** (uncropped) | 100.0% | 1.825× linear (→ 4K) |
-| **`5.8K>4K 1.2x` (PAL 50p)** | **`5760×3240`** | **`1.22×`** (`7008/5760 ≈ 1.217×`) | **82.2%** | **1.50× linear / 2.25× pixel (→ 4K)** |
-| **`5.8K>HD 1.2x` (PAL 50p)** | **`5760×3240`** | **`1.22×`** (`7008/5760 ≈ 1.217×`) | **82.2%** | **3.00× linear / 9.00× pixel (→ HD)** |
-| Stock S35 4K 50p/60p | `4672×2628` | **`1.50×`** (Super 35) | 66.7% | 1.217× linear (→ 4K) |
+| Mode | Active Readout | Crop Factor vs. FF | Retained FOV | Oversampling Ratio | Theoretical Readout |
+| --- | --- | ---: | ---: | --- | ---: |
+| Stock FF 4K 25p/30p | `7008×3942` | **`1.00×`** (uncropped) | 100.0% | 1.825× linear (→ 4K) | 26.73 ms (29.97p) |
+| **`5.8K>4K 1.2x` (PAL 50p)** | **`5760×3240`** | **`1.22×`** (`7008/5760 ≈ 1.217×`) | **82.2%** | **1.50× linear / 2.25× pixel (→ 4K)** | **18.90 ms** |
+| **`5.8K>HD 1.2x` (PAL 50p)** | **`5760×3240`** | **`1.22×`** (`7008/5760 ≈ 1.217×`) | **82.2%** | **3.00× linear / 9.00× pixel (→ HD)** | **18.90 ms** |
+| Stock S35 4K 50p/60p | `4672×2628` | **`1.50×`** (Super 35) | 66.7% | 1.217× linear (→ 4K) | 12.99 ms (59.94p) |
 
 > Equivalent focal length examples (`~1.22×`): 24 mm ≈ **29 mm** (vs. 36 mm in stock S35); 35 mm ≈ **43 mm** (vs. 52.5 mm); 50 mm ≈ **61 mm** (vs. 75 mm).
 
@@ -38,11 +38,13 @@ Matched **4K 50p HEVC 4:2:2 10-bit** (Rec.709, ~97 Mb/s) comparison (`C0339` 3.5
 | **`XAVC HS 5.8K>4K 1.2x`** | `5.8K>4K 1.2x` | `4K 5.8K` | XAVC HS 4K (10-bit HEVC) | `3840×2160` (16:9, oversampled from `5760×3240`) | PAL 50p |
 | **`XAVC S 5.8K>HD 1.2x`** | `5.8K>HD 1.2x` | `HD 5.8K` | XAVC S HD (H.264 Long-GOP, native icon) | `1920×1080` (16:9, oversampled from `5760×3240`) | PAL 50p |
 
-## Shooter Guide & Practical Notes
+## Usage & Key Specifications
 
-- **PAL 50p Requirement**: Both 5.8K profiles are active in **PAL (50p)** mode. Set the camera's **NTSC/PAL Selector** to PAL, switch the mode dial to **Movie**, and choose `XAVC HS 5.8K>4K 1.2x` or `XAVC S 5.8K>HD 1.2x` under `Menu → Shooting → Image Quality → Extended Format` (or directly from the **Main1** File Format tile).
-- **AF, Focus Map & LUTs**: Supports full-frame phase-detect AF and native 4K Focus Map margins, and works concurrently with S-Log3 and native custom 3D-LUT monitoring or PPLUT direct output.
-- **Media Recommendation**: Use a V60/V90 SD card or CFexpress Type A card for `5.8K>4K 1.2x`; `5.8K>HD 1.2x` reuses standard XAVC S HD (50M / 25M), so any V30+ SD card suffices.
+- **Menu Path, Standard & Mapping**: Active in **PAL (50p)** mode only. Set **NTSC/PAL Selector** to PAL, switch to Movie mode, and select **`XAVC HS 5.8K>4K 1.2x`** (`format = 6`, CP token `0xA9`) or **`XAVC S 5.8K>HD 1.2x`** (`format = 8`, CP token `0xAA`) under `Shooting → Image Quality → Extended Format` (or the **Main1** tile). Both run on the independent `0x0882` frontend (theoretical sensor readout ~`18.90 ms`).
+- **Record Settings (100% Native Bitrate Tiers)**:
+  - **`XAVC HS 5.8K>4K 1.2x`**: Reuses all 5 native XAVC HS 4K (PAL 50p) 10-bit HEVC tiers (`200M 4:2:2`, `150M 4:2:0`, `100M 4:2:2`, `75M 4:2:0`, `45M 4:2:0`); V60/V90 SD or CFexpress Type A recommended.
+  - **`XAVC S 5.8K>HD 1.2x`**: Reuses all 3 native XAVC S HD (PAL 50p) H.264 tiers (`50M 4:2:2 10-bit`, `50M 4:2:0 8-bit`, `25M 4:2:0 8-bit`); V30+ SD suffices.
+- **AF, Focus Map & LUTs**: Supports full-frame phase-detect AF and native 4K Focus Map margins, running concurrently with S-Log3 and native custom 3D-LUT monitoring or PPLUT direct output.
 
 ## Patch Locations & Implementation Summary
 

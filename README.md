@@ -2,80 +2,130 @@
 
 简体中文 | [English](README_EN.md)
 
+[核心功能](#它能为你的-α7-iv-解锁什么) · [推荐刷入工具：Android USB 工具箱](#推荐刷入工具android-usb-c-otg-工具箱) · [快速上手流程](#快速上手流程) · [离线复现与开发参考](#离线复现可选-ssh-与开发参考) · [常见问题](#常见问题faq) · [安全须知](#安全须知与免责声明)
+
 > [!WARNING]
-> **禁止在工作机上刷入本固件。** 凡承担商业拍摄、客户交付、直播或任何不可中断任务的机身，请勿安装。仅在能够接受永久损坏的备用测试机上使用。刷写实验性固件存在循环重启、无法开机（变砖）、录像中断或素材丢失风险，详读文末[安全须知与免责声明](#安全须知与免责声明)。
+> **仅限备用测试机使用，严禁刷入工作机。** 凡承担商业拍摄、客户交付、直播或任何不可中断任务的机身，请勿安装。刷写实验性固件存在循环重启、永久变砖、录像中断或素材丢失风险，操作前请务必阅读文末[安全须知与免责声明](#安全须知与免责声明)。
 
-面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的视频功能扩展项目，完整支持五档扩展录制格式（**`5.8K>4K 1.2x` / `5.8K>HD 1.2x` / `3.5K>4K FF` / `3.5K OG` / `3.5K>HD FF`**）、所有扩展格式均具备坏点校正及原生自定义视频 3D-LUT。
+**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展与刷机维护方案，由两部分组成：
 
-**本仓库不分发任何预构建的 `BODYDATA.DAT` 固件包，仅公开全分类 JSON 差分、完整主分支源码与技术文档。** 用户需自备 Sony 官方 Ver. 6.02 固件原件，通过零依赖的 [patch/apply.py](patch/apply.py) 在本地离线重建补丁组件，并借助 AI 智能体按 [AGENTS.md](AGENTS.md) 辅助完成备份、本地全量 SD 封装与安全刷入。
+1. **固件视频与画质扩展补丁**：为 α7 IV 解锁 **5.8K 超采样 4K/HD 50p（约 1.22× 裁切）**、**全画幅无裁切 4K 50p/60p**、**3.5K 3:2 Open Gate**、**全扩展格式坏点校正**、**原生自定义 3D-LUT** 与**副厂 E 卡口镜头协议限制解除**。
+2. **原生 Android USB-C OTG 工具箱（`v0.2`，推荐机身端刷入工具）**：免电脑环境、免手机 Root、免相机进 Fastboot，一根 USB-C 数据线直连安卓手机与相机，即可一站式完成**分区高速备份、更新器校验器与签名公钥刷入/还原、机身版本号修改**。
+
+> **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、完整 AP/CP 主分支源码、Android 工具箱源码/预编译 APK 与技术文档。用户需自备官方 Ver. 6.02 原件，在本地离线重建并封装。
 
 ---
 
-## 核心功能一览
+## 它能为你的 α7 IV 解锁什么？
 
-| 功能 | 拍摄体验与成片变化 | 摄影上手与补丁细节 |
+| 功能 | 实际拍摄体验与提升 | 详细指南 / 验证 |
 | --- | --- | --- |
-| **XAVC 5.8K 50p** | 经自定义开发的 `0x0882` 模式管线在 **PAL 50p** 以 `5760×3240`（约 **`1.22×` 裁切**）超采样录制 **3840×2160 HEVC（`XAVC HS 5.8K>4K 1.2x`）** 与 **1920×1080 H.264（`XAVC S 5.8K>HD 1.2x`）** | [5.8K 超采样录制指南](features/5k8-oversampled.md) |
-| **XAVC HS 4K FF** | 上采样的 **4K无裁切** 规格，经原生 `0x5002` 模式前端路径，重构后端管线链路录制 **3840×2160（16:9，HEVC）**，支持 PAL 50p / NTSC 59.94p | [4K 录制与实测边界](features/4k-full.md) |
-| **XAVC HS 3.5K OG** | 经原生 `0x5002` 模式前端路径，构造管线链路录制 **3456×2304（3:2，HEVC）** Open Gate ，支持 PAL 50p / NTSC 59.94p ，支持机内 3:2 回放链路 | [Open Gate 拍摄、构图与回放](features/open-gate.md) |
-| **XAVC S 3.5K HD** | 经原生 `0x5002` 模式前端路径 **超采样** ，重构后端管线链路录制后端缩放输出 **1920×1080（16:9，H.264）** 50p / 59.94p | [HD 直出录制](features/3k5-hd.md) |
-| **扩展格式坏点校正** | 覆盖全部 5 档扩展格式（`0x0882` 5.8K 1:1 裁剪 + `0x5002` 2×2 保相位投影），自动映射本机出厂与用户校准表消除暗部固定亮点 | [暗场实测与坏点映射](features/bad-pixels.md) |
-| **原生自定义 3D-LUT** | 支持导入 `.cube`（User1–User16）与内置 s709 / 709(800%)，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、Base ISO 800 对齐 | [LUT 导入、监看与直出指南](features/custom-lut.md) |
-| **副厂镜头对焦与协议绕过** | 在 CP `cp_Mount_IsModelIdFiltered`（`0x997618`）以 4 字节补丁解除第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤，默认启用 | [离线回归验证](src/tests/test_lens_unfiltered.py) |
+| **5.8K 超采样 50p** | PAL 制式下以 `5760×3240`（约 **`1.22×` 裁切**）超采样录制 **4K 50p HEVC**（`5.8K>4K 1.2x`）与 **1080p 50p H.264**（`5.8K>HD 1.2x`），锐度明显优于 3.5K 且裁切远小于原厂 S35 1.5× | [5.8K 超采样指南（含实拍对比）](features/5k8-oversampled.md) |
+| **全画幅无裁切 4K 50p/60p** | 告别原厂 4K 50p/60p 的 APS-C 1.5× 裁切，以全画幅视野录制 **3840×2160 16:9 HEVC**（PAL 50p / NTSC 59.94p） | [全画幅 4K 实测指南](features/4k-full.md) |
+| **3.5K Open Gate（3:2）** | 以全画幅 3:2 传感器比例录制 **3456×2304 HEVC**（50p / 59.94p），支持机内 3:2 回放，后期可自由裁切横屏 16:9 或竖屏 9:16 | [Open Gate 拍摄与回放](features/open-gate.md) |
+| **全画幅 3.5K 超采样 HD** | 全画幅 3.5K 超采样直出 **1920×1080 H.264**（50p / 59.94p），兼顾全画幅视角与轻量高帧率交付 | [HD 直出指南](features/3k5-hd.md) |
+| **全扩展格式坏点校正** | 覆盖全部 5 档扩展格式（含 5.8K `0x0882` 1:1 裁剪与 `0x5002` 2×2 保相位投影），自动映射本机出厂与用户坏点表，消除暗部固定亮点 | [暗场实测与映射说明](features/bad-pixels.md) |
+| **原生自定义 3D-LUT** | 支持导入 `.cube`（`User1–User16`）及内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换与 Base ISO 800 对齐 | [LUT 导入与直出指南](features/custom-lut.md) |
+| **副厂镜头对焦协议解限** | 默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线回归验证](src/tests/test_lens_unfiltered.py) |
 
-> 想深入了解 AP/CP 协议、零 UXC 菜单注入、5.8K / `0x5002` SplitEE 管线、3:2 Open Gate 六环全链路、坏点重投影、硬件 17³ VFX MLUT、ISP 多路输出与离线仿真验证，请阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 10 篇专题，均含 Mermaid 过程架构图）或直接查阅 **[主分支完整源码（src/）](src/README.md)**。
+> **开发者入口**：如需查阅 AP/CP 跨核协议、零 UXC 菜单注入、5.8K / `0x5002` SplitEE 管线、3:2 Open Gate 六环全链路、硬件 17³ VFX MLUT 与 Unicorn/QEMU 离线仿真验证，请直接阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 10 篇含 Mermaid 架构图）或浏览 **[主分支完整源码（src/）](src/README.md)**。
 
 ### 理论传感器读出时间对照
 
-下图按传感器有效行数和行时计算各录制模式的理论读出时间（尚未经独立实测）。以 59.94p 为例，原生 S35 4K 约为 12.99 ms，本项目的 4K Full、3.5K OG 和 3.5K HD 均约为 11.55 ms。图中下半部分 4K / 5.7K Open Gate 数据来自 ArcaneLantern 项目供对照。
+下表按传感器完整前端有效行与行时推算各录制模式的理论读出时间（`ms` = 毫秒，`µs` = 微秒，尚未经独立物理标定）。高帧率下，原厂 S35 4K 约 **12.99 ms**，本项目的全幅 4K / 3.5K OG / 3.5K HD 均约 **11.55 ms**，**5.8K 超采样 50p（1.22×）** 约 **18.90 ms**：
 
-![Sony α7 IV 原生与扩展录制模式的理论读出时间对照表](./assets/a7iv-recording-mode-readout-times.jpg)
+| 录像模式 | 理论读出时间 (ms) | 帧率 (p) | 录像尺寸 | 源有效几何 | 模式 ID | 行时 (µs) | 含边界行 (ms) | 帧间隔 (ms) |
+| --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 原生全幅 4K | **26.73 ms** | 29.97 | 3840×2160 | 7008×3942 | `0x0880` | 6.782 µs | 27.26 ms | 33.37 ms |
+| 原生 S35 4K | **12.99 ms** | 59.94 | 3840×2160 | 4672×2628 | `0x0821` | 4.945 µs | 13.38 ms | 16.68 ms |
+| 原生全幅 1080 | **8.91 ms** | 59.94 | 1920×1080 | 2334×1314 | `0x0B20` | 6.782 µs | 9.24 ms | 16.68 ms |
+| 原生 1080 高帧率 | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
+| **扩展 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
+| **扩展 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
+| **扩展 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
+| **扩展 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
+| **扩展 3.5K HD** | **11.55 ms** | 59.94 | 1920×1080 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 
-### 实拍画质对比：3.5K 上采样 4K （全画幅） vs. 5.8K 超采样 （1.22×裁切）
+**对照：开源 Open Gate（[ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820)）**
 
-同机位 4K 50p HEVC 4:2:2 10-bit 无损原帧按相同主体大小对齐（200% 点对点放大），小字与正文边缘强度提升 **+15.0% ～ +25.7%**（完整裁切比例对照与视场对比图见 [5.8K 超采样指南](features/5k8-oversampled.md)）：
+| 录像模式 | 理论读出时间 (ms) | 帧率 (p) | 录像尺寸 | 源有效几何 | 模式 ID | 行时 (µs) | 含边界行 (ms) | 帧间隔 (ms) |
+| --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 4K / 5.7K OG | **31.76 ms** | 23.976 | 3840×2560 / 5760×3840 | 7008×4672 | `0x08C0` | 6.797 µs | 32.37 ms | 41.71 ms |
+| 4K / 5.7K OG | **31.67 ms** | 25.00 | 3840×2560 / 5760×3840 | 7008×4672 | `0x0880` | 6.780 µs | 32.28 ms | 40.00 ms |
 
-![3.5K 全幅与 5.8K 超采 200% 无损细节对比](./assets/3k5-vs-5k8-detail-comparison.png)
-
-### 仓库目录结构
-
-```text
-a7iv-video-extensions/
-├── README.md / README_EN.md       # 项目首页、智能体构建流程与离线重建指南
-├── AGENTS.md / AGENTS_EN.md       # AI 智能体辅助构建与安全上机规程
-├── CHANGELOG.md / CHANGELOG_EN.md # 版本演进、组件哈希与验证状态
-├── assets/                        # 图表与静态资源
-├── features/                      # 面向摄影师的功能上手指南（含 en/ 英文版）
-├── docs/technical/                # 面向开发者的核心代码实现原理与过程架构图（含 en/ 英文版）
-├── src/                           # 稳定主分支核心源码（AP/CP 含 5.8K、构建脚本、离线回归测试）
-├── tools/                         # 可选开放 SSH 注入工具、SSH 一键维护脚本与 Android USB-C OTG 工具箱（a7iv_android_tool/）
-└── patch/                         # 零依赖重建脚本 apply.py、主线全分类 JSON 差分及 optional-ssh/ 可选 SSH 补丁 JSON
-```
+> 以上均为固件 SGC 时序推算值，假定运行时采用对应制式的 SGC 时序表，尚无独立物理标定。
 
 ---
 
-## 使用智能体辅助本地构建与部署（唯一推荐方式）
+## 推荐刷入工具：Android USB-C OTG 工具箱
 
-本仓库不提供任何预打包的 `BODYDATA.DAT`。推荐使用 **Codex、WorkBuddy 或 Antigravity** 打开本仓库，直接将以下提示发给智能体，由智能体严格按 [AGENTS.md](AGENTS.md) 逐步核验并协助您基于官方 6.02 自行构建并部署。**所有机身实操与设备写入均由使用者本人确认并手动执行。**
+相比在电脑上配置 USB 驱动或反复接线进 Fastboot，本仓库内置的原生 Android 应用 **[A7IV USB 工具箱（`v0.2`）](tools/a7iv_android_tool/README.md)** 是**推荐的机身端刷入与维护工具**——无需手机 Root、无需相机进 Fastboot，一根可靠的双头 USB-C 数据线即可接管所有机身端准备工作：
 
-> 请先完整阅读 `README.md`、`AGENTS.md`、`CHANGELOG.md` 以及 Erlla 固定版本的备份、全量固件构建与校验器 patch 文档。先向我说明风险、确认这是备用测试机，并询问我是否具备 Multi 刷机硬件（若无硬件，请明确说明风险并征得我同意后再继续）。然后协助我完成本机分区备份与双份哈希核验；再协助我从官方 6.02 提取原件、运行 `python patch/apply.py` 重建三份核心组件并逐项核对 SHA-256，由我选择构建「常规 6.03」或「回官方 6.01」全量 SD 包，并主动询问我是否选择通过本仓库内置的 `tools/build_optional_ssh.py` 加入开放 SSH 功能（说明开启后可用 `tools/ssh_maintain_version_sig.py` 一键修改签名与版本号）；说明公版证书与私有签名证书的区别并由我选定，最后指导完成本地封包（含 `dev/nflasha15` 的 `data/lut -> /cert/lut` 软链创建与校验）、校验器 patch、验签核对与一步 SD 刷入和冷启动测试。任何写入操作前都必须先列出改动范围等我确认。
+- **获取方式**：
+  - **直接安装（推荐）**：前往本仓库 **[GitHub Releases](https://github.com/xcsilent/a7iv-video-extensions/releases)** 下载预编译测试版 APK。
+  - **开发者自编译**：完整源码（Kotlin + Jetpack Compose + NDK `squashfs-tools-ng` + 相机端无依赖 AArch64 Worker）与 WSL 一键构建脚本位于 **[tools/a7iv_android_tool/](tools/a7iv_android_tool/README.md)**。
+- **三大核心功能**：
+  1. **高速分区读回备份（推荐直写相机 SD 卡）**：相机端 Worker 直接将 `/dev/cnflasha1`、`nflasha2`、`nflasha15` 等分区高速备份至相机 SD 卡 `A7IV_BACKUP/` 并生成 `.sha256` 校验文件（`v0.2` 新增 SD 卡热插拔 A→B→C 滚动挂载检测与详细诊断）；也支持经 USB 流式读回手机本地。
+  2. **更新器校验器与签名公钥刷入 / 还原（`/dev/cnflasha1`）**：自动保存不可覆盖的原始备份 `p1_orig_*.bin`，支持导入自定义 **RSA-2048 `.pem` 公钥**（在手机端由 NDK 原地重建 `boot/initrd.img`）或启用 **免签 + 跨版本 4 点放行**，亦可一键还原。写入采用差异窗口分片提交 + 读写双校验，遇错自动逆序回滚。
+  3. **固件版本号原子修改（`/setting/updater/dat4`）**：快捷切换 `6.01` / `6.02` / `0.00` 或自定义 `X.YY`，自动留存首次 `dat4.orig` 备份，重启生效，方便随时升级自定义包或退回官方 6.02。
+- **连接与操作要点**：
+  1. 相机电池电量 **≥ 50%**，将相机 USB 连接模式设为 **大容量存储（Mass Storage）**，用可靠 USB-C 线直连手机（不经无源 Hub）。
+  2. 点击「连接相机」后，工具会先将相机从 MSC 模式切换为服务模式，此时手机会**第二次弹出 USB 权限框**；点允许后再点一次「连接相机」即可完成握手。
+  3. 改动校验器或版本号前，**务必先在「分区备份」页备份 `cnflasha1` 与 `nflasha2`** 并留存副本。
 
-### 智能体辅助构建四步总览
-
-1. **先备份再动机身**：优先使用 Multi 接口刷机线 + RP2040-Zero 启动桥 + Fastboot 备份完整 eMMC、`boot0`、`boot1`、分区表及物理 CP NOR，并做离线副本哈希对照；无 Multi 硬件时，经风险告知与明确同意后按 Erlla 文档完成当前条件下可获取的分区备份。[Agent 操作规程](AGENTS.md)
-2. **基于官方 6.02 本地离线重建组件**：按下方步骤从用户自备的 Sony 官方 6.02 提取三个原件并运行 `python patch/apply.py` 生成目标 `appFw.so`、`libmpr.so` 与 `CPAPP-B.BIN`（或由 `src/` 自行交叉编译），逐字节核对输出 SHA-256。
-3. **本地封装全量 `BODYDATA.DAT`（含 `nflasha15` LUT 软链与可选开放 SSH）并完成校验器 patch**：参照 [Erlla 固定版本](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) 文档封装完整 SD 包（常规 `6.03` 或便于退回官方 6.02 的 `6.01`），强制在 `dev/nflasha15` 创建并校验 `data/lut -> /cert/lut` 软链（严禁改动 `dev/nflasha12`）；默认不含 SSH，若用户在智能体提醒后选择加入开放 SSH，则直接使用本仓库内置的 [tools/build_optional_ssh.py](tools/build_optional_ssh.py) 注入并校验；最后由用户选定公版/私有签名证书完成签名与校验器 patch。
-4. **一步刷入并冷启动验收**：将校验无误的本地 `BODYDATA.DAT` 拷入备用 SD 卡根目录，通过相机菜单「设置 → 设置选项 → 版本 → 软件更新」一步刷入。更新结束后**正常关机、断开所有外接供电、拆装电池冷重启**，再用备用卡验证各项功能。
+> **参考与致谢**：本工具箱的 USB OTG 通信协议、Senser/Jiritsu 握手及更新器校验器补丁逻辑参考了 [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 与 [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test) 仓库构建。
 
 ---
 
-## 在电脑上离线核验与重建组件（无需连接相机）
+## 快速上手流程
 
-任何读者都可以仅凭 Python 3（零第三方依赖）与官方 **Ver. 6.02** 原件在电脑上独立复现本次发布的三个核心组件（完整包含 5.8K 超采样、4K Full、3.5K OG、3.5K HD、坏点校正与自定义 3D-LUT）：
+完整的部署分为 **“机身端准备（推荐用 Android USB 工具箱）”** 与 **“电脑端离线打包（推荐用 AI 智能体按 [AGENTS.md](AGENTS.md) 辅助）”** 两部分，共四步完成：
+
+1. **第一步｜先做本机备份**
+   - **推荐（免拆机免硬件）**：用 **Android USB-C OTG 工具箱**将 `cnflasha1`、`nflasha2` 等关键分区高速备份至相机 SD 卡并留存离线副本（若无 Multi 硬件，请充分了解缺少硬件级救砖条件的风险后再继续）。
+   - **完整硬件级救砖备份（有硬件强烈推荐）**：具备 Multi 刷机线 + RP2040-Zero 启动桥的用户，优先按 [Erlla 固定版本](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) 文档备份完整 eMMC、`boot0`/`boot1` 与物理 CP NOR，并做双份 SHA-256 核验。
+2. **第二步｜电脑端离线重建并打包全量 `BODYDATA.DAT`**
+   - 从 Sony 官方下载 Ver. 6.02 原件，在电脑上用零依赖的 `python patch/apply.py` 重建 `appFw.so`、`libmpr.so` 与 `CPAPP-B.BIN` 并核对 SHA-256（开发者也可从 `src/` 自行交叉编译）。
+   - 借助 AI 智能体按 [AGENTS.md](AGENTS.md) 与 Erlla 文档封装完整 6.02 底包：选定包头版本（常规 **`6.03`** 或便于直退官方的 **`6.01`**）、强制在 `dev/nflasha15` 创建并校验 **`data/lut -> /cert/lut`** 软链（严禁改动 `dev/nflasha12`）、按需决定是否加入可选开放 SSH，并用选定的 **私有（推荐）或公版 RSA-2048 证书**完成本地签名。
+3. **第三步｜用 Android USB 工具箱刷入校验器公钥 / 调整版本号**
+   - 手机 USB-C 直连相机，在 **Android USB-C OTG 工具箱** 中刷入与第二步配对的 RSA-2048 `.pem` 公钥（或按需选择免签放行），必要时将机身显示版本号调整为低于待刷包版本（如 `6.01`），完成后重启相机。（亦可在电脑端按 Erlla 文档完成。）
+4. **第四步｜SD 卡一步刷入与冷启动验收**
+   - 将本地校验通过的 `BODYDATA.DAT` 拷入备用 SD 卡根目录，插入卡槽 1，在相机菜单执行「设置 → 设置选项 → 版本 → 软件更新」。
+   - 更新完成后，务必**正常关机 → 断开所有外接供电与 USB → 拆装电池冷重启**，再用备用卡验证 5.8K/4K/Open Gate 录制、机内回放与自定义 3D-LUT。
+
+### 一键发给 AI 智能体的提示词（电脑端构建与核验推荐）
+
+用 **Codex、WorkBuddy 或 Antigravity** 打开本仓库后，直接将下方提示词发给智能体。智能体会严格按 [AGENTS.md](AGENTS.md) 逐步核验，**任何设备写入与关键改动前都会先列出范围等你确认**：
+
+> 请先完整阅读 `README.md`、`AGENTS.md`、`CHANGELOG.md`（以及 `tools/a7iv_android_tool/README.md` 和 Erlla 固定版本文档），按以下顺序分步协助我完成构建与部署，**任何写入操作前都必须先列出改动范围等我确认**：
+>
+> 1. **风险与方案确认**：先向我说明风险并确认这是备用测试机；询问我机身端准备采用 **Android USB-C OTG 工具箱（推荐）**、**Multi 硬件级备份** 还是 **纯电脑端 Erlla 流程**（若无 Multi 硬件，先明确说明缺少硬件救砖条件的风险并征得我同意）。
+> 2. **备份与原件核验**：确认我已完成对应路径的本机关键分区备份与哈希核验后，指导我从官方 Ver. 6.02 提取原件，运行 `python patch/apply.py` 重建三份核心组件并逐项核对 SHA-256。
+> 3. **选项确认与本地封包**：由我选择包头版本（**常规 `6.03`** 或 **回官方 `6.01`**）、**私有（推荐）或公版 RSA-2048 签名证书**，并主动询问我是否通过 `tools/build_optional_ssh.py` 加入**开放 SSH**（默认纯净版）。本地封装全量 `BODYDATA.DAT` 时，强制在 `dev/nflasha15` 创建并校验 `data/lut -> /cert/lut` 软链（严禁改动 `dev/nflasha12`），完成后输出离线解包、验签与哈希终检报告，并把配对的 `.pem` 公钥路径交给我（便于导入 Android 工具箱）。
+> 4. **上机准备与冷启动验收**：指导我在机身端完成校验器公钥刷入与版本号调整，再经 SD 卡一步更新 `BODYDATA.DAT`，并在更新完成后提醒我按规范断电拆装电池冷重启与验收。
+
+---
+
+## 离线复现、可选 SSH 与开发参考
+
+### 在电脑上独立离线重建组件（无需连接相机）
+
+任何读者与开发者都可以仅凭 Python 3（零第三方依赖）与官方 **Ver. 6.02** 原件独立复现三份核心组件：
 
 1. 从 [Sony 官方支持页](https://www.sony.com/electronics/support/e-mount-body-ilce-7-series/ilce-7m4/software/00280505) 下载 ILCE-7M4 **Ver. 6.02** `BODYDATA.DAT`（官方大小 `757,480,856` 字节）。
-2. 参照 [Erlla 6.02 原件提取说明](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/methods/03-fl2-fl3/README.md) 中的 `decode` 与 `extract-target` 离线提取 `appFw.so` 和 `CPAPP-B.BIN`。
-3. 从同一明文镜像的 `0700_part_image/dev/nflasha15` 分区以只读方式提取 `lib/libmpr.so`（可用 7-Zip、Linux `debugfs` 或 Python `dissect.extfs`）。将三个原件放入同一目录（或保留下表子路径）并核对输入 SHA-256：
+2. 按 [Erlla 6.02 原件提取说明](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/methods/03-fl2-fl3/README.md) 提取 `appFw.so` 与 `CPAPP-B.BIN`，并从明文镜像 `0700_part_image/dev/nflasha15` 中只读提取 `lib/libmpr.so`（可用 7-Zip、Linux `debugfs` 或 Python `dissect.extfs`）。
+3. 将三份原件放入 `official-6.02/` 目录，在仓库根目录运行（`--out` 须为不存在的新目录）：
+
+```sh
+python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
+```
+
+脚本会自动核对全部输入与输出 SHA-256（也可按 [src/README.md](src/README.md) 使用交叉编译器从源码自行构建）。
+
+<details>
+<summary><b>展开查看：官方 6.02 输入与目标输出 SHA-256 校验表</b></summary>
+
+**官方 6.02 输入原件**
 
 | 官方 6.02 提取路径 | 输入 SHA-256 |
 | --- | --- |
@@ -83,23 +133,20 @@ a7iv-video-extensions/
 | `nflasha15/lib/libmpr.so` | `1a7a8007828810f948eb4fb95b9a269176355553a69977f6d8f2ae59516f5532` |
 | `nflasha8/CPAPP-B.BIN` | `7b9b137d696e5972d20db7f9119076172ed8e0730805d7f0b4c31b87689e2c2b` |
 
-在仓库根目录执行（`--out` 须为不存在的新目录）：
-
-```sh
-python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
-```
-
-脚本会校验输入原件、按偏移应用差分并校验全部输出哈希。通过后输出如下三份文件（当前主线 **5.8K 完整版**，亦可通过 [src/](src/README.md) 自行交叉编译复现）：
+**重建目标输出（当前主线 5.8K 完整版）**
 
 | 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `09a408a997a4efec9bc4c86010a5e3bed580f217de4cad785d43d19852333342` | `870` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `675df8dff033f606ed3e1e39b2641c788aa07f41825d1ed49c8ef697d2b9a052` | `890` |
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` | `161` |
 | [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `c4619153de992083f45e0a14c1633aada3dac2acf2e4a365d2eabb0323225468` | `1256` |
 
-### 如何审阅 JSON 补丁位置
+</details>
 
-三份 JSON 差分中的每一项均记录一段连续字节替换（`offset` 为相对原文件起始的十六进制偏移，`hex` 为新字节，`feature` 为功能分类），**已全部分类，无未归类项**：
+<details>
+<summary><b>展开查看：如何审阅 JSON 补丁分类（全分类，0 未归类项）</b></summary>
+
+三份 JSON 差分中的每一项均记录一段连续字节替换（`offset` 为相对文件起始的十六进制偏移，`hex` 为新字节，`feature` 为功能分类）。各功能页中的补丁表均以 **VA（虚拟地址）** 标出：`CPAPP-B.BIN` 按 `文件偏移 = VA - 0x108000` 换算，`appFw.so` / `libmpr.so` 按各自 ELF `PT_LOAD` 段换算。
 
 - `hs58k`：5.8K 超采样（`0x0882`，`5760×3240` → 4K/HD 50p）独立目录挂载、全屏相位对焦与离中心坐标映射（`0x91238A`）、原生 4K 焦点图留白与长录链路防护。
 - `recording-profiles`：五档扩展格式菜单、帧率/画质配置、照片/直接录像隔离、AP→CP 标记传递与 CP 管线选档。
@@ -109,13 +156,12 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 - `lens-af`：副厂 E 卡口镜头型号过滤 4 字节绕过（`cp_Mount_IsModelIdFiltered` @ `0x997618`），解除 12 处协议回包改写与命令位图过滤。
 - `shared-runtime`：扩展代码/数据段、CP 启动搬运装载与公用运行态框架。
 
-各功能页中的补丁表均以 **VA（虚拟地址）** 标出关键位置：`CPAPP-B.BIN` 按 `文件偏移 = VA - 0x108000` 换算，`appFw.so` / `libmpr.so` 按各自 ELF `PT_LOAD` 段换算。
+</details>
 
----
+<details>
+<summary><b>展开查看：可选开放 SSH 补丁与一键修改签名/版本号脚本（仅限备用测试机）</b></summary>
 
-## 可选：加入开放 SSH 补丁与一键修改签名/版本号
-
-默认构建为**无 SSH 纯净版**；若目标机身是备用测试机，用户可在本地封装时按需选择加入本仓库内置的开放 SSH 补丁（复用官方 6.02 内置 `/usr/sbin/sshd`，通过 [patch/optional-ssh/](patch/optional-ssh/) 与 [tools/ssh_boot_hook.S](tools/ssh_boot_hook.S) 补丁 `bin/bootin.elf` 与 `lib/libnss_ssh.so.2`，零硬编码密码/密钥）：
+默认构建为**无 SSH 纯净版**；备用测试机可按需通过 [patch/optional-ssh/](patch/optional-ssh/) 与 [tools/ssh_boot_hook.S](tools/ssh_boot_hook.S) 复用官方 6.02 内置 `/usr/sbin/sshd`（补丁 `bin/bootin.elf` 与 `lib/libnss_ssh.so.2`，零硬编码密码/密钥）：
 
 | 可选 SSH 差分清单 | 原厂 6.02 输入路径 | 目标输出 SHA-256 | 差分项数 |
 | --- | --- | --- | ---: |
@@ -130,7 +176,7 @@ python tools/build_optional_ssh.py prepare --base "official-6.02" --out "xavc-op
 python tools/build_optional_ssh.py inject --nflasha15 "<path/to/nflasha15>" --ssh-dir "xavc-optional-ssh"
 ```
 
-**开启开放 SSH 后的一键维护能力**：刷入并冷启动连网后，无需再拆机接线，可直接运行 [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) **一键修改固件签名校验器公钥（`/dev/nflasha1`）与机身显示版本号（`/setting/updater/dat4`）**（完整命令与安全检查见 [AGENTS.md 第五节](AGENTS.md#五可选开放-ssh-后一键修改固件签名与版本号)）：
+开启 SSH 并连网后，可直接运行 [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) **一键修改固件签名校验器公钥（`/dev/nflasha1`）与机身显示版本号（`/setting/updater/dat4`）**（完整安全检查见 [AGENTS.md 第五节](AGENTS.md#五可选开放-ssh-后一键修改固件签名与版本号)）：
 
 ```sh
 # 只读检查当前版本号与校验器状态
@@ -141,30 +187,44 @@ python tools/ssh_maintain_version_sig.py --host <CAMERA_IP> --user service apply
 python tools/ssh_maintain_version_sig.py --host <CAMERA_IP> --user service apply --version 6.01 --public-key <YOUR_PUBLIC_PEM>
 ```
 
+</details>
+
+<details>
+<summary><b>展开查看：仓库目录结构</b></summary>
+
+```text
+a7iv-video-extensions/
+├── README.md / README_EN.md       # 项目首页、Android 刷入工具与快速上手指南
+├── AGENTS.md / AGENTS_EN.md       # AI 智能体辅助构建与安全上机规程
+├── CHANGELOG.md / CHANGELOG_EN.md # 版本演进、组件哈希与验证状态
+├── assets/                        # 实拍对比图与静态资源
+├── features/                      # 功能使用说明与补丁细节（含 en/ 英文版）
+├── docs/technical/                # 面向开发者的核心代码实现原理与架构图（含 en/ 英文版）
+├── src/                           # 稳定主分支核心源码（AP/CP 含 5.8K、构建脚本、离线回归测试）
+├── tools/                         # 推荐 Android USB-C OTG 工具箱（a7iv_android_tool/）、可选 SSH 与一键维护脚本
+└── patch/                         # 零依赖重建脚本 apply.py、主线全分类 JSON 差分及 optional-ssh/ 补丁
+```
+
+</details>
+
 ---
 
-## Android USB-C OTG 工具箱（免电脑 / 免 Root 修改签名、校验器与版本号）
+## 常见问题（FAQ）
 
-源码位于 **[tools/a7iv_android_tool/](tools/a7iv_android_tool/README.md)**（已升级至 **`v0.2`**，新增 SD 卡热插拔 A→B→C 滚动挂载检测与详细诊断），预编译测试版 APK 位于本仓库 [GitHub Releases](https://github.com/xcsilent/a7iv-video-extensions/releases)：
-
-- **核心能力**：无需手机 Root、无需相机进 Fastboot，通过 USB-C OTG 直连机身完成 **分区读回备份（高速直写相机 SD 卡 / USB 流式读回手机）**、**固件版本号修改（`/setting/updater/dat4` 原子写入）** 以及 **更新器校验器与 RSA-2048 签名公钥修改/还原（`/dev/cnflasha1` 原地 FAT12 差异窗口提交 + 失败自动回滚）**。
-- **参考与致谢**：本工具箱的 USB 通信、Senser/Jiritsu 握手及更新器校验器补丁逻辑参考了 [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 与 [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test) 仓库构建。
-
----
-
-## 常见使用问题（FAQ）
-
-- **为什么不再直接提供 `BODYDATA.DAT` 固件包下载？**
-  为确保透明合规与降低传播风险，本仓库仅公开纯补丁差分（`patch/*.json`）、开源代码（`src/`）与构建文档，不分发任何含官方固件二进制的 `BODYDATA.DAT`。读者可在智能体辅助下，基于自己下载的 Sony 官方 6.02 完整离线复现并签名封装。
-- **「扩展格式」菜单在哪里？怎么开启 5.8K 超采样？怎么退回原厂格式？**
-  将模式拨盘拨到「电影（Movie）」，在拍摄菜单的「图像质量 → 文件格式」同级即可看到「扩展格式」，也可以直接在「主（Main1）」界面点击文件格式瓷贴快速切换。其中 **`5.8K>4K 1.2x` / `5.8K>HD 1.2x`** 需先将机身切换为 **PAL 制式（50p）**。任选原厂「文件格式」（如 XAVC S 4K / XAVC HS 4K）即可退出扩展格式；切到照片、直接录像或 S&Q 模式时扩展格式与 Log 拍摄会自动隔离关闭，切回电影模式自动恢复。
-- **自定义 `.cube` 文件要放在 SD 卡哪里？支持什么尺寸？**
-  放在 SD 卡的 `/PRIVATE/SONY/PRO/LUT/` 目录，通过机身菜单「管理用户 LUT」导入至 `User1–User16`（导入后经 `/usr/data/lut -> /cert/lut` 持久化保存于机身 `/cert/lut`，换卡或关机重启不会丢失；本地封包时须按 [AGENTS.md](AGENTS.md) 在 `dev/nflasha15` 中创建并校验该符号链接）。支持标准 17³ / 33³ `.cube` 文件，机身会自动转为内部 17³ 硬件表。
-- **自己构建的全量包如何便于后续升级或退回 Sony 官方 6.02？（含可选 SSH 一键维护）**
-  - **方式一（无 SSH 纯净版）**：在自行打包全量 `BODYDATA.DAT` 时，将包头版本设为 **`6.01`** 并保留原厂更新校验器（回官方变体）；因机身显示版本低于官方 6.02，后续可直接通过相机菜单安装未修改的 Sony 官方 6.02。
-  - **方式二（可选加入开放 SSH，推荐备用测试机）**：按 [AGENTS.md](AGENTS.md) 本地构建时，智能体会主动询问是否选择加入开放 SSH 功能。开启后，无需再次拆机接线，即可直接运行本仓库内置的 [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) **一键修改固件签名校验器公钥（`/dev/nflasha1`）与机身显示版本号（`/setting/updater/dat4`）**（支持 `inspect`、`set-version`、`set-sig`、`apply` 与 `--dry-run` 预演，写前自动本地备份，写后全量 SFTP 回读校验）。
-- **3.5K Open Gate 的 3456×2304 素材剪辑软件能直接打开吗？**
-  主文件为标准 10-bit HEVC（H.265）MP4，附带原厂 `M01.XML`（`<VideoLayout>` 已同步为 `3456×2304 3:2`），DaVinci Resolve、Premiere Pro、Final Cut Pro 等均按 3:2 画幅直接识别，可在时间线中自由裁切为 16:9 横屏或 9:16 竖屏。
+- **Android USB-C 工具箱和电脑各自负责什么？没有安卓手机能用吗？**
+  **电脑**负责从官方 6.02 离线重建三份补丁组件并打包 `BODYDATA.DAT`；**Android USB-C 工具箱**是推荐的机身端工具，用手机直连即可完成分区备份、更新器校验器/签名公钥刷入与版本号修改（无需 Root 与 Fastboot）。如果没有安卓手机，也可以全程在电脑端参照 Erlla 文档完成机身端操作。
+- **为什么不直接提供 `BODYDATA.DAT` 固件包下载？**
+  为确保透明合规与降低传播风险，本仓库仅公开纯补丁差分（`patch/*.json`）、开源代码（`src/`）与工具。你可以结合 [AGENTS.md](AGENTS.md) 与官方 6.02 原件在本地离线复现。
+- **「扩展格式」菜单在哪里？怎么开启 5.8K？怎么退回原厂格式？**
+  将模式拨盘拨到「电影（Movie）」，在「图像质量 → 文件格式」同级即可看到「扩展格式」，也可在「主（Main1）」界面点击文件格式瓷贴，或通过 **Fn 菜单 / 自定义键**打开文件格式列表（Screen 212）快速切换。其中 **`5.8K>4K 1.2x` / `5.8K>HD 1.2x`** 需先将机身切换为 **PAL 制式（50p）**。任选任意原厂「文件格式」即可退出扩展格式；切到照片、直接录像或 S&Q 模式时会自动隔离关闭，切回电影模式自动恢复。
+- **自定义 `.cube` 文件要放在 SD 卡哪里？换卡或拆电池会丢吗？**
+  放在 SD 卡 `/PRIVATE/SONY/PRO/LUT/` 目录，通过机身菜单「管理用户 LUT」导入至 `User1–User16`（支持标准 17³ / 33³ `.cube`，机身会自动转为内部 17³ 硬件表）。导入后经 `/usr/data/lut -> /cert/lut` 持久化保存于机身 `/cert/lut`，换卡或关机重启不会丢失（本地封包时须按 [AGENTS.md](AGENTS.md) 在 `dev/nflasha15` 创建并校验该符号链接）。
+- **以后想升级自定义包或退回 Sony 官方 6.02 怎么办？**
+  - **推荐方式（Android USB 工具箱）**：手机 USB-C 直连相机，一键将版本号改为 `6.01`（如需回官方可同时一键还原 `cnflasha1` 原始校验器），重启后即可直接经 SD 卡安装新包或官方 6.02。
+  - **无 SSH 纯净版**：打包时将包头版本设为 **`6.01`** 并保留原厂校验器，后续可直接通过相机菜单安装未修改的官方 6.02。
+  - **已开启开放 SSH**：连网后直接运行 [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) 一键修改版本号与校验器公钥。
+- **3.5K Open Gate（`3456×2304`）素材剪辑软件能直接打开吗？**
+  可以。主文件为标准 10-bit HEVC（H.265）MP4，附带 `<VideoLayout>` 已同步为 `3456×2304 3:2` 的原厂 `M01.XML`，DaVinci Resolve、Premiere Pro、Final Cut Pro 等均可直接按 3:2 画幅识别。
 
 ---
 
@@ -202,7 +262,7 @@ python tools/ssh_maintain_version_sig.py --host <CAMERA_IP> --user service apply
 
 ## 赞助开发 / 请我喝杯咖啡
 
-本项目的所有逆向成果、补丁清单、源码与构建文档均**完全免费开源**。如果你喜欢 **A7 IV Video Extensions**，或者这些扩展功能（全画幅 4K60、5.8K 超采样、3.5K Open Gate、原生自定义 3D-LUT 与安卓 USB 工具箱等）在你的创作或折腾中帮到了你，欢迎请作者喝杯咖啡，支持后续的真机测试、固件逆向与持续维护。
+本项目的所有逆向成果、补丁清单、源码、Android 工具箱与构建文档均**完全免费开源**。如果你喜欢 **A7 IV Video Extensions**，或者这些扩展功能（全画幅 4K60、5.8K 超采样、3.5K Open Gate、原生自定义 3D-LUT 与安卓 USB 工具箱等）在你的创作或折腾中帮到了你，欢迎请作者喝杯咖啡，支持后续的真机测试、固件逆向与持续维护。
 
 > 赞助完全自愿，不影响本仓库任何开源内容的使用，亦不构成任何形式的付费服务、代刷或商业担保。感谢每一份认可与鼓励！
 

@@ -28,6 +28,7 @@ typedef uint64_t u64;
 #define DISP __attribute__((section(".text.ext_display"), noinline))
 #define CB   __attribute__((section(".text.ext_callbacks"), noinline))
 #define WIRE __attribute__((section(".text.ext_wire"), noinline))
+#define BB   __attribute__((section(".text.ext_bb"), noinline))
 #define CONFIRM INIT
 
 enum {
@@ -89,8 +90,12 @@ extern u32  ext_native_format(void) H;        /* 0x1C34968 */
 extern u32  ext_native_hs4k_rate(void) H;     /* 0x1C360E0 */
 extern u32  ext_native_shd_rate(void) H;      /* 0x1C361D0 */
 extern u32  ext_native_list_items(u32, u32 *, u32) H; /* 0x1C157A4 */
+extern u32  ext_native_list_items_util(void *, u32, u32 *, u32) H; /* 0x1C0E52C */
 extern u32  ext_native_list_count(u32) H;     /* 0x1C159E4 */
 extern u32  ext_native_selected_item(u32) H;  /* 0x1C153F8 */
+extern u32  ext_native_item_index_util(void *, u32) H; /* 0x1C09974 */
+extern u32  ext_native_item_index(u32) H;     /* 0x1C14F8C */
+extern u32  ext_native_item_at_index(u32, u32) H; /* 0x1C15704 */
 extern const float *ext_wgt_local_pos(void *) H; /* 0x1715190 */
 extern float ext_wgt_width(void *) H;         /* 0x1717EC0 */
 extern void ext_main1_swipe(void *, u32, u32 *) H; /* 0x18A5A88 */
@@ -439,6 +444,55 @@ CB u32 ext_list_selected_item(u32 menu) {
         if (sel) return ITEM_OFF + sel;
     }
     return ext_native_selected_item(menu);
+}
+
+/* ---------- Screen 212 (scr7036_0009, Fn / Custom Key black-belt) merged File Format ---------- */
+/* Strictly gated to menu=34 in Movie mode (non-Direct-Rec, ext_state.ready != 0). */
+BB static u32 ext_is_bb_movie34(u32 menu) {
+    return menu == 34U && ext_state.ready && ext_is_movie_mode();
+}
+
+BB static u32 ext_bb_index_override(u32 item) {
+    if (item >= ITEM_FULL && item < ITEM_OFF + ROW_COUNT &&
+        ext_is_bb_movie34(*ext_current_menu_id_ptr()))
+        return ext_native_list_count(34U) + (item - ITEM_FULL);
+    return ~0U;
+}
+
+BB u32 ext_bb_list_items(void *util, u32 menu, u32 *out, u32 max) {
+    u32 n = ext_native_list_items_util(util, menu, out, max);
+    if (out && ext_is_bb_movie34(menu)) {
+        for (u32 k = 1U; k < ROW_COUNT && n < max; ++k)
+            out[n++] = ITEM_OFF + k;
+    }
+    return n;
+}
+
+BB u32 ext_bb_item_index_util(void *util, u32 item) {
+    u32 idx = ext_bb_index_override(item);
+    return idx != ~0U ? idx : ext_native_item_index_util(util, item);
+}
+
+BB u32 ext_bb_item_index(u32 item) {
+    u32 idx = ext_bb_index_override(item);
+    return idx != ~0U ? idx : ext_native_item_index(item);
+}
+
+BB u32 ext_bb_selected_item(u32 menu) {
+    if (ext_is_bb_movie34(menu)) {
+        u32 sel = ext_selected_active();
+        if (sel) return ITEM_OFF + sel;
+    }
+    return ext_native_selected_item(menu);
+}
+
+BB u32 ext_bb_item_at_index(u32 menu, u32 idx) {
+    if (ext_is_bb_movie34(menu)) {
+        u32 n = ext_native_list_count(34U);
+        if (idx >= n && idx - n < ROW_COUNT - 1U)
+            return ITEM_FULL + (idx - n);
+    }
+    return ext_native_item_at_index(menu, idx);
 }
 
 /* Borrow view_list_shooting_setting's timelapse-only view_string (a1+157800,

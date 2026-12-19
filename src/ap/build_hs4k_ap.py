@@ -35,6 +35,7 @@ EXT_SLOTS = (
     ('ext_init', 0x320E15C, 0x918, 'fd7bb4a9fd030091'),
     ('ext_display', 0x354B498, 0x498, 'ff0740d1ff4301d1'),
     ('ext_callbacks', 0x27D568C, 0x658, 'ff1f40d101008052'),
+    ('ext_bb', 0x3209AA4, 0x218, 'fd7bb6a9040080d2'),
 )
 EXT_BSS_VA, EXT_BSS_END = 0x8F60000, 0x8F61000
 
@@ -603,8 +604,11 @@ def patch_appfw_ext_menu(raw: bytes) -> tuple[bytes, dict]:
         ext_native_restriction=0x1C9F058,
         ext_native_page_restr=0x1C83604, ext_native_item_restr=0x1C8378C,
         ext_native_shd_item_restr=0x1C8371C,
-        ext_native_list_items=0x1C157A4, ext_native_set_cursor=0x1B32DE4,
+        ext_native_list_items=0x1C157A4, ext_native_list_items_util=0x1C0E52C,
+        ext_native_set_cursor=0x1B32DE4,
         ext_native_list_count=0x1C159E4, ext_native_selected_item=0x1C153F8,
+        ext_native_item_index_util=0x1C09974, ext_native_item_index=0x1C14F8C,
+        ext_native_item_at_index=0x1C15704,
         ext_native_main1_icon_continue=0x18A5B00,
         ext_wgt_local_pos=0x1715190, ext_wgt_width=0x1717EC0,
         ext_main1_swipe=0x18A5A88, ext_str_init=0x18C3B34, ext_str_draw=0x18C4788,
@@ -716,6 +720,12 @@ def patch_appfw_ext_menu(raw: bytes) -> tuple[bytes, dict]:
         (0x2221054, encode_bl(0x2221054, 0x1C159E4), 'ext_list_count_merged', True),
         (0x2221214, encode_bl(0x2221214, 0x1C153F8), 'ext_list_selected_item', True),
         (0x2221A00, encode_bl(0x2221A00, 0x1C153F8), 'ext_list_selected_item', True),
+        (0x1C09EE4, 0xD63F00C0, 'ext_bb_list_items', True),
+        (0x1C0C09C, 0xD63F0280, 'ext_bb_list_items', True),
+        (0x1C0C0B8, 0xD63F02E0, 'ext_bb_item_index_util', True),
+        (0x1C02A2C, encode_bl(0x1C02A2C, 0x1C14F8C), 'ext_bb_item_index', True),
+        (0x2230C60, encode_bl(0x2230C60, 0x1C15704), 'ext_bb_item_at_index', True),
+        (0x2231368, encode_bl(0x2231368, 0x1C153F8), 'ext_bb_selected_item', True),
         (0x18A5AFC, 0xA9B97BFD, 'ext_main1_icon_tile', False),
         (0x222122C, encode_bl(0x222122C, 0x1B32E30), 'ext_ctrl_select', True),
         (0x359F2CC, 0xA9BE7BFD, 'ext_format_input', False),

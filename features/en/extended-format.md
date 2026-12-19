@@ -2,11 +2,11 @@
 
 [简体中文](../extended-format.md) | English | [Back to README](../../README_EN.md)
 
-In **Movie** mode, a dedicated **Extended Format** submenu (5 profiles) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into the Main-tab File Format list (Screen 749). The camera remembers your selection across cold boots.
+In **Movie** mode, a dedicated **Extended Format** submenu (5 profiles) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into both the Main-tab File Format list (Screen 749) and the **Fn menu / Custom Key File Format list (Screen 212)**. The camera remembers your selection across cold boots.
 
-## Shooter Guide: Selecting & Switching Modes
+## Usage & Profile Switching
 
-1. **Open the menu**: Turn the mode dial to **Movie**, then navigate to `Menu → Shooting → Image Quality → Extended Format`, or click the File Format tile directly on the **Main1** screen.
+1. **Open the menu**: Turn the mode dial to **Movie**, then navigate to `Menu → Shooting → Image Quality → Extended Format`, click the File Format tile on the **Main1** screen, or open File Format from the **Fn menu / Custom Key**.
 2. **Choose by delivery goal**:
 
 | Shooting / Delivery Goal | Extended Format (Menu Label) | Main1 Tile | Main Clip Specification |
@@ -27,6 +27,7 @@ In **Movie** mode, a dedicated **Extended Format** submenu (5 profiles) is added
 | --- | --- |
 | `appFw.so` · `0x17379B0`, `0x1C15C18` | Zero-UXC approach: dynamically registers the standalone menu page (`menu 1567`) and all five extended entries at boot, attaching it to the Movie Image Quality menu while hiding it in non-Movie modes. |
 | `appFw.so` · `0x18A5AFC`, `0x2221878`, `0x221F658`, `0x2221054` | Renders the 2-line Main1 overview tile and merges extended formats into Screen 749 (menu 34) strictly on the Main tab, leaving Shooting menu, My Menu, Photo, S&Q, Timelapse, and Direct Rec strictly native. |
+| `appFw.so` · `0x1C09EE4`, `0x1C0C09C`, `0x1C0C0B8`, `0x1C02A2C`, `0x2230C60`, `0x2231368` | Merges all five extended formats into the Fn menu / Custom Key black-belt File Format list (Screen 212, menu 34), handling item enumeration, dial stepping, bidirectional index mapping, and initial selection highlight while keeping non-Movie modes strictly native. |
 | `appFw.so` · `0x18C4C38`, `0x18B48AC` | Hooks menu list labels, Main1 tile text, and live-view HUD format strings so the camera clearly distinguishes all five extended formats on screen. |
 | `appFw.so` · `0x1C9F054`, `0x1CD2F40`, `0x317AAF8` | Constrains selectable frame rates per profile (50p / 59.94p; blocks non-50p/60p on XAVC S HD profiles), clears the extended state when any stock format is confirmed, and safely restores saved state on cold boot. |
 | `appFw.so` · `0x35F8DF8`, `0x35E5474`, `0x35F2DE0` | Reuses stock XAVC HS 4K (`format = 6`) and XAVC S HD (`format = 8`) containers while appending format tokens (`0xA6..0xAA`) to the 20-byte `0x4000` AP→CP format message. |
