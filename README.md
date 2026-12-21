@@ -174,12 +174,12 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
 | [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
 
-**配套机内视频 sRAW 插件（纯原创开源，放入 `dev/nflasha15/lib/` 与 `appFw.so` 同目录）**
+**配套机内视频 sRAW 插件（纯原创开源，已内置于 [patch/raw-rec/](patch/raw-rec/)，运行 `python patch/apply.py` 自动校验并一并输出，封装时放入 `dev/nflasha15/lib/` 与 `appFw.so` 同目录）**
 
-| 组件（可从 Releases 下载或由 `src/raw_rec/build_raw_rec.py` 编译） | 大小 | SHA-256 |
+| 组件（也可由 `src/raw_rec/build_raw_rec.py` 从源码自行编译） | 大小 | SHA-256 |
 | --- | ---: | --- |
-| `nflasha15/lib/librawrec.so`（常驻薄壳） | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
-| `nflasha15/lib/librawrec_core.so`（`RAW6` + exFAT 核心） | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
+| [patch/raw-rec/librawrec.so](patch/raw-rec/librawrec.so)（常驻薄壳） | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
+| [patch/raw-rec/librawrec_core.so](patch/raw-rec/librawrec_core.so)（`RAW6` + exFAT 核心） | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
 
 </details>
 

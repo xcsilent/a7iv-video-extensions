@@ -3,7 +3,7 @@
 简体中文 | [English](en/sraw-video.md) | [返回首页](../README.md)
 
 > [!NOTE]
-> **同步与部署方式**：`patch/appFw.so.json` 已默认启用 `RawPluginBridge`。机内 `librawrec.so` 与 `librawrec_core.so` 为 100% 原创开源代码（不含 Sony 专有二进制），封装完整 SD 包时与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机 `/usr/lib/`）即可免 SSH 开箱使用：可直接从 **GitHub Releases** 下载预编译 `.so`（核对 SHA-256），或按 [src/raw_rec/build_raw_rec.py](../src/raw_rec/build_raw_rec.py) 本地交叉编译；配套桌面工作站位于 **[tools/sraw_studio/](../tools/sraw_studio/README.md)**。
+> **同步与部署方式**：`patch/appFw.so.json` 已默认启用 `RawPluginBridge`。机内 `librawrec.so` 与 `librawrec_core.so` 为 100% 原创开源代码（不含 Sony 专有二进制），已直接内置于 [patch/raw-rec/](../patch/raw-rec/)，运行 `python patch/apply.py` 会自动校验并一并输出（也可按 [src/raw_rec/build_raw_rec.py](../src/raw_rec/build_raw_rec.py) 本地交叉编译）；封装完整 SD 包时与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机 `/usr/lib/`）即可免 SSH 开箱使用。配套桌面工作站位于 **[tools/sraw_studio/](../tools/sraw_studio/README.md)**。
 
 **视频 sRAW（SRAW v3）** 允许 Sony α7 IV 通过机身 **USB-C 接口直连外接高速 SSD**，绕过机内 YUV/H.265 压缩链路，将传感器前端原始拜耳数据直接以开放的 **`.SRAW`（SRAW v3）** 容器录制到 SSD 的 exFAT 分区，并同步录制精确对齐的 **伴随 `.WAV` 音频**、**逐帧陀螺仪数据** 与 **逐帧拍摄 EXIF 元数据**。
 

@@ -3,7 +3,7 @@
 [简体中文](../sraw-video.md) | English | [Back to README](../../README_EN.md)
 
 > [!NOTE]
-> **Sync & Deployment**: `RawPluginBridge` is enabled by default in `patch/appFw.so.json`. `librawrec.so` and `librawrec_core.so` are 100% original open-source code (zero proprietary Sony binaries)—bundle them alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera) for out-of-the-box SSH-free use by downloading the verified prebuilt `.so` pair from **GitHub Releases** or cross-compiling via [src/raw_rec/build_raw_rec.py](../../src/raw_rec/build_raw_rec.py). Paired desktop workstation: **[tools/sraw_studio/](../../tools/sraw_studio/README_EN.md)**.
+> **Sync & Deployment**: `RawPluginBridge` is enabled by default in `patch/appFw.so.json`. `librawrec.so` and `librawrec_core.so` are 100% original open-source code (zero proprietary Sony binaries) built directly into [patch/raw-rec/](../../patch/raw-rec/) and auto-verified/copied by `python patch/apply.py` (or cross-compile locally via [src/raw_rec/build_raw_rec.py](../../src/raw_rec/build_raw_rec.py)). Bundle both alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera) for out-of-the-box SSH-free use. Paired desktop workstation: **[tools/sraw_studio/](../../tools/sraw_studio/README_EN.md)**.
 
 **Video sRAW (SRAW v3)** lets the Sony α7 IV record raw sensor Bayer frames directly to an **external USB-C SSD** in the open **`.SRAW` (SRAW v3)** container—bypassing the internal YUV/H.265 encoder—complete with frame-aligned **companion `.WAV` audio**, **per-frame gyroscope telemetry**, and **per-frame shooting EXIF metadata**.
 

@@ -1,4 +1,5 @@
-"""Rebuild the three camera firmware components from the official 6.02 files."""
+"""Rebuild the three camera firmware components from the official 6.02 files
+and verify/copy the companion original open-source RAW6 SSD plugins."""
 
 import argparse
 import hashlib
@@ -38,6 +39,26 @@ def rebuild(source, destination):
     return digest
 
 
+def copy_raw_plugins(staged_dir):
+    manifest_path = PACKAGE / "raw-rec" / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("schema") != 1:
+        raise ValueError("raw-rec/manifest.json: incompatible schema")
+    hashes = {}
+    for entry in manifest["files"]:
+        name = entry["name"]
+        src = PACKAGE / "raw-rec" / name
+        data = src.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) != entry["size"] or digest != entry["sha256"]:
+            raise ValueError(f"raw-rec/{name}: SHA-256 or size mismatch")
+        (staged_dir / name).write_bytes(data)
+        hashes[name] = digest
+    return hashes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True,
@@ -58,6 +79,7 @@ def main():
                 if not source.is_file():
                     source = args.base / relative.name
                 hashes[relative.name] = rebuild(source, staged / relative.name)
+            hashes.update(copy_raw_plugins(staged))
             staged.rename(output)
         for name, digest in hashes.items():
             print(f"{digest}  {name}")

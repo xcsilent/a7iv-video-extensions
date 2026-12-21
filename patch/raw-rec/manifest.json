@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "description": "100% original open-source on-camera USB-C SSD RAW6 recorder plugins (zero Sony binaries). Built from src/raw_rec/build_raw_rec.py.",
+  "files": [
+    {
+      "name": "librawrec.so",
+      "size": 71472,
+      "sha256": "8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50",
+      "target_path": "nflasha15/lib/librawrec.so"
+    },
+    {
+      "name": "librawrec_core.so",
+      "size": 146664,
+      "sha256": "0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d",
+      "target_path": "nflasha15/lib/librawrec_core.so"
+    }
+  ]
+}

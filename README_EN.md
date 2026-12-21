@@ -174,12 +174,12 @@ The script verifies all input and output SHA-256 digests automatically (develope
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
 | [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
 
-**Companion On-Camera Video sRAW Plugin (100% Original Open-Source, Bundled Alongside `appFw.so` in `dev/nflasha15/lib/`)**
+**Companion On-Camera Video sRAW Plugin (100% Original Open-Source, Built into [patch/raw-rec/](patch/raw-rec/), Auto-Verified & Output by `python patch/apply.py`; Bundle Alongside `appFw.so` in `dev/nflasha15/lib/`)**
 
-| Component (Download from Releases or Build via `src/raw_rec/build_raw_rec.py`) | Size | SHA-256 |
+| Component (Also Buildable from Source via `src/raw_rec/build_raw_rec.py`) | Size | SHA-256 |
 | --- | ---: | --- |
-| `nflasha15/lib/librawrec.so` (Thin Resident Shell) | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
-| `nflasha15/lib/librawrec_core.so` (`RAW6` + exFAT Core) | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
+| [patch/raw-rec/librawrec.so](patch/raw-rec/librawrec.so) (Thin Resident Shell) | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
+| [patch/raw-rec/librawrec_core.so](patch/raw-rec/librawrec_core.so) (`RAW6` + exFAT Core) | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
 
 </details>
 

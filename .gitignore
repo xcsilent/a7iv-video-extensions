@@ -5,6 +5,7 @@
 /state/
 *.so
 *.so.[0-9]*
+!patch/raw-rec/*.so
 !*.json
 *.[bB][iI][nN]
 *.[dD][aA][tT]

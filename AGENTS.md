@@ -47,7 +47,7 @@
    （高级用户亦可按 [src/README.md](src/README.md) 使用交叉编译器从 `src/` 源码自行构建 `CPAPP-B.BIN`、`appFw.so` 与 `libmpr.so`。）
 5. **本地封装全量 `BODYDATA.DAT`（含 `nflasha15` LUT 软链强制注入与校验）**：参照 Erlla 固定版本仓库的全量固件构建说明，以官方 6.02 明文镜像为底包：
    - 替换 `dev/nflasha8` 内的 `CPAPP-B.BIN`，以及 `dev/nflasha15` 内的 `lib/appFw.so` 与 `lib/libmpr.so`（保持为普通文件）；
-   - **推荐一并注入视频 sRAW 插件（`librawrec.so` + `librawrec_core.so`）**：两份 `.so` 为 100% 原创开源代码（不含 Sony 专有二进制），保留薄壳 + 核心双文件架构并与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机只读 `/usr/lib/`），无 SSH 机身刷完完整 SD 包即可开箱使用 `RAW Rec` 与 `Setup > USB` 菜单。可从本仓库 **GitHub Releases** 直接下载匹配版本的预编译 `.so` 并核对 SHA-256（`librawrec.so`: `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50`；`librawrec_core.so`: `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d`），或按 [src/raw_rec/build_raw_rec.py](src/raw_rec/build_raw_rec.py) 本地交叉编译；若未注入这两份 `.so`，不影响正常开机、6 档扩展格式与自定义 3D-LUT（仅隐藏 `RAW Rec` 菜单）；
+   - **推荐一并注入视频 sRAW 插件（`librawrec.so` + `librawrec_core.so`）**：两份 `.so` 为 100% 原创开源代码（不含 Sony 专有二进制），已直接内置于 [patch/raw-rec/](patch/raw-rec/)，运行 `python patch/apply.py` 会自动校验 SHA-256 并一并输出至 `--out` 目录（亦可按 [src/raw_rec/build_raw_rec.py](src/raw_rec/build_raw_rec.py) 本地交叉编译）。封装时将两份 `.so` 与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机只读 `/usr/lib/`），无 SSH 机身刷完完整 SD 包即可开箱使用 `RAW Rec` 与 `Setup > USB` 菜单；若未注入这两份 `.so`，不影响正常开机、6 档扩展格式与自定义 3D-LUT（仅隐藏 `RAW Rec` 菜单）；
    - **可选开放 SSH 注入与校验（仅当用户明确选择加入时执行）**：使用本仓库内置脚本与 `patch/optional-ssh/{bootin.elf.json,libnss_ssh.so.2.json}` 完成本地生成、注入与 `e2fsck -fn` + 5 文件 SHA-256 全量回读校验（由用户交互输入密码，绝不硬编码凭据）：
      ```sh
      python tools/build_optional_ssh.py prepare --base "official-6.02" --out "xavc-optional-ssh"
