@@ -61,25 +61,67 @@ pub fn ffmpeg_command() -> Command {
     cmd
 }
 
-/// Appends standard VUI / NCLC color metadata flags for BT.709 (or Sony S-Log3 / S-Gamut3.Cine).
-pub fn append_color_vui_args(cmd: &mut Command, is_slog3: bool) {
-    if is_slog3 {
-        // S-Log3 / S-Gamut3.Cine: BT.2020 container primaries/matrix approximation is not exact,
-        // so tag unspecified primaries/transfer/matrix with BT.709 YUV matrix for neutral decode.
-        cmd.args([
-            "-color_range", "tv",
-            "-colorspace", "bt709",
-            "-color_primaries", "unspecified",
-            "-color_trc", "unspecified",
-        ]);
-    } else {
-        cmd.args([
-            "-color_range", "tv",
-            "-colorspace", "bt709",
-            "-color_primaries", "bt709",
-            "-color_trc", "bt709",
-        ]);
+/// Target output color space for FFmpeg video export (drives both range scaling and VUI/NCLC tags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportColorSpace {
+    /// Rec.709 primaries + BT.709 OETF, studio TV range (64..940 in 10-bit).
+    Rec709,
+    /// Rec.709/sRGB primaries + IEC 61966-2-1 sRGB OETF, studio TV range.
+    Srgb,
+    /// Sony S-Log3 (S-Gamut3.Cine or S-Gamut3): full 10-bit range (0..1023) so 0% black = code 95
+    /// and 18% gray = code 420 are preserved verbatim without TV-range black lift (+50 codes).
+    SLog3,
+    /// Scene-linear Rec.709 primaries: full range + linear transfer.
+    Linear,
+}
+
+/// Returns the FFmpeg `-vf` scale filter and VUI/NCLC color metadata args for `cs`.
+pub fn color_vf_and_vui_args(cs: ExportColorSpace) -> (&'static str, [&'static str; 8]) {
+    match cs {
+        ExportColorSpace::Rec709 => (
+            "scale=in_range=full:out_range=tv:out_color_matrix=bt709",
+            [
+                "-color_range", "tv",
+                "-colorspace", "bt709",
+                "-color_primaries", "bt709",
+                "-color_trc", "bt709",
+            ],
+        ),
+        ExportColorSpace::Srgb => (
+            "scale=in_range=full:out_range=tv:out_color_matrix=bt709",
+            [
+                "-color_range", "tv",
+                "-colorspace", "bt709",
+                "-color_primaries", "bt709",
+                "-color_trc", "iec61966-2-1",
+            ],
+        ),
+        ExportColorSpace::SLog3 => (
+            "scale=in_range=full:out_range=full:out_color_matrix=bt709",
+            [
+                "-color_range", "pc",
+                "-colorspace", "bt709",
+                "-color_primaries", "unspecified",
+                "-color_trc", "unspecified",
+            ],
+        ),
+        ExportColorSpace::Linear => (
+            "scale=in_range=full:out_range=full:out_color_matrix=bt709",
+            [
+                "-color_range", "pc",
+                "-colorspace", "bt709",
+                "-color_primaries", "bt709",
+                "-color_trc", "linear",
+            ],
+        ),
     }
+}
+
+/// Appends both range-accurate `-vf scale=...` and standard VUI / NCLC color metadata flags.
+pub fn append_color_vf_and_vui_args(cmd: &mut Command, cs: ExportColorSpace) {
+    let (vf, vui) = color_vf_and_vui_args(cs);
+    cmd.args(["-vf", vf]);
+    cmd.args(vui);
 }
 
 /// Selected H.265 10-bit encoder (hardware-accelerated when verified available, else CPU `libx265`).
@@ -451,5 +493,26 @@ mod tests {
         assert!(HevcEncoder::Nvenc.is_hardware());
         assert_eq!(HevcEncoder::Libx265.codec_name(), "libx265");
         assert_eq!(H264Encoder::Libx264.codec_name(), "libx264");
+    }
+
+    #[test]
+    fn test_export_color_vf_and_vui_args() {
+        let (vf709, vui709) = color_vf_and_vui_args(ExportColorSpace::Rec709);
+        assert!(vf709.contains("out_range=tv"));
+        assert!(vui709.contains(&"bt709"));
+
+        let (vf_srgb, vui_srgb) = color_vf_and_vui_args(ExportColorSpace::Srgb);
+        assert!(vf_srgb.contains("out_range=tv"));
+        assert!(vui_srgb.contains(&"iec61966-2-1"));
+
+        // S-Log3 MUST preserve full 0..1023 range so Sony code 95/420/1023 is never lifted
+        let (vf_s3, vui_s3) = color_vf_and_vui_args(ExportColorSpace::SLog3);
+        assert!(vf_s3.contains("out_range=full"));
+        assert!(vui_s3.contains(&"pc"));
+        assert!(vui_s3.contains(&"unspecified"));
+
+        let (vf_lin, vui_lin) = color_vf_and_vui_args(ExportColorSpace::Linear);
+        assert!(vf_lin.contains("out_range=full"));
+        assert!(vui_lin.contains(&"linear"));
     }
 }

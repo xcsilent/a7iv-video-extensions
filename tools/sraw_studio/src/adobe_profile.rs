@@ -65,6 +65,7 @@ pub struct AdobeProfile {
     pub hsl: AdobeHsl8,
     pub dcp_color_matrix: Option<[f32; 9]>,
     pub dcp_forward_matrix: Option<[f32; 9]>,
+    pub dcp_illuminant: Option<u16>,
     pub dcp_hue_sat_map: Option<DcpHueSatMap>,
     pub dcp_hsm_srgb_encoding: bool,
     pub dcp_look_table: Option<DcpHueSatMap>,
@@ -102,6 +103,7 @@ impl AdobeProfile {
             Some(dcp_srgb_to_prophoto_matrix(
                 self.dcp_forward_matrix,
                 self.dcp_color_matrix,
+                self.dcp_illuminant,
             ))
         } else {
             None
@@ -392,6 +394,7 @@ fn parse_xmp_xml(path: &Path) -> Result<AdobeProfile, String> {
         hsl,
         dcp_color_matrix: None,
         dcp_forward_matrix: None,
+        dcp_illuminant: None,
         dcp_hue_sat_map: None,
         dcp_hsm_srgb_encoding: false,
         dcp_look_table: None,
@@ -764,6 +767,11 @@ fn parse_dcp(path: &Path) -> Result<AdobeProfile, String> {
     let prefer_slot1 = is_daylight(illum1) && !is_daylight(illum2);
     let chosen_cm = if prefer_slot1 { cm1.or(cm2) } else { cm2.or(cm1) };
     let chosen_fm = if prefer_slot1 { fm1.or(fm2) } else { fm2.or(fm1) };
+    let chosen_illum = if prefer_slot1 {
+        illum1.or(illum2)
+    } else {
+        illum2.or(illum1)
+    };
     let chosen_hsm_raw = if prefer_slot1 {
         hsm_data1.or(hsm_data2)
     } else {
@@ -845,6 +853,7 @@ fn parse_dcp(path: &Path) -> Result<AdobeProfile, String> {
         hsl: AdobeHsl8::default(),
         dcp_color_matrix: chosen_cm,
         dcp_forward_matrix: chosen_fm,
+        dcp_illuminant: chosen_illum,
         dcp_hue_sat_map: chosen_hsm,
         dcp_hsm_srgb_encoding: hsm_encoding == 1,
         dcp_look_table: chosen_look,
@@ -916,11 +925,11 @@ fn mat3_inv(m: [f32; 9]) -> Option<[f32; 9]> {
     ])
 }
 
-// Exact inverse of `CAM_TO_REC709` in `src/shaders.wgsl` (row-major)
+// Exact inverse of `CAM_TO_REC709` in `src/shaders.wgsl` (row-major, row sums = 1.0)
 const INV_SHADER_CAM_TO_REC709: [f32; 9] = [
-    0.6092866, 0.2521096, 0.1379945,
-    0.0766435, 0.7090736, 0.2142063,
-    0.0237469, 0.2233871, 0.7528423,
+    0.6094374, 0.2523563, 0.1382063,
+    0.0767073, 0.7091201, 0.2141725,
+    0.0238957, 0.2232776, 0.7528267,
 ];
 
 // XYZ_D50 -> Linear ProPhoto RGB (ISO 22028-2 / DNG 1.4)
@@ -932,26 +941,58 @@ const XYZ_D50_TO_PROPHOTO: [f32; 9] = [
 
 // Linear ProPhoto RGB (D50) -> Bradford D50->D65 -> Linear sRGB (D65)
 const PROPHOTO_TO_SRGB_D65: [f32; 9] = [
-     2.0340762, -0.7273343, -0.3067417,
-    -0.2288134,  1.2317302, -0.0029169,
-    -0.0085698, -0.1532866,  1.1618564,
+     2.0343025, -0.7275153, -0.3067872,
+    -0.2288044,  1.2317274, -0.0029229,
+    -0.0085626, -0.1532634,  1.1618260,
 ];
 
 // Linear sRGB (D65) -> Bradford D65->D50 -> Linear ProPhoto RGB (D50)
 const SRGB_D65_TO_PROPHOTO: [f32; 9] = [
-    0.5293459, 0.3300728, 0.1405813,
-    0.0983744, 0.8734611, 0.0281647,
-    0.0168832, 0.1176725, 0.8654443,
+    0.5292901, 0.3301172, 0.1405927,
+    0.0983604, 0.8734694, 0.0281701,
+    0.0168762, 0.1176575, 0.8654663,
 ];
+
+fn illuminant_xyz_white(illum: Option<u16>) -> [f32; 3] {
+    match illum {
+        Some(17 | 3) => [1.09850, 1.00000, 0.35585],  // Standard Illuminant A (2856K)
+        Some(23) => [0.96422, 1.00000, 0.82521],      // D50 (5003K)
+        Some(20) => [0.95682, 1.00000, 0.92149],      // D55 (5503K)
+        Some(19) => [0.94972, 1.00000, 1.22638],      // D75 (7504K)
+        _ => [0.950456, 1.00000, 1.089058],           // D65 (6504K, Daylight / default)
+    }
+}
+
+fn bradford_cat_matrix(src_white: [f32; 3], dst_white: [f32; 3]) -> [f32; 9] {
+    const M_BRAD: [f32; 9] = [
+         0.8951000,  0.2664000, -0.1614000,
+        -0.7502000,  1.7135000,  0.0367000,
+         0.0389000, -0.0685000,  1.0296000,
+    ];
+    const M_BRAD_INV: [f32; 9] = [
+         0.9869929, -0.1470543,  0.1599627,
+         0.4323053,  0.5183603,  0.0492912,
+        -0.0085287,  0.0400428,  0.9684867,
+    ];
+    let src_cone = mat3_mul(M_BRAD, src_white);
+    let dst_cone = mat3_mul(M_BRAD, dst_white);
+    let scale = [
+        if src_cone[0].abs() > 1e-6 { dst_cone[0] / src_cone[0] } else { 1.0 }, 0.0, 0.0,
+        0.0, if src_cone[1].abs() > 1e-6 { dst_cone[1] / src_cone[1] } else { 1.0 }, 0.0,
+        0.0, 0.0, if src_cone[2].abs() > 1e-6 { dst_cone[2] / src_cone[2] } else { 1.0 },
+    ];
+    mat3_mat3(M_BRAD_INV, mat3_mat3(scale, M_BRAD))
+}
 
 /// Compute Linear sRGB (shader output) -> Linear ProPhoto RGB (D50) transform for a DCP profile:
 /// 1. Undo shader's exact `CAM_TO_REC709` to recover white-balanced Camera RGB.
 /// 2. Map white-balanced Camera RGB -> XYZ_D50 via `ForwardMatrix` (if present), or
-///    `inv(ColorMatrix) * diag(ColorMatrix * XYZ_D50)` so `[1, 1, 1]` maps cleanly to `XYZ_D50`.
+///    per Adobe DNG 1.4 Section 6: `Bradford(Illum -> D50) * inv(ColorMatrix) * diag(ColorMatrix * XYZ_Illum)`.
 /// 3. Convert `XYZ_D50` -> Linear ProPhoto RGB (where HueSatMap, LookTable & ToneCurve live).
 fn dcp_srgb_to_prophoto_matrix(
     forward_matrix: Option<[f32; 9]>,
     color_matrix: Option<[f32; 9]>,
+    illuminant: Option<u16>,
 ) -> [f32; 9] {
     const XYZ_D50_WHITE: [f32; 3] = [0.96422, 1.00000, 0.82521];
     let cam_to_xyz_d50 = if let Some(fm) = forward_matrix {
@@ -960,13 +1001,16 @@ fn dcp_srgb_to_prophoto_matrix(
         let Some(inv_cm) = mat3_inv(cm) else {
             return SRGB_D65_TO_PROPHOTO;
         };
-        let cam_neutral = mat3_mul(cm, XYZ_D50_WHITE);
+        let xyz_illum = illuminant_xyz_white(illuminant);
+        let cam_neutral = mat3_mul(cm, xyz_illum);
         let diag = [
             cam_neutral[0], 0.0, 0.0,
             0.0, cam_neutral[1], 0.0,
             0.0, 0.0, cam_neutral[2],
         ];
-        mat3_mat3(inv_cm, diag)
+        let cam_to_xyz_illum = mat3_mat3(inv_cm, diag);
+        let cat = bradford_cat_matrix(xyz_illum, XYZ_D50_WHITE);
+        mat3_mat3(cat, cam_to_xyz_illum)
     } else {
         return SRGB_D65_TO_PROPHOTO;
     };
@@ -1456,6 +1500,54 @@ mod tests {
             let out = apply_hsl8(rgb, &hsl);
             let [_, s_out, _] = rgb_to_hsv(out);
             assert!((s_out - 0.4).abs() < 0.02, "HSL dead zone at {} deg: s={}", deg, s_out);
+        }
+    }
+
+    #[test]
+    fn test_dcp_d65_bradford_and_matrix_inverses() {
+        // 1. ProPhoto <-> sRGB D65 roundtrip must be identity
+        let rt_pp = mat3_mat3(PROPHOTO_TO_SRGB_D65, SRGB_D65_TO_PROPHOTO);
+        for r in 0..3 {
+            for c in 0..3 {
+                let exp = if r == c { 1.0 } else { 0.0 };
+                assert!(
+                    (rt_pp[r * 3 + c] - exp).abs() < 1e-5,
+                    "ProPhoto<->sRGB mismatch at ({},{}): {}",
+                    r, c, rt_pp[r * 3 + c]
+                );
+            }
+        }
+
+        // 2. Feeding the exact same D65 CM1_ILCE7M4 as dng.rs into dcp_srgb_to_prophoto_matrix
+        //    and converting back to Linear sRGB must yield exact identity (zero color shift)!
+        let cm1_d65 = [
+            1.7382, -0.4917, -0.1473,
+            -0.4268, 1.1687, 0.2176,
+            -0.0971, 0.2286, 0.7932,
+        ];
+        let to_pp = dcp_srgb_to_prophoto_matrix(None, Some(cm1_d65), Some(21));
+        let net = mat3_mat3(PROPHOTO_TO_SRGB_D65, to_pp);
+        for r in 0..3 {
+            for c in 0..3 {
+                let exp = if r == c { 1.0 } else { 0.0 };
+                assert!(
+                    (net[r * 3 + c] - exp).abs() < 2e-4,
+                    "D65 DCP roundtrip not identity at ({},{}): got {} (Bradford D65->D50 broken?)",
+                    r, c, net[r * 3 + c]
+                );
+            }
+        }
+
+        // 3. Neutral white [1, 1, 1] must remain neutral [1, 1, 1] for Adobe ILCE-7M4 CM2 (D65)
+        let cm2_adobe = [
+            0.7460, -0.2365, -0.0588,
+            -0.5687, 1.3442, 0.2474,
+            -0.0624, 0.1156, 0.6584,
+        ];
+        let to_pp2 = dcp_srgb_to_prophoto_matrix(None, Some(cm2_adobe), Some(21));
+        let w = mat3_mul(PROPHOTO_TO_SRGB_D65, mat3_mul(to_pp2, [1.0, 1.0, 1.0]));
+        for ch in 0..3 {
+            assert!((w[ch] - 1.0).abs() < 1e-4, "White point drift ch {}: {}", ch, w[ch]);
         }
     }
 }

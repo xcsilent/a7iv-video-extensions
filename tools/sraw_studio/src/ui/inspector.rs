@@ -243,6 +243,7 @@ impl SrawPlayerApp {
                                                         ColorMode::Rec709Standard,
                                                         ColorMode::DisplaySrgb,
                                                         ColorMode::SLog3,
+                                                        ColorMode::SLog3SGamut3,
                                                     ] {
                                                         ui.selectable_value(
                                                             &mut self.builtin_color_mode,
@@ -279,10 +280,15 @@ impl SrawPlayerApp {
                                                 }
                                             });
                                         });
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             ui.label(egui::RichText::new("输入空间").size(11.0).color(TEXT_SECONDARY));
                                             let prev_sp = self.cube_input_space;
-                                            for sp in [CubeInputSpace::SLog3, CubeInputSpace::LinearRaw, CubeInputSpace::Rec709] {
+                                            for sp in [
+                                                CubeInputSpace::SLog3,
+                                                CubeInputSpace::SLog3SGamut3,
+                                                CubeInputSpace::LinearRaw,
+                                                CubeInputSpace::Rec709,
+                                            ] {
                                                 if pill_button(ui, sp.label(), self.cube_input_space == sp).clicked() {
                                                     self.cube_input_space = sp;
                                                 }

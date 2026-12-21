@@ -73,6 +73,7 @@ fn color_mode_from_i32(v: i32) -> ColorMode {
         2 => ColorMode::DisplaySrgb,
         3 => ColorMode::SLog3,
         4 => ColorMode::LinearRaw,
+        5 => ColorMode::SLog3SGamut3,
         _ => ColorMode::Rec709Filmic,
     }
 }
@@ -383,7 +384,7 @@ impl ClipSidecar {
                 }
                 "cube_input_space" => {
                     if let Ok(x) = v.parse::<u8>() {
-                        sc.cube_input_space = x.min(2);
+                        sc.cube_input_space = x.min(3);
                     }
                 }
                 "cube_lut_strength" => {

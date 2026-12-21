@@ -224,7 +224,7 @@ struct GradeUniforms {
     lut_min_r: f32,
     lut_min_g: f32,
     lut_min_b: f32,
-    color_mode: i32,    // 0 = Rec.709 Filmic, 1 = Rec.709 Std, 2 = sRGB, 3 = S-Log3
+    color_mode: i32,    // 0 = Rec.709 Filmic, 1 = Rec.709 Std, 2 = sRGB, 3 = S-Log3/S-Gamut3.Cine, 4 = Linear, 5 = S-Log3/S-Gamut3
 
     lut_max_r: f32,
     lut_max_g: f32,
@@ -242,20 +242,29 @@ struct GradeUniforms {
 @group(0) @binding(2) var s_lut: sampler;
 @group(0) @binding(3) var<uniform> u_g: GradeUniforms;
 
-// Sony ILCE-7M4 Camera RGB -> Linear Rec.709 / sRGB primaries (column-major)
+// Sony ILCE-7M4 Camera RGB -> Linear Rec.709 / sRGB primaries (D65, column-major, row sums = 1.0)
+// Derived directly from `CM1_ILCE7M4` (dng.rs) for bit-consistent CinemaDNG <-> GPU color science.
 const CAM_TO_REC709 = mat3x3<f32>(
-    vec3<f32>( 1.718, -0.186,  0.001),
-    vec3<f32>(-0.562,  1.610, -0.460),
-    vec3<f32>(-0.155, -0.424,  1.459),
+    vec3<f32>( 1.717733, -0.186006,  0.000644),
+    vec3<f32>(-0.562378,  1.609845, -0.459606),
+    vec3<f32>(-0.155355, -0.423839,  1.458963),
 );
 
-// Sony ILCE-7M4 Camera RGB -> Linear S-Gamut3.Cine primaries (D65, column-major)
+// Sony ILCE-7M4 Camera RGB -> Linear S-Gamut3.Cine primaries (D65, column-major, row sums = 1.0)
 // Computed as XYZ_to_SGamut3Cine * Rec709_to_XYZ * CAM_TO_REC709 so wide-gamut colors
-// are preserved without premature Rec.709 gamut clipping in S-Log3 mode.
+// are preserved without premature Rec.709 gamut clipping in S-Log3 / S-Gamut3.Cine mode.
 const CAM_TO_SGAMUT3_CINE = mat3x3<f32>(
-    vec3<f32>( 1.061355,  0.009252,  0.040291),
-    vec3<f32>( 0.010451,  1.103631, -0.196074),
-    vec3<f32>(-0.071086, -0.112836,  1.155623),
+    vec3<f32>( 1.060969,  0.009143,  0.039973),
+    vec3<f32>( 0.010261,  1.103559, -0.195864),
+    vec3<f32>(-0.071231, -0.112702,  1.155891),
+);
+
+// Sony ILCE-7M4 Camera RGB -> Linear S-Gamut3 primaries (D65, column-major, row sums = 1.0)
+// Computed as XYZ_to_SGamut3 * Rec709_to_XYZ * CAM_TO_REC709 for native S-Log3 / S-Gamut3 LUTs.
+const CAM_TO_SGAMUT3 = mat3x3<f32>(
+    vec3<f32>( 0.908624, -0.016350,  0.018750),
+    vec3<f32>( 0.191552,  1.186089, -0.237136),
+    vec3<f32>(-0.100176, -0.169739,  1.218386),
 );
 
 fn fetch_lin_raw(p_in: vec2<i32>) -> f32 {
@@ -371,10 +380,18 @@ fn linear_to_srgb(x: vec3<f32>) -> vec3<f32> {
     return mix(lo, hi, step(vec3<f32>(0.0031308), x));
 }
 
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = x / 12.92;
+    let hi = pow(max((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
+    return mix(lo, hi, step(vec3<f32>(0.04045), x));
+}
+
 fn linear_to_rec709(x: vec3<f32>) -> vec3<f32> {
+    // ITU-R BT.709-6 exact C0-continuous constants (alpha = 1.0992968268, beta = 0.0180539685)
     let lo = x * 4.5;
-    let hi = 1.099 * pow(max(x, vec3<f32>(1e-7)), vec3<f32>(0.45)) - 0.099;
-    return mix(lo, hi, step(vec3<f32>(0.018), x));
+    let hi = 1.0992968 * pow(max(x, vec3<f32>(1e-7)), vec3<f32>(0.45)) - 0.0992968;
+    return mix(lo, hi, step(vec3<f32>(0.01805397), x));
 }
 
 fn filmic_tonemap_rec709(x: vec3<f32>) -> vec3<f32> {
@@ -434,6 +451,8 @@ fn grade_frag(in: VsOut) -> @location(0) vec4<f32> {
     var rgb: vec3<f32>;
     if (!is_before && u_g.color_mode == 3) {
         rgb = max(vec3<f32>(0.0), CAM_TO_SGAMUT3_CINE * cam);
+    } else if (!is_before && u_g.color_mode == 5) {
+        rgb = max(vec3<f32>(0.0), CAM_TO_SGAMUT3 * cam);
     } else {
         rgb = max(vec3<f32>(0.0), CAM_TO_REC709 * cam);
     }
@@ -448,13 +467,17 @@ fn grade_frag(in: VsOut) -> @location(0) vec4<f32> {
 
         rgb = rgb * exp2(u_g.exposure);
 
-        // Use S-Gamut3.Cine linear luminance weights in S-Log3 mode; Rec.709 weights otherwise.
-        let luma_w = select(
-            vec3<f32>(0.2126, 0.7152, 0.0722),
-            vec3<f32>(0.2814, 0.6933, 0.0253),
-            u_g.color_mode == 3,
-        );
-        let luma = dot(rgb, luma_w);
+        // Exact CIE Y (linear luminance) weights for active working primaries:
+        //   Rec.709 / sRGB : (0.212639, 0.715169,  0.072192)
+        //   S-Gamut3.Cine  : (0.215076, 0.885069, -0.100144)  [B primary y = -0.087]
+        //   S-Gamut3       : (0.270980, 0.786606, -0.057586)  [B primary y = -0.050]
+        var luma_w = vec3<f32>(0.212639, 0.715169, 0.072192);
+        if (u_g.color_mode == 3) {
+            luma_w = vec3<f32>(0.215076, 0.885069, -0.100144);
+        } else if (u_g.color_mode == 5) {
+            luma_w = vec3<f32>(0.270980, 0.786606, -0.057586);
+        }
+        let luma = max(0.0, dot(rgb, luma_w));
         let l_perc = clamp(pow(max(luma / (1.0 + luma * 0.25), 1e-7), 0.45), 0.0, 1.0);
         let w_sh = pow(max(1.0 - smoothstep(0.0, 0.55, l_perc), 1e-7), 1.6);
         let w_hi = pow(max(smoothstep(0.35, 1.0, l_perc), 1e-7), 1.5);
@@ -466,7 +489,7 @@ fn grade_frag(in: VsOut) -> @location(0) vec4<f32> {
             rgb = select(vec3<f32>(0.0), contrasted, rgb > vec3<f32>(1e-7));
         }
 
-        let luma2 = dot(rgb, luma_w);
+        let luma2 = max(0.0, dot(rgb, luma_w));
         rgb = max(vec3<f32>(0.0), mix(vec3<f32>(luma2), rgb, u_g.saturation));
     }
 
@@ -484,10 +507,15 @@ fn grade_frag(in: VsOut) -> @location(0) vec4<f32> {
             rgb = mix(rgb, shoulder, step(vec3<f32>(0.85), rgb));
         }
         display_rgb = linear_to_rec709(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    } else if (u_g.color_mode == 3) {
+    } else if (u_g.color_mode == 3 || u_g.color_mode == 5) {
         display_rgb = linear_to_slog3(rgb);
     } else if (u_g.color_mode == 4) {
-        display_rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        // Preserve >1.0 scene-linear headroom when feeding a 3D LUT with DOMAIN_MAX > 1.0
+        if (u_g.lut_strength > 0.001) {
+            display_rgb = max(rgb, vec3<f32>(0.0));
+        } else {
+            display_rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
     } else {
         if (soft_rolloff) {
             let shoulder = 0.85 + 0.15 * tanh(max(rgb - 0.85, vec3<f32>(0.0)) / 0.35);
@@ -612,7 +640,11 @@ fn overlay_frag(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     display_rgb = apply_aspect_mask_ov(display_rgb, in.uv);
-    return vec4<f32>(display_rgb, 1.0);
+    // Target is `Rgba8UnormSrgb` (required by egui-wgpu 0.29 `register_native_texture`, which
+    // unconditionally applies `gamma_from_linear_rgba` after hardware sRGB->linear sampling).
+    // Convert already-display-encoded `display_rgb` to linear so the hardware sRGB write stores
+    // exact `round(display_rgb * 255)` with zero double-gamma across all wgpu backends.
+    return vec4<f32>(srgb_to_linear(display_rgb), 1.0);
 }
 
 // ============================================================================
@@ -1072,5 +1104,7 @@ fn scope_render_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    textureStore(out_scope_tex, vec2<i32>(i32(x), i32(y)), vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    // `out_scope_tex` is an `Rgba8Unorm` storage texture sampled by egui-wgpu's sRGB-expecting
+    // shader (`gamma_from_linear_rgba`), so store linear-light values to prevent double-gamma washout.
+    textureStore(out_scope_tex, vec2<i32>(i32(x), i32(y)), vec4<f32>(srgb_to_linear(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0));
 }

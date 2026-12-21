@@ -155,15 +155,45 @@ pub(crate) enum CubeInputSpace {
     SLog3,
     LinearRaw,
     Rec709,
+    SLog3SGamut3,
 }
 
 impl CubeInputSpace {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            CubeInputSpace::SLog3 => "S-Log3 (默认)",
+            CubeInputSpace::SLog3 => "S-Log3.Cine",
+            CubeInputSpace::SLog3SGamut3 => "S-Log3 (Gam3)",
             CubeInputSpace::LinearRaw => "Linear RAW",
             CubeInputSpace::Rec709 => "Rec.709",
         }
+    }
+
+    pub(crate) fn detect_from_filename(name: &str) -> Option<Self> {
+        let lc = name.to_ascii_lowercase();
+        let has_slog3 = lc.contains("slog3") || lc.contains("s-log3") || lc.contains("s_log3");
+        if has_slog3 {
+            if lc.contains("cine") {
+                return Some(CubeInputSpace::SLog3);
+            }
+            if lc.contains("gam3")
+                || lc.contains("sgamut3")
+                || lc.contains("s-gamut3")
+                || lc.contains("s_gamut3")
+                || lc.contains("sg3")
+            {
+                return Some(CubeInputSpace::SLog3SGamut3);
+            }
+            return Some(CubeInputSpace::SLog3);
+        }
+        if lc.contains("linear") || lc.contains("lin_to") {
+            return Some(CubeInputSpace::LinearRaw);
+        }
+        if (lc.contains("rec709") || lc.contains("rec.709") || lc.contains("709_to"))
+            && !lc.contains("slog")
+        {
+            return Some(CubeInputSpace::Rec709);
+        }
+        None
     }
 }
 
@@ -466,6 +496,7 @@ impl SrawPlayerApp {
                     CubeInputSpace::SLog3 => 0,
                     CubeInputSpace::LinearRaw => 1,
                     CubeInputSpace::Rec709 => 2,
+                    CubeInputSpace::SLog3SGamut3 => 3,
                 },
                 cube_lut_strength: self.cube_lut_strength,
                 adobe_path: self
@@ -604,6 +635,7 @@ impl SrawPlayerApp {
                             self.cube_input_space = match sc.cube_input_space {
                                 1 => CubeInputSpace::LinearRaw,
                                 2 => CubeInputSpace::Rec709,
+                                3 => CubeInputSpace::SLog3SGamut3,
                                 _ => CubeInputSpace::SLog3,
                             };
                             self.cube_lut_strength = sc.cube_lut_strength;
@@ -804,6 +836,7 @@ impl SrawPlayerApp {
             ColorPipelineMode::CubeLut => {
                 self.params.color_mode = match self.cube_input_space {
                     CubeInputSpace::SLog3 => ColorMode::SLog3,
+                    CubeInputSpace::SLog3SGamut3 => ColorMode::SLog3SGamut3,
                     CubeInputSpace::LinearRaw => ColorMode::LinearRaw,
                     CubeInputSpace::Rec709 => ColorMode::Rec709Standard,
                 };
@@ -830,18 +863,56 @@ impl SrawPlayerApp {
         }
     }
 
+    pub(crate) fn effective_output_is_linear(&self) -> bool {
+        let lut_applied = self.pipeline_mode == ColorPipelineMode::CubeLut
+            && self.cube_lut.is_some()
+            && self.params.lut_strength > 0.001;
+        !lut_applied && self.params.color_mode == ColorMode::LinearRaw
+    }
+
+    pub(crate) fn effective_export_color_space(&self) -> crate::hw_encode::ExportColorSpace {
+        use crate::hw_encode::ExportColorSpace;
+        match self.pipeline_mode {
+            ColorPipelineMode::CubeLut
+                if self.cube_lut.is_some() && self.params.lut_strength > 0.001 =>
+            {
+                // Active 3D LUT converts Log/Linear input into graded display output (Rec.709).
+                ExportColorSpace::Rec709
+            }
+            ColorPipelineMode::AdobeProfile => ExportColorSpace::Srgb,
+            _ => match self.params.color_mode {
+                ColorMode::Rec709Filmic | ColorMode::Rec709Standard => ExportColorSpace::Rec709,
+                ColorMode::DisplaySrgb => ExportColorSpace::Srgb,
+                ColorMode::SLog3 | ColorMode::SLog3SGamut3 => ExportColorSpace::SLog3,
+                ColorMode::LinearRaw => ExportColorSpace::Linear,
+            },
+        }
+    }
+
     pub(crate) fn open_lut(&mut self, path: &Path) {
         match CubeLut3D::load_cube(path) {
             Ok(lut) => {
                 let name = lut.name.clone();
                 let sz = lut.size;
+                let stem = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if let Some(detected) = CubeInputSpace::detect_from_filename(&format!("{} {}", stem, name)) {
+                    self.cube_input_space = detected;
+                }
                 self.lut_path = Some(path.to_path_buf());
                 self.cube_lut = Some(lut);
                 self.cube_lut_strength = 1.0;
                 self.pipeline_mode = ColorPipelineMode::CubeLut;
                 self.apply_active_color_pipeline();
                 self.set_status(
-                    format!("已切换至 3D LUT 管线: {} ({}³) · 已自动旁路内置709与Adobe", name, sz),
+                    format!(
+                        "已切换至 3D LUT 管线: {} ({}³ · 输入: {}) · 已自动旁路内置709与Adobe",
+                        name,
+                        sz,
+                        self.cube_input_space.label()
+                    ),
                     false,
                 );
             }
@@ -1041,7 +1112,7 @@ impl SrawPlayerApp {
         };
 
         let use_ai = self.params.denoise_mode.uses_ai() && self.ai_engine.is_ready();
-        let input_is_linear = self.params.color_mode == ColorMode::LinearRaw;
+        let input_is_linear = self.effective_output_is_linear();
         let ai_model_path = if use_ai {
             self.ai_engine.model_path.clone()
         } else {
@@ -1248,8 +1319,8 @@ impl SrawPlayerApp {
 
         let total_frames = end_frame.saturating_sub(start_frame) + 1;
         let format = self.export_format;
-        let is_slog3 = self.params.color_mode == ColorMode::SLog3;
-        let input_is_linear = self.params.color_mode == ColorMode::LinearRaw;
+        let export_cs = self.effective_export_color_space();
+        let input_is_linear = self.effective_output_is_linear();
         let run_ai = self.export_use_ai && self.ai_engine.is_ready();
         let ai_model_path = if run_ai {
             self.ai_engine.model_path.clone()
@@ -1335,11 +1406,7 @@ impl SrawPlayerApp {
                             false
                         };
 
-                        cmd.args([
-                            "-vf",
-                            "scale=in_range=full:out_range=tv:out_color_matrix=bt709",
-                        ]);
-                        crate::hw_encode::append_color_vui_args(&mut cmd, is_slog3);
+                        crate::hw_encode::append_color_vf_and_vui_args(&mut cmd, export_cs);
 
                         match format {
                             ExportFormat::ProRes422Hq => {
@@ -2087,7 +2154,7 @@ impl SrawPlayerApp {
             return;
         }
         let use_gpu_nr = self.params.nr_enabled;
-        let input_is_linear = self.params.color_mode == ColorMode::LinearRaw;
+        let input_is_linear = self.effective_output_is_linear();
         // Always capture the true un-denoised graded frame (`cur_tex`, nr=false) as A/B "Before",
         // and carry both `orig_rgb16` and `input_rgb16` inside the background job result so they
         // can never be cleared while ONNX inference is running.
@@ -2251,7 +2318,7 @@ impl SrawPlayerApp {
                 (LiveAiDenoiseMode::Off, None)
             };
         let input_is_linear = if self.live_apply_grading {
-            self.params.color_mode == ColorMode::LinearRaw
+            self.effective_output_is_linear()
         } else {
             false
         };
@@ -3741,4 +3808,33 @@ fn save_rgb16_png(out_path: &Path, width: u32, height: u32, rgb16: &[u16]) -> Re
             .ok_or_else(|| "构造 16-bit PNG 缓冲失败".to_string())?;
     img.save(out_path)
         .map_err(|e| format!("保存 16-bit PNG 失败: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CubeInputSpace;
+
+    #[test]
+    fn test_cube_input_space_filename_detection() {
+        assert_eq!(
+            CubeInputSpace::detect_from_filename("FYLib_FujiXF_Sony_SLog3_Gam3_ASTIA.cube"),
+            Some(CubeInputSpace::SLog3SGamut3)
+        );
+        assert_eq!(
+            CubeInputSpace::detect_from_filename("SLog3SGamut3.CineToLC-709.cube"),
+            Some(CubeInputSpace::SLog3)
+        );
+        assert_eq!(
+            CubeInputSpace::detect_from_filename("Sony_S-Log3_S-Gamut3_to_Rec709.cube"),
+            Some(CubeInputSpace::SLog3SGamut3)
+        );
+        assert_eq!(
+            CubeInputSpace::detect_from_filename("Film_Rec709_Look.cube"),
+            Some(CubeInputSpace::Rec709)
+        );
+        assert_eq!(
+            CubeInputSpace::detect_from_filename("ACES_Linear_to_709.cube"),
+            Some(CubeInputSpace::LinearRaw)
+        );
+    }
 }

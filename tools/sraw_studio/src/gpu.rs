@@ -19,6 +19,7 @@ pub enum ColorMode {
     DisplaySrgb = 2,
     SLog3 = 3,
     LinearRaw = 4,
+    SLog3SGamut3 = 5,
 }
 
 impl ColorMode {
@@ -27,8 +28,9 @@ impl ColorMode {
             ColorMode::Rec709Filmic => "RAW -> Rec.709 (Filmic)",
             ColorMode::Rec709Standard => "RAW -> Rec.709 (Standard)",
             ColorMode::DisplaySrgb => "RAW -> sRGB",
-            ColorMode::SLog3 => "RAW -> S-Log3 (Log)",
+            ColorMode::SLog3 => "RAW -> S-Log3 / S-Gamut3.Cine",
             ColorMode::LinearRaw => "RAW -> Linear (直通)",
+            ColorMode::SLog3SGamut3 => "RAW -> S-Log3 / S-Gamut3",
         }
     }
 
@@ -37,8 +39,9 @@ impl ColorMode {
             ColorMode::Rec709Filmic => "REC.709 FILMIC",
             ColorMode::Rec709Standard => "REC.709 STD",
             ColorMode::DisplaySrgb => "sRGB",
-            ColorMode::SLog3 => "S-LOG3",
+            ColorMode::SLog3 => "S-LOG3 · CINE",
             ColorMode::LinearRaw => "LINEAR RAW",
+            ColorMode::SLog3SGamut3 => "S-LOG3 · GAM3",
         }
     }
 }
@@ -690,7 +693,7 @@ impl GpuPipeline {
                 module: &shader,
                 entry_point: "overlay_frag",
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1170,7 +1173,7 @@ impl GpuPipeline {
         // Temporal reference textures (ref_tex_m1..p2) are allocated lazily on demand.
 
         let present_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("present_tex_rgba8"),
+            label: Some("present_tex_rgba8_srgb"),
             size: wgpu::Extent3d {
                 width: meta.active_w.max(2),
                 height: meta.active_h.max(2),
@@ -1179,14 +1182,14 @@ impl GpuPipeline {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let present_view = present_tex.create_view(&Default::default());
 
         let ai_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ai_preview_rgba8"),
+            label: Some("ai_preview_rgba8_srgb"),
             size: wgpu::Extent3d {
                 width: meta.active_w.max(2),
                 height: meta.active_h.max(2),
@@ -1195,7 +1198,7 @@ impl GpuPipeline {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
