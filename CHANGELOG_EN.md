@@ -6,6 +6,31 @@
 
 ---
 
+## S35 4K 3:2 (`0x0822`), USB-C SSD Video sRAW Plugin & SRAW Studio v0.1 (2026-12-21)
+
+Synced the latest `main` firmware diffs, refactored source layout (`src/abi/`, `src/ap/`, `src/cp/`, `src/raw_rec/`), and the cross-platform **SRAW Studio `v0.1`** desktop workstation:
+
+### Major Updates
+
+1. **6th Extended Format — S35 4K 3:2 (`XAVC HS 4K 3:2 S35`, `0x0822`, token `0xAB`) & EVF 3:2 Fix**:
+   - Expanded the private CP catalog to 32 entries (Row 31 = `0x0822`, cloned from stock S35 `0x0821` keeping `H=356 / 4.945 µs`), reading `4672×3114` (~`15.40 ms` theoretical readout) through `4336×2890` SplitEE to encode **`3840×2560` 3:2 PAL 50p HEVC**, complete with ZafSgcTable, 31-row S35 ZPD AF grid, and 4-side DDX (tables `29/30`) with zero new ROM hooks.
+   - Fixed **EVF 3:2 Focus Map and EVF Tracking Frame layout** (`cp_VdfRecalcLcdLayout(dev=2)` + `0x129930`) for both `3.5K OG` and `S35 4K 3:2`; AP & `libmpr.so` support `3840×2560` in-camera 3:2 playback (`mpr_og_flag=2`), 3:2 proxies, and APS-C S35 indicator reporting.
+2. **External USB-C SSD Video sRAW (`RAW6` / SRAW v3) Plugin Bridge & Decoupled USB Menu**:
+   - Enabled `RawPluginBridge` (`0x8F60F00`) by default in `appFw.so` with `/log/librawrec.so` → `/usr/lib/librawrec.so` fallback, plus the decoupled Setup > USB 4-row menu and `RAW Rec` interlocks.
+   - Published full [src/raw_rec/](src/raw_rec/build_raw_rec.py) plugin and host tool sources for direct USB-C exFAT SSD streaming (`/A7IV_RAW/*.SRAW`, 12-bit `RDC6`) with frame-aligned BWF `.WAV`, per-frame gyro, and per-frame EXIF.
+3. **Open-Source Desktop Workstation — [SRAW Studio `v0.1`](tools/sraw_studio/README_EN.md)**:
+   - Added full Rust + `wgpu`/`egui` sources and custom dark aperture icon under [tools/sraw_studio/](tools/sraw_studio/README_EN.md), delivering zero-copy GPU playback, CinemaDNG 1.4 + Gyroflow `.gcsv` virtual mount (`srawfs`), hybrid temporal + AI denoising, 3-way exclusive color pipeline (incl. Adobe `.xmp`/`.dcp`), lossless trimming, one-click Live Photo export, and `ffmpeg/` directory priority lookup.
+
+### Core Component Checksums (Fully Classified, 0 Unclassified, Verified via `patch/apply.py`)
+
+| Diff Manifest | Output Component | Output SHA-256 | Diff Runs |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+
+---
+
 ## Third-Party Lens Filter Bypass, Mandatory Full-Feature Build Refactor & Android Toolbox v0.2 (2026-12-17)
 
 Synced the latest `main` branch updates into the public repository:
@@ -13,7 +38,7 @@ Synced the latest `main` branch updates into the public repository:
 ### Updates & Upgrades
 
 1. **4-Byte Third-Party Lens AF & Capability Filter Bypass (`lens-af`, Enabled by Default)**:
-   - Applies a 4-byte Thumb-2 patch at `cp_Mount_IsModelIdFiltered` in `CPAPP-B.BIN` (VA `0x997618`, file offset `0x88F618`: `43f27470 → 00207047`, i.e., `MOVS r0, #0; BX lr`), disabling all 12 `model_id >= 0xC000` reply-rewriting (`0x07`/`0x08`/`0x3D`/`0x09`) and command-bitmap filter gates from cold boot. Published offline Unicorn regression test [src/tests/test_lens_unfiltered.py](src/tests/test_lens_unfiltered.py).
+   - Applies a 4-byte Thumb-2 patch at `cp_Mount_IsModelIdFiltered` in `CPAPP-B.BIN` (VA `0x997618`, file offset `0x88F618`: `43f27470 → 00207047`, i.e., `MOVS r0, #0; BX lr`), disabling all 12 `model_id >= 0xC000` reply-rewriting (`0x07`/`0x08`/`0x3D`/`0x09`) and command-bitmap filter gates from cold boot. Published offline Unicorn regression test [src/cp/tests/test_cp_lens_unfiltered.py](src/cp/tests/test_cp_lens_unfiltered.py).
 2. **Mandatory Full-Feature Build Refactor (Zero Byte Overhead)**:
    - Consolidated 4K60 FULL, 3.5K Open Gate / HD, 5.8K 1.2x frontend & 6-row menu, Custom LUT, and the third-party lens filter bypass into the mandatory default build; removed obsolete experimental flags and stale tests (`test_hs4k_35k_cp.py`, `test_hs4k_canvas_cp.py`) while preserving byte-for-byte identical CP/AP outputs.
 3. **Android USB-C OTG Toolbox Upgraded to `v0.2`**:

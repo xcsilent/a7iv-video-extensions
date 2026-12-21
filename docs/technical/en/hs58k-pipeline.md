@@ -24,7 +24,7 @@ flowchart TD
 
 ---
 
-## 2. AP Dual-Profile Menu, Main1 Tile & Native Codec Reuse (`src/ap/ap_ext_menu.c`)
+## 2. AP Dual-Profile Menu, Main1 Tile & Native Codec Reuse (`src/ap/ext_menu/ap_ext_menu.c`)
 
 With `K58_MENU` enabled (`build_hs4k_ap.py --hs58k`), the Zero-UXC Extended Format menu (`menu = 1567`) expands from 4 to **6 rows**, accompanied by a live Main1 tile (`0x18A5AFC`) and Main-tab Screen 749 (menu 34) merge:
 
@@ -38,7 +38,7 @@ With `K58_MENU` enabled (`build_hs4k_ap.py --hs58k`), the Zero-UXC Extended Form
 
 ---
 
-## 3. Custom `0x0882` Frontend & Dynamic Catalog Attachment (`src/cp/hs58k_catalog.c`)
+## 3. Custom `0x0882` Frontend & Dynamic Catalog Attachment (`src/cp/hs58k/cp_hs58k_catalog.c`)
 
 1. **Untouched Stock Catalog**: Stock entries `0..29` in ROM remain byte-for-byte identical. CP dynamically attaches row 30 (`0x0882`, `5760×3240`) in a private catalog and intercepts lookup hooks (`0x255988`, `0x255FE4`, `0x2562E4`, `0x89B9EA`, `0xA24E68`, `0xC98314`) only when `0x0882` is active.
 2. **Seamless Downstream Integration**: The custom `0x0882` frontend feeds `5760×3240` directly into symmetric SplitEE processing, ISP developing, RC oversampling to 4K/HD, and concurrent 17³ VFX MLUT 3D-LUT processing.

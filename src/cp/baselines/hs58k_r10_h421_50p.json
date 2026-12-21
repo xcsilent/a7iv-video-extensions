@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "id": "hs58k-r10-h421-z49-l576-50p-dev-20261211",
+  "status": "development_baseline_short_recording_verified_edge_stability_open",
+  "branch": "feat/hs58k",
+  "documentation": "docs/analysis/sensor/SLVS_GEOMETRY.md#hs58k-r10-c0036-baseline",
+  "cp": {
+    "path": "build/dev/cp-hs58k-r10-restored/CPAPP-B.hs4k-lut-lean-v138.BIN",
+    "sha256": "2aac9ab42c5e90adf48bd821643d908c0d0269d549c7fbf4e12249f94f9ca8f3",
+    "abi": 138,
+    "build": "0x4B3236D3",
+    "rebuild_script": "tools/hs4k/cp/recovery/build_agy_r10.py",
+    "source_ref": "d8f41775dca7016cd4f5f092fc4fd3d8738f16ab",
+    "source_override": "tools/hs4k/cp/recovery/agy_r10_catalog.c",
+    "zaf_sgc_table_hook": false
+  },
+  "ap": {
+    "path": "build/dev/ap-hs58k-r16/lib/appFw.so",
+    "sha256": "400462a62c65bb85d18a02230a801acf4d786748dae6e4e607eeef7a2300b5d8",
+    "libmpr_path": "build/dev/ap-hs58k-r16/lib/libmpr.so",
+    "libmpr_sha256": "9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3",
+    "live_identity_evidence": "analysis/captures/device/memdbg/20261211_083919_hs58k_ap_pair_41ec5f/session.json"
+  },
+  "ram_configuration": {
+    "imager_mode": "0x0882",
+    "sensor_input": [
+      5760,
+      3240
+    ],
+    "recorded_output": [
+      3840,
+      2160
+    ],
+    "target_fps": 50,
+    "sensor_bits": 11,
+    "request_v_ratio": 1,
+    "tune_address": "0x0156792C",
+    "tune_u32": [
+      421,
+      3420,
+      "0x00011301",
+      576,
+      1,
+      783,
+      1630,
+      "0x00181903"
+    ],
+    "tune_hex_le": "a50100005c0d00000113010040020000010000000f0300005e06000003191800",
+    "h_effective": "421 + 1/19",
+    "frame_period_model_ms": 20,
+    "sensor_scan_width": 7008,
+    "crop_left": 576,
+    "crop_right": 672,
+    "zaf_lines": 49,
+    "registers": {
+      "r01": 3,
+      "r04": 1,
+      "r05": 5,
+      "r06_07": 783,
+      "r08_09": 1630,
+      "r0e": 24,
+      "r10": 25,
+      "r19": 35
+    },
+    "rx_threshold": {
+      "address": "0x0104C4F0",
+      "value": 255
+    },
+    "slvs_forced_exception": {
+      "address": "0x0104C4F4",
+      "value": 0
+    },
+    "slvs_synchronous_backup": {
+      "address": "0x0104C4F5",
+      "value": 0
+    },
+    "exposure_overrides_disabled": {
+      "address": "0x0104C630",
+      "hex": "ffffffff"
+    },
+    "native_prepare_pointer": {
+      "address": "0x015652E8",
+      "value": "0x004311F1"
+    },
+    "backend_wait_fields": "Keep native FE8/FF0/FF8; 1/1/1 observed during successful REC. Never force zero in this baseline."
+  },
+  "source_files": [
+    {
+      "path": "tools/hs4k/cp/recovery/build_agy_r10.py",
+      "sha256": "314290897473767e8a4b62db93fa77c1218929731e0e45049027952140ee5c89"
+    },
+    {
+      "path": "tools/hs4k/cp/recovery/agy_r10_catalog.c",
+      "sha256": "85a2571a2eb7ece49df7ee310b35e063d56d6f822212078757b395c226e8c969"
+    }
+  ],
+  "accepted_evidence": {
+    "runtime": "analysis/captures/device/memdbg/20261211_100440_hs58k_watch_c4038a/session.json",
+    "video": "tmp_mp4/C0264.MP4",
+    "video_sha256": "f4d65ad22fda5e62b49e1e41f36bde28883332f9451c45b77e1f03e74790575d",
+    "video_analysis": "analysis/captures/media/C0264_validation/summary.json",
+    "recording_seconds": 10.56,
+    "decoded_frames": 528,
+    "pts_interval_ms": 20,
+    "scaled_unique_frames": 528,
+    "user_confirmed_record_start_and_stop": true,
+    "center_line": "User reports absent; sampled center frames show no definite full-height line.",
+    "additional_video": "tmp_mp4/C0265.MP4",
+    "additional_video_analysis": "analysis/captures/media/C0265_validation/summary.json",
+    "motion_limitation": "Standard stabilization enabled, manual focus. Edge motion remains under investigation; no independent CP snapshot paired to C0265."
+  },
+  "excluded_experiments": [
+    {
+      "plan": "hs58k_r10_c0036_backend_wait0_delta.json",
+      "reason": "On-device L0/YC freeze; excluded"
+    },
+    {
+      "plan": "hs58k_r10_c0036_force_svr_spl0_delta.json",
+      "reason": "Global override unnecessary for REC; excluded"
+    },
+    {
+      "plan": "hs58k_agy_r10_c0036_nozaf.json",
+      "reason": "Did not fix reboot and produced purple image; excluded"
+    },
+    {
+      "plan": "hs58k_ap_r16_skip_recparam_restore_diag.json",
+      "reason": "Did not fix reboot; use normal AP r16 path"
+    }
+  ],
+  "open_validation": [
+    "RX error root cause",
+    "Long-duration recording and repeated start/stop",
+    "Optical detail and field of view",
+    "Physical exposure accuracy and autofocus coverage",
+    "Motion-dependent edge instability with standard stabilization"
+  ],
+  "release_policy": "Internal development baseline only. No merge to main or release acceptance. RAM patches must be rechecked after restart. Two-V/25p is not an acceptable substitute.",
+  "historical_restore_plans": [
+    {
+      "path": "tools/memdbg/plans/archive/hs58k_pre_standalone/hs58k_agy_r10_c0036_restored.json",
+      "sha256": "28729abd15278d07da5acacae9f54beb4f7ee9719b1fed12c28b553bc3c4d3c0"
+    },
+    {
+      "path": "tools/memdbg/plans/archive/hs58k_pre_standalone/hs58k_r10_c0036_slvs_policy_only.json",
+      "sha256": "e1fd2afbd1db16c0e0b8d0e44df9aff5931b99e675faa0df32751f364fc6e167"
+    }
+  ],
+  "standalone_plan": {
+    "path": "tools/memdbg/plans/hs58k_r10_h421_v3420_z49_l576.json",
+    "sha256": "16df5e84bbdcf2e014a2e100f06957f11f4300d873e1fb8cfc2902926b5eea3e"
+  },
+  "firmware_runtime_baseline": {
+    "tune_u32": [
+      424,
+      3392,
+      "0x001C3501",
+      624,
+      1,
+      783,
+      1630,
+      "0x001E1303"
+    ],
+    "slvs_policy_hex": "0101",
+    "description": "Unpatched restored r10 after native runtime initialization; policy bytes are runtime values, not raw file bytes."
+  },
+  "workflow": "One standalone JSON from firmware runtime. Undo this same JSON outside HS mode before applying another. Never stack plans."
+}

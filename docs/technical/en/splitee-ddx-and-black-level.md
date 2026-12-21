@@ -2,7 +2,7 @@
 
 [简体中文](../splitee-ddx-and-black-level.md) | English | [Technical Index](README.md)
 
-This guide details how `src/cp/hs4k_ddx.c` dynamically maps each camera's native factory and user defect tables onto both the `0x5002` (2×2 phase-preserving) and `0x0882` 5.8K (1:1 local crop) SplitEE frontends, and summarizes the four-layer BIONZ XR black-level loop.
+This guide details how `src/cp/splitee/cp_ddx.c` dynamically maps each camera's native factory and user defect tables onto both the `0x5002` (2×2 phase-preserving) and `0x0882` 5.8K (1:1 local crop) SplitEE frontends, and summarizes the four-layer BIONZ XR black-level loop.
 
 ---
 
@@ -34,7 +34,7 @@ Stock factory (`0x012762A4`) and user (`0x01278394`) defect objects contain no e
 
 ---
 
-## 3. Phase-Preserving Projection (`src/cp/hs4k_ddx.c`)
+## 3. Phase-Preserving Projection (`src/cp/splitee/cp_ddx.c`)
 
 All 4 tables (Left/Right × Factory/User) are synthesized dynamically at runtime from **each camera's own `idx0` (`7032×4688`) table**—never hardcoded:
 1. **2×2 Phase-Preserving Map**: Applies `phase(p) = (p // 4) * 2 + (p & 1)` independently to `x` and `y` to preserve Bayer RGGB phase.

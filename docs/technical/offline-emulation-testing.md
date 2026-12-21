@@ -2,7 +2,7 @@
 
 简体中文 | [English](en/offline-emulation-testing.md) | [技术索引](README.md)
 
-为了在不连接真机的前提下快速验证 CP（ARM Thumb-2）与 AP（AArch64）代码改动，[src/tests/](../../src/tests/) 提供了完整的离线仿真回归测试套件。任何社区开发者在修改源码后，均应先在电脑上跑通对应离线回归，再考虑上机测试。
+为了在不连接真机的前提下快速验证 CP（ARM Thumb-2）与 AP（AArch64）代码改动，[src/tests/](../../src/README.md) 提供了完整的离线仿真回归测试套件。任何社区开发者在修改源码后，均应先在电脑上跑通对应离线回归，再考虑上机测试。
 
 ---
 
@@ -41,17 +41,17 @@ flowchart LR
 
 | 测试脚本 | 核心验证场景 |
 | --- | --- |
-| [test_hs4k_cp.py](../../src/tests/test_hs4k_cp.py) | 完整 CP 主线回归：SplitEE 双路构造与绑定、**呼吸效应补偿 L2 主描述符矩形重配**、Pin 0–3 多路 Sink 校验、VFX MLUT 初始化/124 B 网格 DMA/**S-Log3 `a9` 尾帧排空保持** |
-| [test_hs4k_cp_profiles.py](../../src/tests/test_hs4k_cp_profiles.py) | 三档扩展格式（4K Full / 3.5K OG / 3.5K HD）切档等价性拦截、目标尺寸、65×31 ZPD 焦点图与后屏触摸跟踪框映射 |
-| [test_hs4k_ddx.py](../../src/tests/test_hs4k_ddx.py) | `0x5002` SplitEE 左右窗口 2×2 保相位坏点重投影、重叠区保留、堆排序合并、哨兵填充与缓存失效 |
-| [test_opengate_lcd_refresh.py](../../src/tests/test_opengate_lcd_refresh.py) / [test_lens_unfiltered.py](../../src/tests/test_lens_unfiltered.py) | 3.5K OG 回放/LiveView LCD 3:2 自愈刷新与副厂镜头 4 字节过滤绕过回归 |
+| [test_hs4k_cp.py](../../src/cp/tests/test_cp.py) | 完整 CP 主线回归：SplitEE 双路构造与绑定、**呼吸效应补偿 L2 主描述符矩形重配**、Pin 0–3 多路 Sink 校验、VFX MLUT 初始化/124 B 网格 DMA/**S-Log3 `a9` 尾帧排空保持** |
+| [test_hs4k_cp_profiles.py](../../src/cp/tests/test_cp_profiles.py) | 三档扩展格式（4K Full / 3.5K OG / 3.5K HD）切档等价性拦截、目标尺寸、65×31 ZPD 焦点图与后屏触摸跟踪框映射 |
+| [test_hs4k_ddx.py](../../src/cp/tests/test_cp_ddx.py) | `0x5002` SplitEE 左右窗口 2×2 保相位坏点重投影、重叠区保留、堆排序合并、哨兵填充与缓存失效 |
+| [test_opengate_lcd_refresh.py](../../src/cp/tests/test_cp.py) / [test_lens_unfiltered.py](../../src/cp/tests/test_cp_lens_unfiltered.py) | 3.5K OG 回放/LiveView LCD 3:2 自愈刷新与副厂镜头 4 字节过滤绕过回归 |
 
 ### AP 侧（Unicorn AArch64 + QEMU 双 ASLR）
 
 | 测试脚本 | 核心验证场景 |
 | --- | --- |
-| [test_hs4k_ap.py](../../src/tests/test_hs4k_ap.py) | `appFw.so` 菜单、帧率约束、**照片模式与直接录像（Direct Rec）禁用扩展格式与 Log 拍摄**、Movie→Still `pre-0x3003` 保活、延迟恢复防 APS-C 闪屏、S-Log3 Base ISO 800（`0x4029`）与 PPLUT 开机重放 |
-| [test_hs4k_ap_ext_menu.py](../../src/tests/test_hs4k_ap_ext_menu.py) + [test_hs4k_ap_ext_menu.c](../../src/tests/test_hs4k_ap_ext_menu.c) | 通过 `qemu-aarch64` 在双 ASLR 地址下验证零 UXC 菜单注册表插入、显示回调与原厂格式退出 |
+| [test_hs4k_ap.py](../../src/ap/tests/test_ap.py) | `appFw.so` 菜单、帧率约束、**照片模式与直接录像（Direct Rec）禁用扩展格式与 Log 拍摄**、Movie→Still `pre-0x3003` 保活、延迟恢复防 APS-C 闪屏、S-Log3 Base ISO 800（`0x4029`）与 PPLUT 开机重放 |
+| [test_hs4k_ap_ext_menu.py](../../src/ap/tests/test_ap_ext_menu.py) + [test_hs4k_ap_ext_menu.c](../../src/ap/tests/test_ap_ext_menu.c) | 通过 `qemu-aarch64` 在双 ASLR 地址下验证零 UXC 菜单注册表插入、显示回调与原厂格式退出 |
 
 ---
 

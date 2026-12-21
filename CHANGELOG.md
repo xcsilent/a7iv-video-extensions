@@ -6,6 +6,31 @@
 
 ---
 
+## S35 4K 3:2（`0x0822`）、USB-C SSD 视频 sRAW 插件与 SRAW Studio v0.1（2026-12-21）
+
+同步主分支最新全量固件补丁、重构后源码（含共享 `src/abi/` 与 `src/raw_rec/`）及跨平台桌面工作站 **SRAW Studio `v0.1`**：
+
+### 本次重大更新
+
+1. **新增第 6 档扩展格式 — S35 4K 3:2（`XAVC HS 4K 3:2 S35`，`0x0822`，令牌 `0xAB`）与 EVF 3:2 修复**：
+   - CP 私有前端目录扩至 32 项（Row 31 = `0x0822`，克隆自原厂 S35 `0x0821` 保持 `H=356 / 4.945 µs` 行时），以 `4672×3114`（理论读出约 `15.40 ms`）经 SplitEE `4336×2890` 输出 **`3840×2560` 3:2 PAL 50p HEVC**，配齐 ZafSgcTable、31 行 S35 ZPD 相位对焦网格与 4 边 DDX（表 `29/30`），新增 0 个 ROM Hook。
+   - 同步修复 **EVF 3:2 焦点图与 EVF 跟踪框布局**（`cp_VdfRecalcLcdLayout(dev=2)` + `0x129930`，同步惠及 `3.5K OG` 与 `S35 4K 3:2`）；AP 与 `libmpr.so` 支持 `3840×2560` 机内 3:2 回放（`mpr_og_flag=2`）、3:2 代理录制与 APS-C S35 状态显示。
+2. **默认启用外接 USB-C SSD 视频 sRAW（`RAW6` / SRAW v3）插件桥接与独立 USB 菜单**：
+   - `appFw.so` 默认启用 `RawPluginBridge`（`0x8F60F00`），开机按 `/log/librawrec.so` → `/usr/lib/librawrec.so` 回退加载，并集成 Setup > USB 4 行菜单与 `RAW Rec` 互锁。
+   - 完整公开 [src/raw_rec/](src/raw_rec/build_raw_rec.py) 插件与主机工具源码，支持机身 USB-C 直连 exFAT 外接 SSD 零二次拷贝直写 `/A7IV_RAW/*.SRAW`（12-bit `RDC6`）+ 帧对齐 BWF `.WAV` + 逐帧陀螺仪与帧级 EXIF。
+3. **开源跨平台桌面工作站 — [SRAW Studio `v0.1`](tools/sraw_studio/README.md)**：
+   - 并入 [tools/sraw_studio/](tools/sraw_studio/README.md) 完整 Rust + `wgpu`/`egui` 源码与专属黑色光圈图标，提供全 GPU 零拷贝回放、CinemaDNG 1.4 + Gyroflow `.gcsv` 虚拟挂载（`srawfs`）、时域 + AI 混合降噪、三选一互斥色彩管线（含 Adobe `.xmp`/`.dcp`）、无损头尾裁切与一键实况图导出，并支持从 `ffmpeg/` 子目录优先调用 `ffmpeg`。
+
+### 核心组件校验信息（已全分类，0 未归类项，`patch/apply.py` 逐字节验证通过）
+
+| 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+
+---
+
 ## 副厂镜头对焦过滤绕过、全特性默认必编重构与 Android 工具箱 v0.2 升级（2026-12-17）
 
 同步主分支最新改动至公开仓库：
@@ -13,7 +38,7 @@
 ### 本次更新与升级
 
 1. **副厂镜头对焦与能力过滤 4 字节绕过（`lens-af`，默认启用）**：
-   - 在 `CPAPP-B.BIN` 的 `cp_Mount_IsModelIdFiltered`（VA `0x997618`，文件偏移 `0x88F618`）应用 4 字节指令替换（`43f27470 → 00207047`，即 `MOVS r0, #0; BX lr`），自冷启动起解除全机身 12 处针对 `model_id >= 0xC000` 副厂镜头的协议回包改写（`0x07`/`0x08`/`0x3D`/`0x09`）与命令位图过滤；同步公开离线 Unicorn 回归测试 [src/tests/test_lens_unfiltered.py](src/tests/test_lens_unfiltered.py)。
+   - 在 `CPAPP-B.BIN` 的 `cp_Mount_IsModelIdFiltered`（VA `0x997618`，文件偏移 `0x88F618`）应用 4 字节指令替换（`43f27470 → 00207047`，即 `MOVS r0, #0; BX lr`），自冷启动起解除全机身 12 处针对 `model_id >= 0xC000` 副厂镜头的协议回包改写（`0x07`/`0x08`/`0x3D`/`0x09`）与命令位图过滤；同步公开离线 Unicorn 回归测试 [src/cp/tests/test_cp_lens_unfiltered.py](src/cp/tests/test_cp_lens_unfiltered.py)。
 2. **主线全特性默认必编重构（零额外字节开销）**：
    - 将 4K60 FULL、3.5K Open Gate / HD、5.8K 1.2x 前端与 6 行菜单、Custom LUT 与副厂镜头过滤绕过统一收敛为默认必编，移除历史过时的实验开关与失效测试（`test_hs4k_35k_cp.py`、`test_hs4k_canvas_cp.py`），保持编译产物与既有回归逐字节一致。
 3. **Android USB-C OTG 工具箱升级至 `v0.2`**：

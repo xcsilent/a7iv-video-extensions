@@ -1,0 +1,93 @@
+# SRAW v3 Binary Format & On-Camera USB-C SSD Recording Architecture
+
+[简体中文](../sraw-v3-format-and-recording.md) | English | [Back to Technical Index](README.md)
+
+This document covers two topics:
+1. **On-camera USB-C SSD RAW recording subsystem** (`RAW6` plugin, `RawPluginBridge`, DWC3 Host, and zero-second-copy exFAT streaming);
+2. **Open SRAW v3 (`.SRAW`) binary container overview** (for the full byte-level specification, see [tools/sraw_studio/docs/SRAW_V3_SPEC.md](../../../tools/sraw_studio/docs/SRAW_V3_SPEC.md)).
+
+---
+
+## 1. On-Camera USB-C SSD RAW Recording Architecture
+
+```mermaid
+flowchart TB
+    subgraph AP["AP: appFw.so + RawPluginBridge (0x8F60F00)"]
+        SHELL["Thin Shell /log/librawrec.so<br/>(fallback /usr/lib/librawrec.so)<br/>Registers menu 1568 & preserves state"]
+        CORE["Core Plugin librawrec_core.so<br/>Supports 20ms dlclose/dlopen hot reload"]
+        UI["UI / REC Key / Status Hooks<br/>RAW1 · NO SSD · R&REC · Timer/Border"]
+        SHELL --> CORE --> UI
+    end
+
+    subgraph CAP["Zero-Copy Capture & Metadata"]
+        DMA["CP DDR Dual-Slot RAW Frames<br/>-> AP DMM (cached + O_SYNC mmap)"]
+        RING["4 MiB-Aligned Lock-Free Ring<br/>(Zero Second Copy)"]
+        META["P0 HW VFC + RTC SMPTE TC<br/>+ P1 Live EXIF + Gyro Slots + BWF WAV"]
+        DMA --> RING
+        META --> RING
+    end
+
+    subgraph USB["External USB-C SSD Backend"]
+        PD["libUsbBusPower::SetPortRole<br/>(/dev/usb/buspwr ioctl 0xF20D)"]
+        HOST["libUsbControl::UsbIfWrapper<br/>DWC3 xHCI StartHost / StopHost"]
+        EXFAT["Userspace Zero-Copy exFAT Engine<br/>O_DIRECT QD=2 to /A7IV_RAW/"]
+        PD --> HOST --> EXFAT
+    end
+
+    CORE --> DMA
+    CORE --> PD
+    RING --> EXFAT
+```
+
+### Key Engineering Decisions
+
+1. **Thin Shell + Hot-Reloadable Core**:
+   - `appFw.so` registers the orthogonal `RAW Rec` menu (`menu 1568`) and Setup > USB menu (USB menu implementation built with reference to [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware)) once at boot into Sony's 7 `std::map` tables and binds to `librawrec.so` via `RawPluginBridge` (`0x8F60F00` in `appFw.so` tail BSS).
+   - Capture, storage, and UI callbacks live in `librawrec_core.so` (loaded from `/log/librawrec_core.so` with fallback to `/usr/lib/librawrec_core.so` bundled in full-SD images).
+2. **Independent USB-C Host & Userspace exFAT Streaming**:
+   - Toggles Type-C PD role (`libUsbBusPower`) and DWC3 xHCI Host (`libUsbControl`) independently without interfering with Wi-Fi, Wired LAN, or internal SD/CFexpress slots.
+   - Auto-discovers `/dev/sd[a-z]` link speed (SuperSpeed / SuperSpeedPlus) and exFAT VBR geometry, streaming `/A7IV_RAW/Cxxxx.SRAW` + companion `Cxxxx.WAV` via **4 MiB-aligned `O_DIRECT`** with `fdatasync` and clean unmount after every clip.
+3. **In-Camera A/V Sync & Power-Save Inhibition**:
+   - Writes standard Broadcast WAV (`bext` chunk with `TimeReference`) already aligned by `sync_adjust_frames` so audio sample 0 matches video frame 0.
+   - Inhibits Sony UPM MSS + APS auto power-off while RAW recording is active.
+
+---
+
+## 2. SRAW v3 Binary Container Summary
+
+**Specification**: `SRAW Format v3` (`A7M4SRAW` / `FRM3` / `A7M4INDX`), **Little-Endian** throughout.
+
+```text
++---------------------------------------------------------------+  offset = 0
+|  File Header (4 KiB aligned, valid 416..=65536 B, def 4096 B) |
++---------------------------------------------------------------+  offset = header_size
+|  Frame 0: [FRM3 Header (frame_hdr_size)]                      |
+|           [RAW Payload (payload_len)]                         |
+|           [Gyro Tail   (gyro_bytes)]                          |
++---------------------------------------------------------------+
+|  Frame 1 .. Frame N-1                                         |
++---------------------------------------------------------------+  offset = index_off
+|  Footer Index Header ("A7M4INDX", 32 B, FNV-1a 64-bit CRC)    |
+|  FrameEntry Table   (count × 16 B)                            |
+|  Optional Tail Gyro (tail_gbytes B)                           |
++---------------------------------------------------------------+  EOF
+```
+
+### 1. File Header Highlights (4 KiB O(1) Scan)
+- `0..8`: `magic = "A7M4SRAW"`; `8..12`: `version = 3`; `12..16`: `mode_key`
+- `16..32`: `width`, `height` (`1..=16384`), `active_w`, `active_h`
+- `48..52`: `raw_fmt`:
+  - **`6` = `RDC6`**: Sony hardware 128-byte fixed-block compressed Bayer (each 128 B tile covers `64×2` Bayer pixels, ~12-bit / ~8 bpp);
+  - **`13..=16` = `RAW16`**: Sony 2×2 RGGB interleaved 16-bit unsigned little-endian linear Bayer (8 bytes per 2×2 superpixel: `[R, Gr, Gb, B]`).
+- `52..64`: `fps_num`, `fps_den`, `vfc_us` (vertical field period in µs)
+- `72..88`: `cfa` (RGGB), `black_level` (default `512`), `white_level` (default `65535`), `bit_depth`
+- `96..128`: `sync_adjust_frames` (diagnostic only—players must not re-apply), `tc_packed` (BCD `HH:MM:SS:FF`, SMPTE ST 12-3 half-timebase for `>=100p`), `bext_time_ref`, audio params (`audio_sr` / `audio_ch` / `audio_bits`), `wb_kelvin`
+- `176..272`: `reel_name`, `wav_name`, `datetime_str`, `index_off`
+- `400..412`: `gyro_slots_total`, `gyro_samples_total` (40 samples per 512 B slot), `first_lmb_seq`
+
+### 2. Index Checksum & Crash Recovery
+- Cleanly closed clips write `"A7M4INDX"` + `count × 16 B` frame entries + optional tail gyro protected by **FNV-1a 64-bit** (`offset_basis = 0xCBF29CE484222325`, `prime = 0x00000100000001B3`).
+- **Mandatory Fallback**: If `index_off == 0`, the CRC fails, or any entry is out of bounds (e.g., sudden power loss), parsers fall back to sequential `FRM3` scanning from `header_size` and recover all complete frames.
+
+### 3. Complete Specification & Workstation Architecture
+For the full byte-offset table, rational WAV sync formula, 6 lossless-trim invariants, and CinemaDNG 1.4 mapping rules, see **[SRAW v3 Binary Format Spec](../../../tools/sraw_studio/docs/SRAW_V3_SPEC.md)** and **[SRAW Studio Architecture](../../../tools/sraw_studio/docs/ARCHITECTURE.md)**.

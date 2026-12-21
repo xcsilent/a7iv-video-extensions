@@ -2,17 +2,18 @@
 
 简体中文 | [English](README_EN.md)
 
-[核心功能](#它能为你的-α7-iv-解锁什么) · [推荐刷入工具：Android USB 工具箱](#推荐刷入工具android-usb-c-otg-工具箱) · [快速上手流程](#快速上手流程) · [离线复现与开发参考](#离线复现可选-ssh-与开发参考) · [常见问题](#常见问题faq) · [安全须知](#安全须知与免责声明)
+[核心功能](#它能为你的-α7-iv-解锁什么) · [配套后期工作站：SRAW Studio](#配套后期工作站sraw-studio) · [推荐刷入工具：Android USB 工具箱](#推荐刷入工具android-usb-c-otg-工具箱) · [快速上手流程](#快速上手流程) · [离线复现与开发参考](#离线复现可选-ssh-与开发参考) · [常见问题](#常见问题faq) · [安全须知](#安全须知与免责声明)
 
 > [!WARNING]
 > **仅限备用测试机使用，严禁刷入工作机。** 凡承担商业拍摄、客户交付、直播或任何不可中断任务的机身，请勿安装。刷写实验性固件存在循环重启、永久变砖、录像中断或素材丢失风险，操作前请务必阅读文末[安全须知与免责声明](#安全须知与免责声明)。
 
-**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展与刷机维护方案，由两部分组成：
+**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展、刷机维护与 RAW 后期闭环方案，由三部分组成：
 
-1. **固件视频与画质扩展补丁**：为 α7 IV 解锁 **5.8K 超采样 4K/HD 50p（约 1.22× 裁切）**、**全画幅无裁切 4K 50p/60p**、**3.5K 3:2 Open Gate**、**全扩展格式坏点校正**、**原生自定义 3D-LUT** 与**副厂 E 卡口镜头协议限制解除**。
-2. **原生 Android USB-C OTG 工具箱（`v0.2`，推荐机身端刷入工具）**：免电脑环境、免手机 Root、免相机进 Fastboot，一根 USB-C 数据线直连安卓手机与相机，即可一站式完成**分区高速备份、更新器校验器与签名公钥刷入/还原、机身版本号修改**。
+1. **固件视频与 RAW 扩展补丁**：为 α7 IV 解锁 **5.8K 超采样 4K/HD 50p（约 1.22× 裁切）**、**全画幅无裁切 4K 50p/60p**、**3.5K 3:2 Open Gate**、**S35 4K 3:2（50p）**、**外接 USB-C SSD 视频 sRAW（SRAW v3）**、**全扩展格式坏点校正**、**原生自定义 3D-LUT** 与**副厂 E 卡口镜头协议限制解除**。
+2. **跨平台原生桌面工作站 — [SRAW Studio](tools/sraw_studio/README.md)**（Windows / macOS / Linux，Rust + `wgpu`/`egui`）：面向 `.SRAW`（SRAW v3）视频的全 GPU 零拷贝实时回放、CinemaDNG 1.4 + Gyroflow `.gcsv` 虚拟挂载（`srawfs`）、混合时域/AI 降噪、Adobe `.xmp`/`.dcp` 色彩管线、无损头尾裁切与一键实况图导出。
+3. **原生 Android USB-C OTG 工具箱（`v0.2`，推荐机身端刷入工具）**：免电脑环境、免手机 Root、免相机进 Fastboot，一根 USB-C 数据线直连安卓手机与相机，即可一站式完成**分区高速备份、更新器校验器与签名公钥刷入/还原、机身版本号修改**。
 
-> **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、完整 AP/CP 主分支源码、Android 工具箱源码/预编译 APK 与技术文档。用户需自备官方 Ver. 6.02 原件，在本地离线重建并封装。
+> **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、完整 AP/CP 主分支源码、SRAW Studio 桌面端源码、Android 工具箱源码/预编译 APK 与技术文档。用户需自备官方 Ver. 6.02 原件，在本地离线重建并封装。
 
 ---
 
@@ -23,12 +24,14 @@
 | **5.8K 超采样 50p** | PAL 制式下以 `5760×3240`（约 **`1.22×` 裁切**）超采样录制 **4K 50p HEVC**（`5.8K>4K 1.2x`）与 **1080p 50p H.264**（`5.8K>HD 1.2x`），锐度明显优于 3.5K 且裁切远小于原厂 S35 1.5× | [5.8K 超采样指南（含实拍对比）](features/5k8-oversampled.md) |
 | **全画幅无裁切 4K 50p/60p** | 告别原厂 4K 50p/60p 的 APS-C 1.5× 裁切，以全画幅视野录制 **3840×2160 16:9 HEVC**（PAL 50p / NTSC 59.94p） | [全画幅 4K 实测指南](features/4k-full.md) |
 | **3.5K Open Gate（3:2）** | 以全画幅 3:2 传感器比例录制 **3456×2304 HEVC**（50p / 59.94p），支持机内 3:2 回放，后期可自由裁切横屏 16:9 或竖屏 9:16 | [Open Gate 拍摄与回放](features/open-gate.md) |
+| **S35 4K 3:2（50p）** | PAL 制式下以 APS-C / S35 区域 `4672×3114` 超采样录制 **3840×2560 3:2 HEVC 50p**（理论读出约 `15.40 ms`），支持 3:2 机内回放、3:2 代理与 EVF 3:2 焦点图/跟踪框 | [S35 4K 3:2 指南](features/s35-4k-32.md) |
+| **外接 USB-C SSD 视频 sRAW** | 机身 USB-C 直连 exFAT 外接 SSD 录制开放 **SRAW v3（`.SRAW`）** 12-bit 压缩拜耳（`RDC6`），同步采集帧对齐 `.WAV`、逐帧陀螺仪与帧级 EXIF，直连 **SRAW Studio** 后期闭环 | [视频 sRAW 指南](features/sraw-video.md) · [SRAW Studio](tools/sraw_studio/README.md) |
 | **全画幅 3.5K 超采样 HD** | 全画幅 3.5K 超采样直出 **1920×1080 H.264**（50p / 59.94p），兼顾全画幅视角与轻量高帧率交付 | [HD 直出指南](features/3k5-hd.md) |
 | **全扩展格式坏点校正** | 覆盖全部 5 档扩展格式（含 5.8K `0x0882` 1:1 裁剪与 `0x5002` 2×2 保相位投影），自动映射本机出厂与用户坏点表，消除暗部固定亮点 | [暗场实测与映射说明](features/bad-pixels.md) |
 | **原生自定义 3D-LUT** | 支持导入 `.cube`（`User1–User16`）及内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换与 Base ISO 800 对齐 | [LUT 导入与直出指南](features/custom-lut.md) |
-| **副厂镜头对焦协议解限** | 默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线回归验证](src/tests/test_lens_unfiltered.py) |
+| **副厂镜头对焦协议解限** | 默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线回归验证](src/cp/tests/test_cp_lens_unfiltered.py) |
 
-> **开发者入口**：如需查阅 AP/CP 跨核协议、零 UXC 菜单注入、5.8K / `0x5002` SplitEE 管线、3:2 Open Gate 六环全链路、硬件 17³ VFX MLUT 与 Unicorn/QEMU 离线仿真验证，请直接阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 10 篇含 Mermaid 架构图）或浏览 **[主分支完整源码（src/）](src/README.md)**。
+> **开发者入口**：如需查阅 AP/CP 跨核协议、零 UXC 菜单注入、5.8K / S35 3:2 / `0x5002` SplitEE 管线、3:2 Open Gate 六环全链路、SRAW v3 二进制规范与 USB-C SSD 录制架构、硬件 17³ VFX MLUT 与 Unicorn/QEMU 离线仿真验证，请直接阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 12 篇含 Mermaid 架构图）或浏览 **[主分支完整源码（src/）](src/README.md)**。
 
 ### 理论传感器读出时间对照
 
@@ -42,6 +45,7 @@
 | 原生 1080 高帧率 | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
 | **扩展 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
 | **扩展 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
+| **扩展 S35 4K 3:2** | **15.40 ms** | 50.00 | 3840×2560 | 4672×3114 | `0x0822` | 4.945 µs | — | 20.00 ms |
 | **扩展 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **扩展 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **扩展 3.5K HD** | **11.55 ms** | 59.94 | 1920×1080 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -54,6 +58,35 @@
 | 4K / 5.7K OG | **31.67 ms** | 25.00 | 3840×2560 / 5760×3840 | 7008×4672 | `0x0880` | 6.780 µs | 32.28 ms | 40.00 ms |
 
 > 以上均为固件 SGC 时序推算值，假定运行时采用对应制式的 SGC 时序表，尚无独立物理标定。
+
+---
+
+## 配套后期工作站：SRAW Studio
+
+<img src="assets/sraw-studio-icon.png" alt="SRAW Studio Icon" width="72" align="right" />
+
+配合机内 **USB-C SSD 视频 sRAW（SRAW v3）** 录制，本仓库内置了跨平台原生桌面工作站 **[SRAW Studio（`v0.1`，`tools/sraw_studio/`，Rust + `wgpu` + `egui`）](tools/sraw_studio/README.md)**，打通从机身直录到主流 NLE 剪辑、防抖与社交实况图分享的完整闭环（[查看界面分区详解与使用指南](tools/sraw_studio/README.md#界面导览与功能详解)）：
+
+![SRAW Studio v0.1 实机运行界面：3504×2336 50p RDC6 实时回放、DirectML GPU AI 降噪 A/B 分屏对比、帧级 EXIF HUD、WinFsp CinemaDNG 挂载与 GPU 波形示波器](assets/sraw-studio-ui-demo.jpg)
+
+```mermaid
+flowchart LR
+    CAM["α7 IV USB-C 直连 SSD<br/>/A7IV_RAW/*.SRAW + .WAV"] --> STUDIO["SRAW Studio<br/>全 GPU 零拷贝实时回放 / 调色 / 降噪"]
+    STUDIO --> VFS["srawfs 虚拟挂载<br/>CinemaDNG 1.4 + WAV + Gyroflow .gcsv"]
+    STUDIO --> TRIM["无损头尾裁切 & 一键实况图<br/>Apple Live Photo / Android Motion Photo"]
+    VFS --> NLE["DaVinci Resolve / Premiere / Lightroom / Gyroflow"]
+```
+
+- **六大核心能力**：
+  1. **全 GPU 零拷贝回放与专业监看**：原生解码 `RDC6`（128 B 块压缩 12-bit 拜耳）与 `RAW16`，内置 GPU 示波器（波形 / RGB 分量 / 矢量 / 直方图）、对焦峰值、伪彩、斑马纹、零延迟 `B` 键分屏 A/B 对比与 `H` 键逐帧 EXIF HUD。
+  2. **CinemaDNG + Gyroflow 虚拟挂载（`srawfs`）**：自动识别 WinFsp（Windows）/ FUSE-T · macFUSE（macOS）/ libfuse2（Linux），免转码一键挂载为标准 **CinemaDNG 1.4 序列 + `.WAV` + Gyroflow `.gcsv`**，直接拖入 DaVinci Resolve / Premiere / Lightroom / Gyroflow。
+  3. **三选一互斥色彩管线**：在「内置 709 / 外部 `.cube` 3D LUT / 纯 Rust 解析 Adobe `.xmp`·`.dcp`」间严格互斥切换，杜绝曲线双重叠加，毫秒级烧录为 `33³ RGBA16F` GPU 3D LUT。
+  4. **时域 + AI 混合降噪**：回放时运行纯 GPU 3/5 帧运动自适应时域降噪（懒加载显存，关闭即释放）；定格预览、批量导出与实况图导出可叠加本地 ONNX SCUNet AI 降噪（DirectML / CoreML / CPU 自动回退）。
+  5. **iOS 风格无损头尾裁切**：零重编码裁切 `.SRAW` 并同步裁切伴随 `.WAV` / BWF 时间码、陀螺仪统计与 `.sraw.json` 侧车（仅裁尾走零额外空间极速截断）。
+  6. **一键导出实况图**：支持 **Apple Live Photo**（`.JPG` + `.MOV`）与 **Android Motion Photo**（单文件 `GCamera:MotionPhoto`），支持拖动封面帧平移窗口与封面/全帧 AI 降噪。
+- **源码与开放格式标准**：
+  - 桌面端完整源码与构建指南：**[tools/sraw_studio/README.md](tools/sraw_studio/README.md)**（`cargo build --release` 同时产出 `sraw_studio` 与 `srawfs`）
+  - 开放容器格式标准：**[SRAW v3 二进制格式与解析开发标准](tools/sraw_studio/docs/SRAW_V3_SPEC.md)** · **[系统架构文档](tools/sraw_studio/docs/ARCHITECTURE.md)**
 
 ---
 
@@ -133,13 +166,20 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 | `nflasha15/lib/libmpr.so` | `1a7a8007828810f948eb4fb95b9a269176355553a69977f6d8f2ae59516f5532` |
 | `nflasha8/CPAPP-B.BIN` | `7b9b137d696e5972d20db7f9119076172ed8e0730805d7f0b4c31b87689e2c2b` |
 
-**重建目标输出（当前主线 5.8K 完整版）**
+**重建目标输出（当前主线 6 档扩展格式 + RAW6 桥接完整版）**
 
 | 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `675df8dff033f606ed3e1e39b2641c788aa07f41825d1ed49c8ef697d2b9a052` | `890` |
-| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` | `161` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `c4619153de992083f45e0a14c1633aada3dac2acf2e4a365d2eabb0323225468` | `1256` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+
+**配套机内视频 sRAW 插件（纯原创开源，放入 `dev/nflasha15/lib/` 与 `appFw.so` 同目录）**
+
+| 组件（可从 Releases 下载或由 `src/raw_rec/build_raw_rec.py` 编译） | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `nflasha15/lib/librawrec.so`（常驻薄壳） | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
+| `nflasha15/lib/librawrec_core.so`（`RAW6` + exFAT 核心） | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
 
 </details>
 
@@ -149,7 +189,8 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 三份 JSON 差分中的每一项均记录一段连续字节替换（`offset` 为相对文件起始的十六进制偏移，`hex` 为新字节，`feature` 为功能分类）。各功能页中的补丁表均以 **VA（虚拟地址）** 标出：`CPAPP-B.BIN` 按 `文件偏移 = VA - 0x108000` 换算，`appFw.so` / `libmpr.so` 按各自 ELF `PT_LOAD` 段换算。
 
 - `hs58k`：5.8K 超采样（`0x0882`，`5760×3240` → 4K/HD 50p）独立目录挂载、全屏相位对焦与离中心坐标映射（`0x91238A`）、原生 4K 焦点图留白与长录链路防护。
-- `recording-profiles`：五档扩展格式菜单、帧率/画质配置、照片/直接录像隔离、AP→CP 标记传递与 CP 管线选档。
+- `recording-profiles`：六档扩展格式菜单（含 S35 4K 3:2 `0x0822`）、帧率/画质配置、照片/直接录像隔离、AP→CP 标记传递与 CP 管线选档。
+- `raw-recorder`：外接 USB-C SSD 视频 sRAW 插件桥接（`RawPluginBridge` @ `0x8F60F00`）、开机加载 `/log/librawrec.so` → `/usr/lib/librawrec.so` 回退、Setup > USB 4 行菜单与 `RAW Rec` 互锁。
 - `open-gate`：3.5K OG 3:2 几何、MP4/XML 封装、机内回放、全高焦点图、目镜比例与后屏触摸跟踪框。
 - `bad-pixels`：`0x5002`（2×2 保相位）与 `0x0882` 5.8K（1:1 裁剪）SplitEE 左右窗口静态坏点映射与校准缓存失效。
 - `lut`：原生自定义 3D-LUT 菜单、HAITA、自定键「显示LUT开关 / 选择LUT」解锁、保留原厂 `/usr/data/lut` 与共享 `AAA` 图层 ID（经 `nflasha15` 软链至 `/cert/lut`）、S-Log3 Base ISO 800 同步、CP 硬件驱动、124 B 采样网格配置与尾帧排空保护。
@@ -201,7 +242,7 @@ a7iv-video-extensions/
 ├── features/                      # 功能使用说明与补丁细节（含 en/ 英文版）
 ├── docs/technical/                # 面向开发者的核心代码实现原理与架构图（含 en/ 英文版）
 ├── src/                           # 稳定主分支核心源码（AP/CP 含 5.8K、构建脚本、离线回归测试）
-├── tools/                         # 推荐 Android USB-C OTG 工具箱（a7iv_android_tool/）、可选 SSH 与一键维护脚本
+├── tools/                         # SRAW Studio 桌面工作站（sraw_studio/）、Android USB-C 工具箱（a7iv_android_tool/）、可选 SSH 与维护脚本
 └── patch/                         # 零依赖重建脚本 apply.py、主线全分类 JSON 差分及 optional-ssh/ 补丁
 ```
 
@@ -225,6 +266,10 @@ a7iv-video-extensions/
   - **已开启开放 SSH**：连网后直接运行 [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) 一键修改版本号与校验器公钥。
 - **3.5K Open Gate（`3456×2304`）素材剪辑软件能直接打开吗？**
   可以。主文件为标准 10-bit HEVC（H.265）MP4，附带 `<VideoLayout>` 已同步为 `3456×2304 3:2` 的原厂 `M01.XML`，DaVinci Resolve、Premiere Pro、Final Cut Pro 等均可直接按 3:2 画幅识别。
+- **S35 4K 3:2（`3840×2560`）和 3.5K Open Gate 有什么区别？**
+  `3.5K Open Gate` 是全画幅整个传感器 3:2 读出（`3504×2336` → `3456×2304`，理论读出约 `11.55 ms`）；**S35 4K 3:2** 则是 APS-C / S35 裁切区域的 3:2 读出（`4672×3114` → `3840×2560` PAL 50p，理论读出约 `15.40 ms`），不属于全画幅 Open Gate，但在 S35 视角下具备真 4K 横向解析力与 3:2 构图余量。
+- **视频 `.SRAW` 素材怎么进 DaVinci Resolve / Premiere 剪辑？需要转码占双倍硬盘吗？**
+  不需要转码。使用仓库内置的 **[SRAW Studio](tools/sraw_studio/README.md)**（内置 `srawfs`）一键将 `.SRAW` 目录挂载为虚拟盘，即可直接把标准 **CinemaDNG 1.4 序列 + `.WAV` 音频 + Gyroflow `.gcsv` 防抖数据**拖入剪辑软件或 Lightroom；也可以在 SRAW Studio 内直接完成调色、无损头尾裁切、AI 降噪与硬件加速导出。
 
 ---
 
@@ -242,7 +287,7 @@ a7iv-video-extensions/
 
 | 项目 | 参考内容 |
 | --- | --- |
-| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | 固件解包、FAT 处理、全量/自定义更新包封装工具、校验器 patch 与官方 6.02 校验资料。[上游许可](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
+| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | 固件解包、FAT 处理、全量/自定义更新包封装工具、校验器 patch、官方 6.02 校验资料，以及机内 USB 菜单代码参考。[上游许可](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | α7 IV 23.98p / 25p Open Gate 实验，非标准画幅缓冲与封装参考，以及理论读出时间对照数据。[上游许可](https://github.com/ArcaneLantern/a7iv-open-gate-test/blob/2f2a02190808797a01b31a27d5eb17cfea3d4820/LICENSE) |
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | 免 Fastboot 安装方案的研究与实现思路。 |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | 串行启动、RP2040 桥、Fastboot payload 与 eMMC 访问。 |

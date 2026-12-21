@@ -2,7 +2,7 @@
 
 [简体中文](../extended-format.md) | English | [Back to README](../../README_EN.md)
 
-In **Movie** mode, a dedicated **Extended Format** submenu (5 profiles) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into both the Main-tab File Format list (Screen 749) and the **Fn menu / Custom Key File Format list (Screen 212)**. The camera remembers your selection across cold boots.
+In **Movie** mode, a dedicated **Extended Format** submenu (6 profiles) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into both the Main-tab File Format list (Screen 749) and the **Fn menu / Custom Key File Format list (Screen 212)**. The camera remembers your selection across cold boots.
 
 ## Usage & Profile Switching
 
@@ -16,6 +16,7 @@ In **Movie** mode, a dedicated **Extended Format** submenu (5 profiles) is added
 | Standard full-width UHD 16:9 widescreen editing | [XAVC HS 3.5K>4K FF](4k-full.md) | `3.5K>4K FF` | HEVC, 3840×2160, 16:9, 50p / 59.94p |
 | Multi-aspect reframing (16:9 + 9:16 vertical) | [XAVC HS 3.5K OG](open-gate.md) | `XAVC HS 3.5K OG` | HEVC, 3456×2304, 3:2, 50p / 59.94p |
 | Lightweight direct-delivery Full HD | [XAVC S 3.5K>HD FF](3k5-hd.md) | `3.5K>HD FF` | H.264, 1920×1080, 16:9, 50p / 59.94p |
+| S35 framing with true 4K 3:2 reframing (PAL) | [XAVC HS 4K 3:2 S35](s35-4k-32.md) | `4.7K>4K S35 OG` | HEVC, 3840×2560 (4.7K oversampled), 3:2, PAL 50p |
 
 3. **Bitrate & bit depth**: **Extended Format** selects the aspect ratio and codec family; **Record Setting** selects bitrate, chroma subsampling (4:2:2 / 4:2:0), and bit depth (10-bit / 8-bit). Switching from OG (HEVC) to HD (H.264) changes codec family—check **Record Setting** afterwards to confirm your target profile.
 4. **Return to stock formats**: Simply select any stock format in the native **File Format** menu (e.g., XAVC S 4K or XAVC HS 4K) to exit Extended Format immediately.

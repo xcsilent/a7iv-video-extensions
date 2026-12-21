@@ -2,17 +2,18 @@
 
 [简体中文](README.md) | English
 
-[Core Features](#what-it-unlocks-for-your-α7-iv) · [Recommended Flashing Tool: Android USB Toolbox](#recommended-flashing-tool-android-usb-c-otg-toolbox) · [Quick Start](#quick-start-workflow) · [Offline Rebuild & Developer Reference](#offline-rebuild-optional-ssh--developer-reference) · [FAQ](#frequently-asked-questions-faq) · [Safety Notice](#safety-notice--disclaimer)
+[Core Features](#what-it-unlocks-for-your-α7-iv) · [Companion Workstation: SRAW Studio](#companion-post-production-workstation-sraw-studio) · [Recommended Flashing Tool: Android USB Toolbox](#recommended-flashing-tool-android-usb-c-otg-toolbox) · [Quick Start](#quick-start-workflow) · [Offline Rebuild & Developer Reference](#offline-rebuild-optional-ssh--developer-reference) · [FAQ](#frequently-asked-questions-faq) · [Safety Notice](#safety-notice--disclaimer)
 
 > [!WARNING]
 > **Spare test camera only—never install on a production body.** Do not use on any camera needed for paid shoots, client deliveries, live broadcasts, or mission-critical work. Flashing experimental firmware carries risks of boot loops, permanent bricking, recording interruptions, or footage loss. Read the [Safety Notice & Disclaimer](#safety-notice--disclaimer) before proceeding.
 
-**A7 IV Video Extensions** is an open-source video extension and camera maintenance suite for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**, consisting of two parts:
+**A7 IV Video Extensions** is an open-source video extension, camera maintenance, and RAW post-production suite for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**, consisting of three parts:
 
-1. **Firmware Video & Image Quality Extensions**: Unlocks **5.8K oversampled 4K/HD 50p (~1.22× crop)**, **uncropped full-frame 4K 50p/60p**, **3.5K 3:2 Open Gate**, **bad-pixel mapping across all extended formats**, **native custom 3D-LUTs**, and **third-party E-mount lens protocol filter bypass**.
-2. **Native Android USB-C OTG Toolbox (`v0.2`, Recommended On-Camera Tool)**: No PC USB driver setup, no phone root, and no camera Fastboot required. Connect an Android phone directly to the camera with a USB-C cable to handle **high-speed partition backups, updater verifier & signing public-key flashing/restoration, and report version editing** in one app.
+1. **Firmware Video & RAW Extensions**: Unlocks **5.8K oversampled 4K/HD 50p (~1.22× crop)**, **uncropped full-frame 4K 50p/60p**, **3.5K 3:2 Open Gate**, **S35 4K 3:2 (50p)**, **external USB-C SSD video sRAW (SRAW v3)**, **bad-pixel mapping across all extended formats**, **native custom 3D-LUTs**, and **third-party E-mount lens protocol filter bypass**.
+2. **Cross-Platform Native Desktop Workstation — [SRAW Studio](tools/sraw_studio/README_EN.md)** (Windows / macOS / Linux, Rust + `wgpu`/`egui`): Zero-copy GPU `.SRAW` (SRAW v3) playback, CinemaDNG 1.4 + Gyroflow `.gcsv` virtual mounting (`srawfs`), hybrid temporal/AI denoising, Adobe `.xmp`/`.dcp` color pipeline, lossless trimming, and one-click Live Photo export.
+3. **Native Android USB-C OTG Toolbox (`v0.2`, Recommended On-Camera Tool)**: No PC USB driver setup, no phone root, and no camera Fastboot required. Connect an Android phone directly to the camera with a USB-C cable to handle **high-speed partition backups, updater verifier & signing public-key flashing/restoration, and report version editing** in one app.
 
-> **Transparency & Compliance**: This repository **does not distribute** any prebuilt `BODYDATA.DAT` containing Sony proprietary binaries. It publishes only classified JSON patch diffs, full AP/CP main-branch source code, Android toolbox source/prebuilt APKs, and technical documentation. Users extract their own official Ver. 6.02 firmware and rebuild/package locally offline.
+> **Transparency & Compliance**: This repository **does not distribute** any prebuilt `BODYDATA.DAT` containing Sony proprietary binaries. It publishes only classified JSON patch diffs, full AP/CP main-branch source code, SRAW Studio desktop source code, Android toolbox source/prebuilt APKs, and technical documentation. Users extract their own official Ver. 6.02 firmware and rebuild/package locally offline.
 
 ---
 
@@ -23,12 +24,14 @@
 | **5.8K Oversampled 50p** | Records **4K 50p HEVC** (`5.8K>4K 1.2x`) and **1080p 50p H.264** (`5.8K>HD 1.2x`) in PAL mode from a `5760×3240` (**~`1.22×` crop**) readout—significantly sharper than 3.5K with a much wider FOV than stock S35 1.5× | [5.8K Oversampled Guide (with Live Comparison)](features/en/5k8-oversampled.md) |
 | **Uncropped Full-Frame 4K 50p/60p** | Eliminates stock 4K 50p/60p's 1.5× APS-C crop to record full-frame **3840×2160 16:9 HEVC** (PAL 50p / NTSC 59.94p) | [Full-Frame 4K Guide](features/en/4k-full.md) |
 | **3.5K Open Gate (3:2)** | Captures full-frame 3:2 **3456×2304 HEVC** (50p / 59.94p) with native in-camera 3:2 playback, ready for flexible 16:9 horizontal or 9:16 vertical reframing in post | [Open Gate Shooting & Playback](features/en/open-gate.md) |
+| **S35 4K 3:2 (50p)** | Records **3840×2560 3:2 HEVC 50p** oversampled from an APS-C / S35 `4672×3114` readout (~`15.40 ms` theoretical readout) in PAL mode, with native 3:2 playback, 3:2 proxies, and EVF 3:2 Focus Map / tracking frame | [S35 4K 3:2 Guide](features/en/s35-4k-32.md) |
+| **External USB-C SSD Video sRAW** | Streams 12-bit compressed Bayer (`RDC6`) directly over USB-C to an exFAT SSD in the open **SRAW v3 (`.SRAW`)** container with frame-aligned `.WAV`, per-frame gyro, and per-frame EXIF, paired with **SRAW Studio** | [Video sRAW Guide](features/en/sraw-video.md) · [SRAW Studio](tools/sraw_studio/README_EN.md) |
 | **Full-Frame 3.5K Oversampled HD** | Full-frame 3.5K oversampled **1920×1080 H.264** (50p / 59.94p) combining full-frame FOV with lightweight high-frame-rate delivery | [HD Output Guide](features/en/3k5-hd.md) |
 | **Bad-Pixel Mapping Across All Extended Formats** | Covers all 5 extended formats (including 5.8K `0x0882` 1:1 crop and `0x5002` 2×2 phase-preserving projection), automatically mapping per-body factory & user defect tables to eliminate fixed dark-frame hot pixels | [Dark-Frame Tests & Mapping](features/en/bad-pixels.md) |
 | **Native Custom 3D-LUTs** | Imports `.cube` files (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring split, MP4 embedded LUTs, PPLUT baked output, custom-key toggles, and Base ISO 800 alignment | [Custom LUT Guide](features/en/custom-lut.md) |
-| **Third-Party E-Mount Lens Protocol Bypass** | Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) by default | [Offline Regression Test](src/tests/test_lens_unfiltered.py) |
+| **Third-Party E-Mount Lens Protocol Bypass** | Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) by default | [Offline Regression Test](src/cp/tests/test_cp_lens_unfiltered.py) |
 
-> **For Developers**: For AP/CP cross-core protocols, Zero-UXC menu injection, 5.8K / `0x5002` SplitEE pipelines, the 6-stage 3:2 Open Gate chain, hardware 17³ VFX MLUTs, and Unicorn/QEMU offline emulation tests, see the **[Core Technical Architecture & Pipeline Guides (docs/technical/)](docs/technical/en/README.md)** (10 guides with Mermaid diagrams) or browse the **[Main-Branch Source Code (src/)](src/README_EN.md)**.
+> **For Developers**: For AP/CP cross-core protocols, Zero-UXC menu injection, 5.8K / S35 3:2 / `0x5002` SplitEE pipelines, the 6-stage 3:2 Open Gate chain, SRAW v3 binary format & USB-C SSD capture architecture, hardware 17³ VFX MLUTs, and Unicorn/QEMU offline emulation tests, see the **[Core Technical Architecture & Pipeline Guides (docs/technical/)](docs/technical/en/README.md)** (12 guides with Mermaid diagrams) or browse the **[Main-Branch Source Code (src/)](src/README_EN.md)**.
 
 ### Theoretical Sensor Readout Times
 
@@ -42,6 +45,7 @@ The table below compares theoretical sensor readout times derived from full acti
 | Stock 1080 HFR | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
 | **Extended 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
 | **Extended 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
+| **Extended S35 4K 3:2** | **15.40 ms** | 50.00 | 3840×2560 | 4672×3114 | `0x0822` | 4.945 µs | — | 20.00 ms |
 | **Extended 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **Extended 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **Extended 3.5K HD** | **11.55 ms** | 59.94 | 1920×1080 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -54,6 +58,35 @@ The table below compares theoretical sensor readout times derived from full acti
 | 4K / 5.7K OG | **31.67 ms** | 25.00 | 3840×2560 / 5760×3840 | 7008×4672 | `0x0880` | 6.780 µs | 32.28 ms | 40.00 ms |
 
 > All values above are modeled from firmware SGC timing tables assuming the corresponding standard's SGC table is active at runtime; no independent physical calibration has been performed.
+
+---
+
+## Companion Post-Production Workstation: SRAW Studio
+
+<img src="assets/sraw-studio-icon.png" alt="SRAW Studio Icon" width="72" align="right" />
+
+Paired with on-camera **USB-C SSD Video sRAW (SRAW v3)** recording, this repository includes the cross-platform native desktop workstation **[SRAW Studio (`v0.1`, `tools/sraw_studio/`, Rust + `wgpu` + `egui`)](tools/sraw_studio/README_EN.md)**, completing the workflow from direct camera capture to NLE editing, gyro stabilization, and Live Photo sharing ([see full UI walkthrough & guide](tools/sraw_studio/README_EN.md#ui-walkthrough)):
+
+![SRAW Studio v0.1 live interface: 3504×2336 50p RDC6 playback, DirectML GPU AI denoise A/B split compare, per-frame EXIF HUD, WinFsp CinemaDNG mount, and GPU waveform scope](assets/sraw-studio-ui-demo.jpg)
+
+```mermaid
+flowchart LR
+    CAM["α7 IV Direct to USB-C SSD<br/>/A7IV_RAW/*.SRAW + .WAV"] --> STUDIO["SRAW Studio<br/>Zero-Copy GPU Playback / Grading / Denoise"]
+    STUDIO --> VFS["srawfs Virtual Mount<br/>CinemaDNG 1.4 + WAV + Gyroflow .gcsv"]
+    STUDIO --> TRIM["Lossless Trim & One-Click Live Photo<br/>Apple Live Photo / Android Motion Photo"]
+    VFS --> NLE["DaVinci Resolve / Premiere / Lightroom / Gyroflow"]
+```
+
+- **Six Core Capabilities**:
+  1. **Zero-Copy GPU Playback & Scopes**: Natively decodes `RDC6` (128-byte block-compressed 12-bit Bayer) and `RAW16` with real-time GPU scopes (Waveform / RGB Parade / Vectorscope / Histogram), focus peaking, false color, zebras, zero-lag `B` split-screen A/B compare, and `H` per-frame EXIF HUD.
+  2. **CinemaDNG + Gyroflow Virtual Mount (`srawfs`)**: Auto-detects WinFsp (Windows), FUSE-T / macFUSE (macOS), or libfuse2 (Linux) to mount `.SRAW` folders directly as standard **CinemaDNG 1.4 sequences + `.WAV` + Gyroflow `.gcsv`**—zero transcoding needed for DaVinci Resolve, Premiere Pro, Lightroom, and Gyroflow.
+  3. **Mutually Exclusive 3-Way Color Pipeline**: Cleanly separates `Built-in 709` | `External .cube 3D LUT` | `Pure-Rust Adobe .xmp/.dcp`, baking to a `33³ RGBA16F` GPU 3D LUT in milliseconds without double-applied curves.
+  4. **Hybrid Temporal + AI Denoising**: Real-time GPU 3/5-frame motion-adaptive temporal denoising (lazy VRAM allocation, freed immediately when off) plus optional local ONNX SCUNet AI denoising (DirectML / CoreML / CPU fallback) for stills, async batch export, and Live Photos.
+  5. **iOS-Style Lossless Head/Tail Trimming**: Zero-reencode `.SRAW` trimming with synchronized `.WAV` / BWF timecode, gyro counters, and `.sraw.json` sidecar (tail-only trims truncate in place with zero extra disk space).
+  6. **One-Click Live Photo Export**: Exports **Apple Live Photo** (`.JPG` + `.MOV`) and **Android Motion Photo** (`GCamera:MotionPhoto`) with a sliding cover-frame window and optional cover-only or all-frame AI denoising.
+- **Source Code & Open Format Standard**:
+  - Full desktop source & build guide: **[tools/sraw_studio/README_EN.md](tools/sraw_studio/README_EN.md)** (`cargo build --release` builds both `sraw_studio` and `srawfs`)
+  - Open container specification: **[SRAW v3 Binary Format Spec](tools/sraw_studio/docs/SRAW_V3_SPEC.md)** · **[Architecture Doc](tools/sraw_studio/docs/ARCHITECTURE.md)**
 
 ---
 
@@ -133,13 +166,20 @@ The script verifies all input and output SHA-256 digests automatically (develope
 | `nflasha15/lib/libmpr.so` | `1a7a8007828810f948eb4fb95b9a269176355553a69977f6d8f2ae59516f5532` |
 | `nflasha8/CPAPP-B.BIN` | `7b9b137d696e5972d20db7f9119076172ed8e0730805d7f0b4c31b87689e2c2b` |
 
-**Target Rebuilt Outputs (Current Mainline 5.8K Full Build)**
+**Target Rebuilt Outputs (Current Mainline 6-Profile + RAW6 Bridge Full Build)**
 
 | Patch Manifest | Output Component | Output SHA-256 | Entries |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `675df8dff033f606ed3e1e39b2641c788aa07f41825d1ed49c8ef697d2b9a052` | `890` |
-| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `9d59305aaae7dfb3b741f12abf562890e9081c82f5cbd938318110fdf6fa2dc3` | `161` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `c4619153de992083f45e0a14c1633aada3dac2acf2e4a365d2eabb0323225468` | `1256` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+
+**Companion On-Camera Video sRAW Plugin (100% Original Open-Source, Bundled Alongside `appFw.so` in `dev/nflasha15/lib/`)**
+
+| Component (Download from Releases or Build via `src/raw_rec/build_raw_rec.py`) | Size | SHA-256 |
+| --- | ---: | --- |
+| `nflasha15/lib/librawrec.so` (Thin Resident Shell) | `71,472` B | `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50` |
+| `nflasha15/lib/librawrec_core.so` (`RAW6` + exFAT Core) | `146,664` B | `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d` |
 
 </details>
 
@@ -149,7 +189,8 @@ The script verifies all input and output SHA-256 digests automatically (develope
 Each entry in the three JSON manifests records a contiguous byte replacement (`offset` = hex file offset, `hex` = replacement bytes, `feature` = category). Feature guides list virtual addresses (**VA**): convert `CPAPP-B.BIN` via `file_offset = VA - 0x108000`, and `appFw.so` / `libmpr.so` via their respective ELF `PT_LOAD` segments.
 
 - `hs58k`: 5.8K oversampled (`0x0882`, `5760×3240` → 4K/HD 50p) independent catalog attachment, full-screen phase-detect AF & off-center coordinate mapping (`0x91238A`), native 4K Focus Map margins, and long-recording link guard.
-- `recording-profiles`: 5 extended format menu entries, frame rate / quality configs, photo / Direct-Rec isolation, AP→CP token signaling, and CP pipeline mode selection.
+- `recording-profiles`: 6 extended format menu entries (including S35 4K 3:2 `0x0822`), frame rate / quality configs, photo / Direct-Rec isolation, AP→CP token signaling, and CP pipeline mode selection.
+- `raw-recorder`: External USB-C SSD video sRAW plugin bridge (`RawPluginBridge` @ `0x8F60F00`), boot loader fallback (`/log/librawrec.so` → `/usr/lib/librawrec.so`), Setup > USB 4-row menu, and `RAW Rec` interlocks.
 - `open-gate`: 3.5K OG 3:2 geometry, MP4/XML container metadata, in-camera playback, full-height Focus Map, EVF aspect ratio, and touch-tracking bounds.
 - `bad-pixels`: SplitEE left/right static bad-pixel mapping and calibration cache invalidation for both `0x5002` (2×2 phase-preserving) and `0x0882` 5.8K (1:1 crop).
 - `lut`: Native custom 3D-LUT menus, HAITA, custom-key "Display LUT / Select LUT" unlock, stock `/usr/data/lut` & shared `AAA` layer ID preservation (via `nflasha15` symlink to `/cert/lut`), S-Log3 Base ISO 800 alignment, CP hardware driver, 124 B grid config, and tail-frame drain guard.
@@ -201,7 +242,7 @@ a7iv-video-extensions/
 ├── features/                      # Feature usage guides & patch details (with en/ translations)
 ├── docs/technical/                # Developer architecture & pipeline guides (with en/ translations)
 ├── src/                           # Main-branch source code (AP/CP incl. 5.8K, build scripts, offline tests)
-├── tools/                         # Recommended Android USB-C OTG Toolbox (a7iv_android_tool/), optional SSH & maintenance scripts
+├── tools/                         # SRAW Studio workstation (sraw_studio/), Android USB-C Toolbox (a7iv_android_tool/), optional SSH & maintenance scripts
 └── patch/                         # Zero-dependency apply.py, classified mainline JSON diffs & optional-ssh/ patches
 ```
 
@@ -225,6 +266,10 @@ a7iv-video-extensions/
   - **With Optional SSH Enabled**: Run [tools/ssh_maintain_version_sig.py](tools/ssh_maintain_version_sig.py) over the network to update the version and signing public key in one command.
 - **Do NLEs open 3.5K Open Gate (`3456×2304`) footage natively?**
   Yes. Clips are standard 10-bit HEVC (H.265) MP4s accompanied by stock `M01.XML` sidecars with `<VideoLayout>` updated to `3456×2304 3:2`, recognized directly by DaVinci Resolve, Premiere Pro, and Final Cut Pro.
+- **How does S35 4K 3:2 (`3840×2560`) differ from 3.5K Open Gate?**
+  `3.5K Open Gate` uses the full-frame 3:2 sensor area (`3504×2336` → `3456×2304`, ~`11.55 ms` theoretical readout). **S35 4K 3:2** is an APS-C / Super 35 cropped 3:2 mode (`4672×3114` → `3840×2560` PAL 50p, ~`15.40 ms` theoretical readout)—not full-frame Open Gate—delivering true 4K horizontal resolution with 3:2 framing headroom for S35/APS-C framing.
+- **How do I edit `.SRAW` clips in DaVinci Resolve or Premiere without transcoding to double storage?**
+  Use **[SRAW Studio](tools/sraw_studio/README_EN.md)** (with built-in `srawfs`) to mount your `.SRAW` folder as a virtual drive exposing standard **CinemaDNG 1.4 sequences + `.WAV` audio + Gyroflow `.gcsv`**, ready to drag directly into DaVinci Resolve, Premiere Pro, Lightroom, or Gyroflow—or grade, losslessly trim, AI-denoise, and export directly inside SRAW Studio.
 
 ---
 
@@ -242,7 +287,7 @@ Thanks to the authors and contributors whose public research made this project p
 
 | Project | Contribution / Reference |
 | --- | --- |
-| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | Firmware unpacking, FAT handling, full/custom update packaging, verifier patching, and official 6.02 checksum references. [Upstream License](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
+| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | Firmware unpacking, FAT handling, full/custom update packaging, verifier patching, official 6.02 checksum references, and on-camera USB menu code reference. [Upstream License](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | α7 IV 23.98p / 25p Open Gate research, non-standard aspect buffer/muxing reference, and theoretical readout time reference data. [Upstream License](https://github.com/ArcaneLantern/a7iv-open-gate-test/blob/2f2a02190808797a01b31a27d5eb17cfea3d4820/LICENSE) |
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | Fastboot-free installation research and design ideas. |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | Serial boot, RP2040 bridge, Fastboot payload, and eMMC access. |

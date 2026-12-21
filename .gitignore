@@ -13,3 +13,13 @@
 # Python
 __pycache__/
 *.py[cod]
+
+# Rust / SRAW Studio build artifacts & runtime models
+/tools/sraw_studio/target/
+/tools/sraw_studio/models/
+*.exe
+*.dll
+*.pdb
+*.onnx
+*.onnx.data
+*.log

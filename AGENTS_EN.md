@@ -47,6 +47,7 @@ When asked to assist with deployment (partition backup, offline component rebuil
    (Advanced users may also cross-compile `CPAPP-B.BIN`, `appFw.so`, and `libmpr.so` from [src/README_EN.md](src/README_EN.md).)
 5. **Package Full `BODYDATA.DAT` Locally (Including Mandatory `nflasha15` LUT Symlink & Verification)**: Following the pinned Erlla full-firmware build docs, start from the decoded official Ver. 6.02 plaintext image:
    - Replace `dev/nflasha8/CPAPP-B.BIN`, `dev/nflasha15/lib/appFw.so`, and `dev/nflasha15/lib/libmpr.so` (regular files);
+   - **Recommended: Bundle Video sRAW Plugin (`librawrec.so` + `librawrec_core.so`)**: Both `.so` files are 100% original open-source code (zero proprietary Sony binaries) using the thin-shell + core layout placed alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera), enabling out-of-the-box `RAW Rec` and `Setup > USB` menus on SSH-free cameras. Either download the matching prebuilt `.so` pair from **GitHub Releases** and verify SHA-256 (`librawrec.so`: `8ca8372b1b018123f9984a3a0d829f5c0f12435e3e42b9a6fc91f0fced49be50`; `librawrec_core.so`: `0bf9aa952f7e0ffc194b30fb7d03739fa1a06d037da52da8ff7d9fc4b732804d`), or cross-compile locally via [src/raw_rec/build_raw_rec.py](src/raw_rec/build_raw_rec.py). Omitting them does not affect booting, all 6 extended formats, or Custom LUTs (it simply hides `RAW Rec`);
    - **Optional SSH Injection & Verification (ONLY if the user explicitly opted in)**: Use the built-in script and `patch/optional-ssh/{bootin.elf.json,libnss_ssh.so.2.json}` (user enters password interactively; zero hardcoded credentials) to patch, inject, and verify with `e2fsck -fn` plus 5-file SHA-256 readback:
      ```sh
      python tools/build_optional_ssh.py prepare --base "official-6.02" --out "xavc-optional-ssh"
@@ -67,7 +68,7 @@ When asked to assist with deployment (partition backup, offline component rebuil
 3. **One-Step Flash & Cold-Boot Acceptance**:
    - Have the user copy the verified `BODYDATA.DAT` to the root of a formatted spare SD card (Slot 1) and run the camera's software update menu without interrupting power or removing the card.
    - If any error, stall, or abnormal reboot occurs, record screen state and pause immediately.
-   - After completion, instruct the user to **power off normally → disconnect all external power/USB → remove and reinsert the battery for a cold boot**. Verify the displayed version, then test on a spare card: Extended Format menu (5.8K>4K / 5.8K>HD in PAL 50p, 4K Full, 3.5K OG, 3.5K HD), short record/stop, 3.5K OG in-camera playback, custom LUT toggle, and desktop decoding.
+   - After completion, instruct the user to **power off normally → disconnect all external power/USB → remove and reinsert the battery for a cold boot**. Verify the displayed version, then test on a spare card: Extended Format menu (5.8K>4K / 5.8K>HD / S35 4K 3:2 in PAL 50p, 4K Full, 3.5K OG, 3.5K HD), short record/stop, 3.5K OG / S35 4K 3:2 in-camera playback, custom LUT toggle, USB-C SSD video sRAW (if `librawrec*.so` was bundled), and desktop decoding.
    - Remind the user that the full package restores the stock Sony verifier; if built as `6.01`, returning to stock later only requires running unmodified official Sony Ver. 6.02 `BODYDATA.DAT` via the camera menu.
 
 ---

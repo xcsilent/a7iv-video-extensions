@@ -1,0 +1,23 @@
+/* Single source of truth for AP <-> CP 0x4000 extended movie format wire ABI. */
+#ifndef A7M4_WIRE_FORMAT_ABI_H
+#define A7M4_WIRE_FORMAT_ABI_H
+
+#define A7M4_CP_PROTOCOL_ABI      138u
+#define A7M4_CP_PROTOCOL_BUILD    0x4B3236EFu
+#define A7M4_CP_RAWFMT_BUILD      0x4B3236F0u
+#define A7M4_CP_TRACE_ABI         139u
+#define A7M4_CP_TRACE_BUILD       0x4B3236CEu
+
+#define A7M4_WIRE_FULL_MAGIC      0x4C4C4655u /* "FULL" */
+#define A7M4_WIRE_TAG_BASE        0xA5u       /* tag = A7M4_WIRE_TAG_BASE + profile_id (1..6) */
+#define A7M4_WIRE_TAG_4K_FULL     0xA6u       /* 3840x2160, mode 0x5002 */
+#define A7M4_WIRE_TAG_35K_OG      0xA7u       /* 3456x2304, mode 0x5002 */
+#define A7M4_WIRE_TAG_35K_HD      0xA8u       /* 1920x1080, mode 0x5002 */
+#define A7M4_WIRE_TAG_58K_4K      0xA9u       /* 3840x2160, mode 0x0882 PAL50 */
+#define A7M4_WIRE_TAG_58K_HD      0xAAu       /* 1920x1080, mode 0x0882 PAL50 */
+#define A7M4_WIRE_TAG_S35_4K_OG   0xABu       /* 3840x2560, mode 0x0822 PAL50 S35 3:2 */
+
+#define A7M4_LIBMPR_OG_FLAG_VA    0x0045EE80ULL
+#define A7M4_LIBMPR_PB_WH_VA      0x0045EE84ULL
+
+#endif /* A7M4_WIRE_FORMAT_ABI_H */

@@ -24,7 +24,7 @@ flowchart TD
 
 ---
 
-## 2. AP 侧双档扩展、Main1 瓷贴与编码容器复用（`src/ap/ap_ext_menu.c`）
+## 2. AP 侧双档扩展、Main1 瓷贴与编码容器复用（`src/ap/ext_menu/ap_ext_menu.c`）
 
 在开启 `K58_MENU`（`build_hs4k_ap.py --hs58k`）后，零 UXC「扩展格式」菜单（`menu = 1567`）由 4 行扩展至 **6 行**，并支持 Main1 瓷贴（`0x18A5AFC`）与主标签 Screen 749（menu 34）自动合并：
 
@@ -38,7 +38,7 @@ flowchart TD
 
 ---
 
-## 3. CP 自定义 `0x0882` 模式前端与目录动态挂载（`src/cp/hs58k_catalog.c`）
+## 3. CP 自定义 `0x0882` 模式前端与目录动态挂载（`src/cp/hs58k/cp_hs58k_catalog.c`）
 
 与原厂 4K30（`0x0880`）和 `0x5002` 三档方案不同，5.8K 路线选择**自定义扩展独立模式 `0x0882`**：
 
