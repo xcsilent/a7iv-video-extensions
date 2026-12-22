@@ -136,7 +136,7 @@ def verify(cp_dir: Path, plan_path: Path | None = None, *, zaf_off: bool = False
         wire[9] = 1
         u.mem_write(msg, bytes(wire))
         put(syms["k60_full_format_desired"],
-            (get(syms["k60_full_format_desired"]) & ~7) + 9)
+            (get(syms["k60_full_format_desired"]) & ~15) + 17)
         call("k60_full_format_commit", msg)
         put(syms["k60_full_format_snapshot"], get(syms["k60_full_format_desired"]))
         call("k60_stream_select", *select_args)

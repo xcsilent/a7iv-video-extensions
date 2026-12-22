@@ -68,7 +68,7 @@ def instruction_hooks(raw, offset, base):
         0x0200FFFC: b'3.5K>HD\nFF\0',
         0x0200FFFD: b'5.8K>4K\n1.2x\0',
         0x0200FFFE: b'5.8K>HD\n1.2x\0',
-        0x0200FFFF: b'4.7K>4K\nS35 OG\0',
+        0x0200FFFF: b'5K>4K\nS35 3:2\0',
     }
     text_cases = 0
     for language, text_id in product((0, 24, 25, 26, 0xFFFFFFFF),
@@ -97,7 +97,7 @@ def instruction_hooks(raw, offset, base):
     #    sel=1/2/4 require movie & format==6; sel=3/5 require movie & format==8
     hud_expected = {
         (6, 1): b'4K FULL\0', (6, 2): b'3.5K OG\0', (8, 3): b'HD 3.5K\0',
-        (6, 4): b'4K 5.8K\0', (8, 5): b'HD 5.8K\0', (6, 6): b'4K OG S35\0',
+        (6, 4): b'4K 5.8K\0', (8, 5): b'HD 5.8K\0', (6, 6): b'4K 3:2 S35\0',
     }
     hud_cases = 0
     for exp, fmt, selected in product((0, 7, 12, 15, 16), (5, 6, 7, 8, 9), (0, 1, 2, 3, 4, 5, 6, 7)):
@@ -242,7 +242,7 @@ def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
         elif name == 'write':
             assert x[0] == 17 and x[2] == 4
             pending = bytes(mu.mem_read(x[1], 4))
-            assert pending == struct.pack('<I', config['selection'])
+            assert pending == struct.pack('<I', config.get('disk_word', config['selection']))
             result = config.get('write_result', 4)
         elif name in ('fsync', 'close'):
             assert x[0] == 17
@@ -362,6 +362,31 @@ def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
     run(0x317AAF8, base + 0x317AAFC)
     assert struct.unpack('<I', cpu.mem_read(base + 0x7FEAED0, 4))[0] == 6
     assert selection_state() == (1, 1)
+
+    # Cold boot packed s35_og_val sidecar tests: legacy 0x0002 -> s35=0, packed 0x0102/0x0202 -> s35=1/2,
+    # corrupt s35 >= 3 (0x0302, 0xFF02) -> cleanly rejected!
+    for raw_word, exp_pref, exp_s35 in (
+        (0x00000002, 2, 0),
+        (0x00000102, 2, 1),
+        (0x00000202, 2, 2),
+        (0x00000302, 0, 0),
+        (0x0000FF02, 0, 0),
+    ):
+        config = dict(load=True, data=struct.pack('<I', raw_word), read_result=4)
+        write(base + 0x7FEAED0, struct.pack('<I', 6))
+        write(state, struct.pack('<4I', 0, 0, 0, 0))
+        run(0x317AAF8, base + 0x317AAFC)
+        assert selection_state() == (0, exp_pref), (hex(raw_word), selection_state())
+        assert struct.unpack('<I', cpu.mem_read(state + 4, 4))[0] == exp_s35, hex(raw_word)
+    # Verify ext_save_sidecar packs (val | (s35_og_val << 8)) atomically
+    for s35_v in (0, 1, 2):
+        expected_word = 2 | (s35_v << 8)
+        config = dict(load=False, selection=2, disk_word=expected_word, format=6, rate=0)
+        write(state, struct.pack('<4I', 1, s35_v, 2, 2))
+        disk = b'old!'
+        run(syms['ext_save_sidecar'], end, 2)
+        assert disk == struct.pack('<I', expected_word), (s35_v, disk)
+    write(state + 4, struct.pack('<I', 0))
 
     # Cold boot on Photo dial (still_movie_switch=0): preserves sidecar preference but keeps selected=0!
     config = dict(load=True, data=struct.pack('<I', 1), read_result=4)
@@ -574,7 +599,8 @@ def verify_ap(ap, binary, lib):
         (0x35F8DF8, 'ext_format_wire', False), (0x35E5474, 'ext_apsc_wire', False),
         (0x35F2DE0, 'ext_frame_size_wire', False), (0x1C7B2F4, 'ext_s35_value', False),
         (0x1C7B214, 'ext_s35_restr', False), (0x1CA21DC, 'ext_s35_set', False),
-        (0x1CD2FD8, 'ext_s35_action', False), (0x361E568, 'ext_set_movie_rec_param', True),
+        (0x1CD2FD8, 'ext_s35_action', False), (0x1BA2D98, 'ext_s35_toggle', False),
+        (0x361E568, 'ext_set_movie_rec_param', True),
         (0x361E65C, 'ext_set_movie_rec_param', True), (0x35BD250, 'ext_vdt_proxy_pin_fmt', False),
         (0x18B7C08, 'ext_af_window_send', True),
         (0x1B374E0, 'ext_dlg_menu_id_ptr', True), (0x1B510E4, 'ext_dlg_menu_id_ptr', True),

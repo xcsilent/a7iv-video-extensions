@@ -23,12 +23,12 @@
 | --- | --- | --- |
 | **5.8K Oversampled 50p** | Records **4K 50p HEVC** (`5.8K>4K 1.2x`) and **1080p 50p H.264** (`5.8K>HD 1.2x`) in PAL mode from a `5760×3240` (**~`1.22×` crop**) readout—significantly sharper than 3.5K with a much wider FOV than stock S35 1.5× | [5.8K Oversampled Guide (with Live Comparison)](features/en/5k8-oversampled.md) |
 | **Uncropped Full-Frame 4K 50p/60p** | Eliminates stock 4K 50p/60p's 1.5× APS-C crop to record full-frame **3840×2160 16:9 HEVC** (PAL 50p / NTSC 59.94p) | [Full-Frame 4K Guide](features/en/4k-full.md) |
-| **3.5K Open Gate (3:2)** | Captures full-frame 3:2 **3456×2304 HEVC** (50p / 59.94p) with native in-camera 3:2 playback, ready for flexible 16:9 horizontal or 9:16 vertical reframing in post | [Open Gate Shooting & Playback](features/en/open-gate.md) |
-| **S35 4K 3:2 (50p)** | Records **3840×2560 3:2 HEVC 50p** oversampled from an APS-C / S35 `4672×3114` readout (~`15.40 ms` theoretical readout) in PAL mode, with native 3:2 playback, 3:2 proxies, and EVF 3:2 Focus Map / tracking frame | [S35 4K 3:2 Guide](features/en/s35-4k-32.md) |
+| **3.5K Open Gate (3:2)** | Captures full-frame 3:2 **3456×2304 HEVC** (50p / 59.94p) with native in-camera 3:2 playback and an **APS-C S35 Shooting** menu/custom-key toggle (`0x0823`, exact `1.50×` `4672×3114` S35 3:2, HUD `3.5K S35`) | [Open Gate Shooting & Playback](features/en/open-gate.md) |
+| **S35 4K 3:2 (50p)** | Records **3840×2560 3:2 HEVC 50p** oversampled from a `5024×3350` (**~`1.395×` crop**) readout (~`16.57 ms` theoretical readout) in PAL mode, with native 3:2 playback, 3:2 proxies, and EVF 3:2 Focus Map / tracking frame | [S35 4K 3:2 Guide](features/en/s35-4k-32.md) |
 | **External USB-C SSD Video sRAW** | Streams 12-bit compressed Bayer (`RDC6`) directly over USB-C to an exFAT SSD in the open **SRAW v3 (`.SRAW`)** container with frame-aligned `.WAV`, per-frame gyro, and per-frame EXIF, paired with **SRAW Studio** | [Video sRAW Guide](features/en/sraw-video.md) · [SRAW Studio](tools/sraw_studio/README_EN.md) |
 | **Full-Frame 3.5K Oversampled HD** | Full-frame 3.5K oversampled **1920×1080 H.264** (50p / 59.94p) combining full-frame FOV with lightweight high-frame-rate delivery | [HD Output Guide](features/en/3k5-hd.md) |
 | **Bad-Pixel Mapping Across All Extended Formats** | Covers all 5 extended formats (including 5.8K `0x0882` 1:1 crop and `0x5002` 2×2 phase-preserving projection), automatically mapping per-body factory & user defect tables to eliminate fixed dark-frame hot pixels | [Dark-Frame Tests & Mapping](features/en/bad-pixels.md) |
-| **Native Custom 3D-LUTs** | Imports `.cube` files (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring split, MP4 embedded LUTs, PPLUT baked output, custom-key toggles, and Base ISO 800 alignment | [Custom LUT Guide](features/en/custom-lut.md) |
+| **Native Custom 3D-LUTs** | Imports `.cube` files (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring split, MP4 embedded LUTs, playback embedded LUT aligned with stock Display LUT switch, PPLUT baked output, custom-key toggles, and Base ISO 800 alignment | [Custom LUT Guide](features/en/custom-lut.md) |
 | **Third-Party E-Mount Lens Protocol Bypass** | Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) by default | [Offline Regression Test](src/cp/tests/test_cp_lens_unfiltered.py) |
 
 > **For Developers**: For AP/CP cross-core protocols, Zero-UXC menu injection, 5.8K / S35 3:2 / `0x5002` SplitEE pipelines, the 6-stage 3:2 Open Gate chain, SRAW v3 binary format & USB-C SSD capture architecture, hardware 17³ VFX MLUTs, and Unicorn/QEMU offline emulation tests, see the **[Core Technical Architecture & Pipeline Guides (docs/technical/)](docs/technical/en/README.md)** (12 guides with Mermaid diagrams) or browse the **[Main-Branch Source Code (src/)](src/README_EN.md)**.
@@ -45,7 +45,8 @@ The table below compares theoretical sensor readout times derived from full acti
 | Stock 1080 HFR | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
 | **Extended 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
 | **Extended 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **Extended S35 4K 3:2** | **15.40 ms** | 50.00 | 3840×2560 | 4672×3114 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **Extended S35 4K 3:2** | **16.57 ms** | 50.00 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **Extended 3.5K S35 3:2** | **15.40 ms** | 59.94 | 3456×2304 | 4672×3114 | `0x0823` | 4.945 µs | — | 16.68 ms |
 | **Extended 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **Extended 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **Extended 3.5K HD** | **11.55 ms** | 59.94 | 1920×1080 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -170,9 +171,9 @@ The script verifies all input and output SHA-256 digests automatically (develope
 
 | Patch Manifest | Output Component | Output SHA-256 | Entries |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `0de401914d89f772c695b72c7d43a0d93c819050fbd19dfaa067018e4f8034b3` | `963` |
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `9a1a0e03906a6a3fe473959603146118177f0b9d0d18ee11c04a80ce959645db` | `1244` |
 
 **Companion On-Camera Video sRAW Plugin (100% Original Open-Source, Built into [patch/raw-rec/](patch/raw-rec/), Auto-Verified & Output by `python patch/apply.py`; Bundle Alongside `appFw.so` in `dev/nflasha15/lib/`)**
 
@@ -267,7 +268,7 @@ a7iv-video-extensions/
 - **Do NLEs open 3.5K Open Gate (`3456×2304`) footage natively?**
   Yes. Clips are standard 10-bit HEVC (H.265) MP4s accompanied by stock `M01.XML` sidecars with `<VideoLayout>` updated to `3456×2304 3:2`, recognized directly by DaVinci Resolve, Premiere Pro, and Final Cut Pro.
 - **How does S35 4K 3:2 (`3840×2560`) differ from 3.5K Open Gate?**
-  `3.5K Open Gate` uses the full-frame 3:2 sensor area (`3504×2336` → `3456×2304`, ~`11.55 ms` theoretical readout). **S35 4K 3:2** is an APS-C / Super 35 cropped 3:2 mode (`4672×3114` → `3840×2560` PAL 50p, ~`15.40 ms` theoretical readout)—not full-frame Open Gate—delivering true 4K horizontal resolution with 3:2 framing headroom for S35/APS-C framing.
+  `3.5K Open Gate` uses the full-frame 3:2 sensor area (`3504×2336` → `3456×2304`, ~`11.55 ms` theoretical readout), and now supports toggling **APS-C S35 Shooting** to switch to exact `1.50×` S35 3:2 (`0x0823`, `4672×3114` → `3456×2304`, ~`15.40 ms`). **S35 4K 3:2** (`0x0822`) reads `5024×3350` (`1.395×` crop) to oversample `3840×2560` PAL 50p (~`16.57 ms`)—not full-frame Open Gate—delivering true 4K horizontal resolution with 3:2 framing headroom.
 - **How do I edit `.SRAW` clips in DaVinci Resolve or Premiere without transcoding to double storage?**
   Use **[SRAW Studio](tools/sraw_studio/README_EN.md)** (with built-in `srawfs`) to mount your `.SRAW` folder as a virtual drive exposing standard **CinemaDNG 1.4 sequences + `.WAV` audio + Gyroflow `.gcsv`**, ready to drag directly into DaVinci Resolve, Premiere Pro, Lightroom, or Gyroflow—or grade, losslessly trim, AI-denoise, and export directly inside SRAW Studio.
 

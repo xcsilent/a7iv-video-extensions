@@ -131,7 +131,7 @@ def run_cases(cases, *, before_case=None, after_case=None, cp_dir=CP,
             wire = bytearray(WIRES["full50"])
             wire[19], wire[9] = tag, 1
             u.mem_write(msg, bytes(wire))
-            put(syms["k60_full_format_desired"], (get(syms["k60_full_format_desired"]) & ~7) + 9)
+            put(syms["k60_full_format_desired"], (get(syms["k60_full_format_desired"]) & ~15) + 17)
             call("k60_full_format_commit", msg)
             put(syms["k60_full_format_snapshot"], get(syms["k60_full_format_desired"]))
             call("k60_stream_select", *select_args)

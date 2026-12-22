@@ -203,8 +203,9 @@ k60_preview_ipl0_words:
     cmp r0,r2
     beq 5f
     movw r2,#0x822
-    cmp r0,r2
-    bne 6f
+    subs r2,r0,r2
+    cmp r2,#1
+    bhi 6f
     push {r1,r2}
     bl k822_ipl0_2_ptr
     pop {r1,r2}

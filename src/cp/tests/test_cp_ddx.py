@@ -77,7 +77,7 @@ class MainlineDdxTests(unittest.TestCase):
 
         # Bind hs4k_state at 0x02680000 (ddx runtime sits at end: state_bytes - 88)
         self.state_va = 0x02680000
-        self.state_bytes = 46344 if self.meta.get('s35_og') else 44888
+        self.state_bytes = 47800 if self.meta.get('s35_35k_og') else (46344 if self.meta.get('s35_og') else 44888)
         self.ddx_va = self.state_va + self.state_bytes - 88
         self.mu.mem_write(self.state_va, bytes(self.state_bytes))
         self.put(self.state_va + 56, self.state_bytes)

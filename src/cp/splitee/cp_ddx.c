@@ -404,18 +404,16 @@ done:
                      scratch_mem, out_mem, total_dma, err, &rt->ctx.ready);
 }
 
-/* 0x0882 & 0x0822 1:1 SplitEE DDX: exact window-local crop from native idx0 (7032x4688).
+/* 0x0882, 0x0822 & 0x0823 1:1 SplitEE DDX: exact window-local crop from native idx0 (7032x4688).
  * Matches Sony factory compiler output for 0x0880 (idx11/12) and 0x0821 (idx22/23)
- * byte-for-byte; private key indices 27/28 (0x0882) & 29/30 (0x0822), attr=0, rm=1. */
+ * byte-for-byte; private key indices 27/28 (0x0882), 29/30 (0x0822), 31/32 (0x0823), attr=0, rm=1. */
 static int request_matches_0882_splitee(const struct k60_ddx_desc *d,
                                         const u8 *info,
                                         const struct k60_ddx_window *w) {
     if (!ddx_req_header_ok(d, info) || info[1] != 0x08u) return -1;
-    u32 slot_base;
-    if (info[0] == 0x82u) slot_base = 0u;
-    else if (info[0] == 0x22u) slot_base = 2u;
-    else return -1;
-    if (w->x < 0 || w->y < 0 || !w->w || !w->h || (w->x & 3) ||
+    u32 m = info[0];
+    u32 slot_base = (m == 0x82u) ? 0u : (m == 0x22u) ? 2u : (m == 0x23u) ? 4u : 8u;
+    if (slot_base > 4u || w->x < 0 || w->y < 0 || !w->w || !w->h || (w->x & 3) ||
         (u32)w->x + w->w > 7032u || (u32)w->y + w->h > 4688u)
         return -1;
     return (int)(slot_base + (info[4] - 1u));
@@ -488,7 +486,7 @@ static __attribute__((noinline)) void k58_ddx_try_select(struct k60_ddx_desc *d,
     if (st != K60_DDX_STATE_READY) return;
     if (s->win.x != w->x || s->win.y != w->y || s->win.w != w->w || s->win.h != w->h)
         return;
-    /* private key indices 27/28 (0x0882) & 29/30 (0x0822) */
+    /* private key indices 27/28 (0x0882), 29/30 (0x0822), 31/32 (0x0823) */
     ddx_fill_desc(d, 27u + slot_idx, s->table, 0u, (u16)w->x, (u16)w->y, w->w, w->h, 1u);
     __atomic_fetch_add(&rt->select_hits, 1u, __ATOMIC_RELAXED);
 }
@@ -535,7 +533,7 @@ void k60_ddx_invalidate_obj(u32 obj) {
     struct k58_ddx_runtime *rt58 = k58_ddx_runtime_ptr();
     if (rt58) {
         __atomic_fetch_add(&rt58->inval_epoch, 1u, __ATOMIC_SEQ_CST);
-        for (u32 i = 0; i < 4u; i++)
+        for (u32 i = 0; i < 6u; i++)
             ddx_lockout_if_active(&rt58->side[i].build_state);
     }
     __asm__ volatile("dmb sy" ::: "memory");

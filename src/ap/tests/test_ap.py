@@ -347,7 +347,8 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     STOP = 0x0901F000
     mu.mem_write(STOP, struct.pack('<I', 0xD503201F))
 
-    mkdir_calls, sent_uipc, sent_infra, dmm_loads, uipc_cur, seq_tok = [], [], [], [], [0x09004000], [0x1234]
+    mkdir_calls, sent_uipc, sent_infra, sent_bb, dmm_loads, uipc_cur, seq_tok = [], [], [], [], [], [0x09004000], [0x1234]
+    bb_reply_err = [0]
     load_handle = 0x8454
     load_size = 48128
     dmm_opens = []
@@ -389,6 +390,18 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             uc.reg_write(UC_ARM64_REG_X0, seq_tok[0])
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr == 0x37279DC:
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x37258D4:  # debug log printf (used by 0x35B6E80 on error)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x35B8AB4:  # ap_InfraWrapperBb_SendAndWaitCmpI(qid, req, req_sz, rep, rep_sz)
+            assert (uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF) == 0x92840747
+            req_sz = uc.reg_read(UC_ARM64_REG_W2)
+            rep_sz = uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF
+            assert rep_sz == 12
+            sent_bb.append(bytes(uc.mem_read(uc.reg_read(UC_ARM64_REG_X1), req_sz)))
+            uc.mem_write(uc.reg_read(UC_ARM64_REG_X3), struct.pack('<3I', 0, 0, bb_reply_err[0]))
+            uc.reg_write(UC_ARM64_REG_X0, 0)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr == 0x35ED6E0:
             assert (uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF) == 0x90030001
@@ -781,6 +794,110 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     set_model(shoot_mode=3, log_sh=1, gamut=0, pp=0, display_lut=0, still_movie_sw=1, direct_rec=1)
     cases.append('photo_and_direct_rec_log_disabled_verified')
 
+    # Playback embedded-LUT & Display LUT alignment (A7C II mechanism on A7M4 InfraBB 0x200D/0x0162,0x0165,0x0166)
+    # 2a) sequence_lut_memory_alloc (0x321C5A0): idempotent DMM 0x62A open on cold boot straight into Playback
+    mu.mem_write(0x08A8B0FC, bytes(4))
+    dmm_opens.clear()
+    assert run64(0x321C5A0) == 1 and len(dmm_opens) == 1
+    assert run64(0x321C5A0) == 1 and len(dmm_opens) == 1  # idempotent when already open
+
+    # 2b) video_set_base_setting (0x35BF0D4, API 51) -> 0x200D/0x0162 (12 B SetLut {0, en, en, en})
+    # A7M4 mode_t (0x3489E00): 3=Rec Movie, 4=Still Playback (incl. MP4 preview), 5/6=Movie Playback
+    for disp_lut, sw, smode, sys_mode, exp_en in (
+        (0, 1, 4, 12, 1),  # Still Playback browsing MP4 + Display LUT ON (live memdbg repro!)
+        (0, 0, 4, 11, 1),  # Still Playback + Display LUT ON
+        (1, 1, 4, 12, 0),  # Still Playback browsing MP4 + Display LUT OFF
+        (0, 1, 5, 12, 1),  # Movie Playback (5) + Display LUT ON
+        (0, 0, 5, 11, 1),  # Movie Playback (5) sys=11 + Display LUT ON
+        (0, 1, 6, 12, 1),  # Movie Playback (6) + Display LUT ON
+        (1, 1, 5, 12, 0),  # Movie Playback + Display LUT OFF
+        (1, 0, 5, 11, 0),  # Still Playback + Display LUT OFF
+        (0, 1, 3,  4, 1),  # Movie Shooting + Display LUT ON
+        (0, 0, 0,  1, 0),  # Photo Shooting + Display LUT ON -> OFF
+        (0, 0, 2,  1, 0),  # Rec Still (2) + Display LUT ON -> OFF
+        (0, 1, 4, 10, 0),  # Playback (4) non-11/12 sys_mode -> OFF
+        (0, 1, 5, 10, 0),  # Playback (5) non-11/12 sys_mode -> OFF
+    ):
+        sent_bb.clear()
+        bb_reply_err[0] = 0
+        mu.mem_write(A1, struct.pack('<4I', disp_lut, sw, smode, sys_mode))
+        mu.mem_write(A2, struct.pack('<I', 0xDEAD))
+        run64(0x35BF0D4, A1, A2)
+        assert len(sent_bb) == 1 and len(sent_bb[0]) == 12
+        assert struct.unpack('<HHHH4B', sent_bb[0]) == (0x200D, 0x0162, 12, 0x8001, 0, exp_en, exp_en, exp_en)
+        assert struct.unpack('<I', mu.mem_read(A2, 4))[0] == 0
+    # Verify real ROM sub_35B6E80 error mapping (reply[2]=1 -> 109)
+    bb_reply_err[0] = 1
+    mu.mem_write(A1, struct.pack('<4I', 0, 1, 5, 12))
+    run64(0x35BF0D4, A1, A2)
+    assert struct.unpack('<I', mu.mem_read(A2, 4))[0] == 109
+    bb_reply_err[0] = 0
+
+    # 2c) video_set_disp_lut_procam (0x35BF0E4, API 53) -> auto-init 0x0166 once + 0x0165 (20 B SetLookname)
+    # Failed 0x0166 MUST NOT latch g_lut_isp_state[0]=1 so next call retries cleanly
+    mu.mem_write(0x08F5FFD0, bytes(4))  # g_lut_isp_state[0] = 0 (boot state)
+    set_model(gamut=0)                  # SG3.Cine -> 0x0166 gamut=1
+    bb_reply_err[0] = 1
+    sent_bb.clear()
+    mu.mem_write(A1, struct.pack('<7I', 1, 0, 0, 0, 0, 0, 0))  # s709
+    run64(0x35BF0E4, A1, A2)
+    assert len(sent_bb) == 2 and struct.unpack('<I', mu.mem_read(0x08F5FFD0, 4))[0] == 0
+    bb_reply_err[0] = 0
+    sent_bb.clear()
+    run64(0x35BF0E4, A1, A2)
+    assert len(sent_bb) == 2 and struct.unpack('<I', mu.mem_read(0x08F5FFD0, 4))[0] == 1
+    assert struct.unpack('<HHHH2B', sent_bb[0]) == (0x200D, 0x0166, 10, 0x8001, 1, 0)
+    assert struct.unpack('<HHHH2BHII', sent_bb[1]) == (0x200D, 0x0165, 20, 0x8001, 0, 3, 0, 0, 0)
+    # Subsequent calls MUST NOT re-send 0x0166; test presets, HQ (48124/48128/tuple -> 48124),
+    # non-HQ SD-card 48000 -> 48000, uninitialized non-zero a1[4] ignored when a1[2]!=0, and fallback
+    for a1_vals, exp_cat, exp_name, exp_h, exp_sz in (
+        ((0, 0, 0, 0, 0, 0, 0),                   0, 1, 0,      0),      # S-Log3 THRU
+        ((2, 0, 0, 0, 0, 0, 0),                   0, 2, 0,      0),      # 709(800%)
+        ((3, 0x8454, 0, 0, 48000, 48000, 124),    1, 0, 0x8454, 48124),  # Embedded/User HQ tuple -> 48124
+        ((18, 0x8454, 48124, 0, 0, 0, 0),         1, 0, 0x8454, 48124),  # HQ 48124 -> 48124
+        ((3, 0x8454, 48128, 0, 0xDEADBEEF, 0, 0), 1, 0, 0x8454, 48124),  # Real HQ 0xBC00 + stale a1[4] -> 48124
+        ((3, 0x8454, 48000, 0, 0xCAFEBABE, 0, 0), 1, 0, 0x8454, 48000),  # SD-card non-HQ 48000 + stale a1[4] -> 48000
+        ((3, 0x8454, 0, 0, 48000, 0, 0),          0, 1, 0,      0),      # Incomplete HQ tuple -> THRU
+        ((3, 0, 0, 0, 0, 0, 0),                   0, 1, 0,      0),      # Missing .cube fallback -> THRU
+        ((3, 0x8454, 1234, 0, 0, 0, 0),           0, 1, 0,      0),      # Invalid size fallback -> THRU
+    ):
+        sent_bb.clear()
+        mu.mem_write(A1, struct.pack('<7I', *a1_vals))
+        run64(0x35BF0E4, A1, A2)
+        assert len(sent_bb) == 1 and len(sent_bb[0]) == 20
+        assert struct.unpack('<HHHH2BHII', sent_bb[0]) == (
+            0x200D, 0x0165, 20, 0x8001, exp_cat, exp_name, 0, exp_h, exp_sz
+        )
+    # NULL a1/a2 defensive checks
+    sent_bb.clear()
+    mu.mem_write(A2, struct.pack('<I', 0xDEAD))
+    run64(0x35BF0E4, 0, A2)
+    assert sent_bb == [] and struct.unpack('<I', mu.mem_read(A2, 4))[0] == 0
+    run64(0x35BF0D4, 0, 0)
+    assert len(sent_bb) == 1 and struct.unpack('<HHHH4B', sent_bb[0]) == (0x200D, 0x0162, 12, 0x8001, 0, 0, 0, 0)
+
+    # 2d) video_set_lookname_procam (0x35BF0F4, API 55) -> 0x200D/0x0166 (10 B SetInputGamut)
+    for in_gamut, exp_wire in ((0, 1), (1, 0)):
+        sent_bb.clear()
+        mu.mem_write(0x08F5FFD0, bytes(4))
+        mu.mem_write(A1, struct.pack('<I', in_gamut))
+        run64(0x35BF0F4, A1, A2)
+        assert len(sent_bb) == 1 and struct.unpack('<HHHH2B', sent_bb[0]) == (0x200D, 0x0166, 10, 0x8001, exp_wire, 0)
+        assert struct.unpack('<I', mu.mem_read(0x08F5FFD0, 4))[0] == 1
+    # Failed 0x0166 via API 55 MUST NOT latch g_lut_isp_state[0]
+    mu.mem_write(0x08F5FFD0, bytes(4))
+    bb_reply_err[0] = 1
+    mu.mem_write(A1, struct.pack('<I', 0))
+    run64(0x35BF0F4, A1, A2)
+    assert struct.unpack('<I', mu.mem_read(0x08F5FFD0, 4))[0] == 0
+    bb_reply_err[0] = 0
+    sent_bb.clear()
+    mu.mem_write(A1, struct.pack('<I', 2))
+    mu.mem_write(A2, struct.pack('<I', 0xDEAD))
+    run64(0x35BF0F4, A1, A2)
+    assert sent_bb == [] and struct.unpack('<I', mu.mem_read(A2, 4))[0] == 0
+    cases.append('playback_lut_infrabb_and_dmm_alloc_verified')
+
     # Verify 33 option-row gates + User1 index 3
     assert len(lut['menu_opt_col19']) == 33
     enabled_sel = [
@@ -902,12 +1019,87 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     run64(0x359F2CC, REQ, stop=0x359F2D0)
     assert struct.unpack('<8I', mu.mem_read(REQ, 32)) == (77, 1, 1, 1, 0, 0, 0, 0)
     mu.mem_write(0x08F60008, struct.pack('<II', 2, 2))
-    # Movie mode S35 lock: OFF (2) for sel=1..5, ON (0) for S35 4K 3:2 (sel=6, PAL)
+    # Movie mode S35 behavior:
+    # - sel=1 (4K Full) / sel=3 (3.5K HD): OFF (2) & restricted (1)
+    # - sel=2 (3.5K OG): UNLOCKED (restr=0, item restr 571/572/573 -> ext_not_restricted=0);
+    #   s35_og_val (0=Off, 1=On, 2=Auto) toggles 0xA7 (0x5002 FF) <-> 0xA5 (0x0823 S35 1.50x)
+    # - sel=6 (S35 4K 3:2, PAL): ON (0) & restricted (1)
     mu.mem_write(0x08002E68, struct.pack('<I', 5))  # movie mode
-    assert run64(0x1C7B2F4) == 2   # ext_s35_value -> OFF (2) for sel=2
-    assert run64(0x1C7B214) == 1   # ext_s35_restr -> restricted (1)
+    mu.mem_write(0x08F60004, struct.pack('<I', 0))  # s35_og_val = 0 (Off)
+    mu.mem_write(0x08F60008, struct.pack('<II', 1, 1))
+    assert run64(0x1C7B2F4) == 2   # ext_s35_value -> OFF (2) for sel=1
+    assert run64(0x1C7B214) == 1   # ext_s35_restr -> restricted (1) for sel=1
     run64(0x1CA21DC)               # ext_s35_set -> no-op return
-    run64(0x1CD2FD8)               # ext_s35_action -> no-op return
+    run64(0x1CD2FD8)               # ext_s35_action -> no-op return for sel=1
+    # sel=2 (3.5K OG): unlocked S35 menu + wire tag 0xA7/0xA5 + custom-key toggle 0x1BA2D98
+    for ridx in (571, 572, 573):
+        assert run64(0x1C9F054, x0=ridx) == 0x1C9F058, ('s35_restr_sel1_passthrough', ridx)
+    mu.mem_write(0x08F60008, struct.pack('<II', 2, 2))
+    assert run64(0x1C7B214) == 0   # ext_s35_restr -> unlocked (0) for sel=2
+    assert run64(0x1C7B2F4) == 2   # s35_og_val=0 -> OFF (2)
+    for ridx in (571, 572, 573):
+        cb_va = run64(0x1C9F054, x0=ridx)
+        assert cb_va == ext['symbols']['ext_not_restricted'] and run64(cb_va) == 0, (ridx, hex(cb_va))
+    # Photo mode (exp=0) even with sel=2 must fall through to native restriction for 571..573
+    mu.mem_write(0x08002E68, struct.pack('<I', 0))
+    for ridx in (571, 572, 573):
+        assert run64(0x1C9F054, x0=ridx) == 0x1C9F058, ('s35_restr_photo_passthrough', ridx)
+    mu.mem_write(0x08002E68, struct.pack('<I', 5))
+    # Stub ext_save_sidecar/ext_enqueue_apsc/ext_enqueue_movie_format/ext_notify_prop to test ext_s35_action & toggle
+    s35_stubs = (ext['symbols']['ext_save_sidecar'], 0x24F1014, 0x24EF9BC, 0x256C714)
+    s35_saved = {va: bytes(mu.mem_read(va, 4)) for va in s35_stubs}
+    for stub_va in s35_stubs:
+        mu.mem_write(stub_va, struct.pack('<I', 0xD65F03C0))  # RET
+    run64(0x1CD2FD8, x0=633)  # menu click On (633) -> s35_og_val=1
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 1
+    assert run64(0x1C7B2F4) == 0   # ext_s35_value -> ON (0)
+    mu.mem_write(REQ, struct.pack('<8I', 99, 4, 2, 20, 1, 0, 0x4C4C4655, 0))
+    mu.mem_write(FP, bytes(0x60))
+    mu.reg_write(UC_ARM64_REG_X19, REQ); mu.reg_write(UC_ARM64_REG_X29, FP)
+    run64(0x35F8DF8, stop=0x35F8DFC)
+    assert mu.mem_read(FP + 0x4B, 1)[0] == 0xA5  # 0x0823 S35 3.5K 3:2
+    # Invalid menu item args (including 0 and 999) MUST be safe no-ops
+    for bad_arg in (0, 632, 636, 999):
+        run64(0x1CD2FD8, x0=bad_arg)
+        assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 1, ('bad_s35_arg', bad_arg)
+    run64(0x1CD2FD8, x0=634)  # menu click Auto (634) -> s35_og_val=2 (acts as FF)
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 2
+    assert run64(0x1C7B2F4) == 1   # ext_s35_value -> AUTO (1)
+    mu.mem_write(FP, bytes(0x60))
+    mu.reg_write(UC_ARM64_REG_X19, REQ); mu.reg_write(UC_ARM64_REG_X29, FP)
+    run64(0x35F8DF8, stop=0x35F8DFC)
+    assert mu.mem_read(FP + 0x4B, 1)[0] == 0xA7  # Auto falls back to FF 0x5002
+    run64(0x1CD2FD8, x0=635)  # menu click Off (635) -> s35_og_val=0
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 0
+    assert run64(0x1C7B2F4) == 2   # ext_s35_value -> OFF (2)
+    mu.mem_write(FP, bytes(0x60))
+    mu.reg_write(UC_ARM64_REG_X19, REQ); mu.reg_write(UC_ARM64_REG_X29, FP)
+    run64(0x35F8DF8, stop=0x35F8DFC)
+    assert mu.mem_read(FP + 0x4B, 1)[0] == 0xA7
+    # Custom-key toggle at 0x1BA2D98: Off(0) -> On(1) -> Off(0), branching to 0x1BA2E48
+    run64(0x1BA2D98, stop=0x1BA2E48)
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 1
+    run64(0x1BA2D98, stop=0x1BA2E48)
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 0
+    # Custom-key toggle in non-sel=2 extended mode (sel=1) branches cleanly to 0x1BA2DF0
+    mu.mem_write(0x08F60008, struct.pack('<II', 1, 1))
+    run64(0x1BA2D98, stop=0x1BA2DF0)
+    assert struct.unpack('<I', mu.mem_read(0x08F60004, 4))[0] == 0
+    # Custom-key toggle native fallthrough (Still / Direct-Rec / S&Q / native sel=0) -> 0x1BA2D9C with x0==x19
+    for sw_v, dr_v, exp_v, sel_v in ((0, 1, 5, 2), (1, 0, 5, 2), (1, 1, 12, 2), (1, 1, 5, 0)):
+        mu.mem_write(0x08002328, struct.pack('<I', sw_v))
+        mu.mem_write(0x07FE28D8, struct.pack('<I', dr_v))
+        mu.mem_write(0x08002E68, struct.pack('<I', exp_v))
+        mu.mem_write(0x08F60008, struct.pack('<II', sel_v, sel_v))
+        mu.reg_write(UC_ARM64_REG_X19, 0xCAFEBABE12340000)
+        run64(0x1BA2D98, stop=0x1BA2D9C)
+        assert mu.reg_read(UC_ARM64_REG_X0) == 0xCAFEBABE12340000, (sw_v, dr_v, exp_v, sel_v)
+    mu.mem_write(0x08002328, struct.pack('<I', 1))
+    mu.mem_write(0x07FE28D8, struct.pack('<I', 1))
+    mu.mem_write(0x08002E68, struct.pack('<I', 5))
+    # Restore stubs
+    for stub_va, orig_b in s35_saved.items():
+        mu.mem_write(stub_va, orig_b)
     # sel=6 (S35 4K 3:2, PAL): menu displays ON (0) & stays restricted, while wire still sends Full Frame to CP
     mu.mem_write(0x08003548, struct.pack('<I', 1))  # PAL
     mu.mem_write(0x07FEAF48, struct.pack('<I', 1))  # 50p
@@ -1303,7 +1495,7 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         (0x0200FFFA, '3.5K>4K\nFF'),
         (0x0200FFFB, 'XAVC HS\n3.5K OG'),
         (0x0200FFFC, '3.5K>HD\nFF'),
-    ) + (((0x0200FFFD, '5.8K>4K\n1.2x'), (0x0200FFFE, '5.8K>HD\n1.2x')) if ext.get('hs58k') else ()) + (((0x0200FFFF, '4.7K>4K\nS35 OG'),) if ext.get('rows', 0) >= 7 else ())
+    ) + (((0x0200FFFD, '5.8K>4K\n1.2x'), (0x0200FFFE, '5.8K>HD\n1.2x')) if ext.get('hs58k') else ()) + (((0x0200FFFF, '5K>4K\nS35 3:2'),) if ext.get('rows', 0) >= 7 else ())
     set_text_calls.clear(); set_id_calls.clear()
     for sid, _ in m1_sids:
         run64(0x18C4C38, 0, sid, stop=0x18C4C3C)

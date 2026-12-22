@@ -457,9 +457,13 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
             ee_intermediate=[3840,2160], outputs=[[3840,2160],[1920,1080]],
             fps=50, standard='PAL'),
         's35_og': dict(mode='0x0822', catalog_index=31, tags=[0xAB],
-            sensor_scan=[4672,3114], receiver=[4672,3114], y_orig=778,
+            sensor_scan=[5024,3350], receiver=[5024,3350], x_orig=992, y_orig=660,
             ee_intermediate=[4336,2890], outputs=[[3840,2560]],
             fps=50, standard='PAL'),
+        's35_35k_og': dict(mode='0x0823', catalog_index=32, tags=[0xA5],
+            sensor_scan=[4672,3114], receiver=[4672,3114], x_orig=1168, y_orig=778,
+            ee_intermediate=[4336,2890], outputs=[[3456,2304]],
+            fps=[50, 60], standard='PAL/NTSC'),
     }
     if event_trace:
         manifest['cp_event_trace'] = {

@@ -73,7 +73,7 @@ def verify_image(directory):
     def publish(tag,pal=1):
         wire=bytearray(WIRES['full50']); wire[19]=tag; wire[9]=pal
         u.mem_write(msg,bytes(wire))
-        put(syms['k60_full_format_desired'],(get(syms['k60_full_format_desired'])&~7)+9)
+        put(syms['k60_full_format_desired'],(get(syms['k60_full_format_desired'])&~15)+17)
         call('k60_full_format_commit',msg)
         put(syms['k60_full_format_snapshot'],get(syms['k60_full_format_desired']))
     # PAL guard; the original S35 dispatcher still owns ordinary/NTSC messages.

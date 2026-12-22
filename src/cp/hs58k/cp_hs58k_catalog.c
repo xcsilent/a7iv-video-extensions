@@ -30,13 +30,13 @@ static const uint8_t k58_strides[11] = {20, 28, 14, 28, 12, 24, 24, 38, 38, 16, 
 #define zero cp_zero
 
 static __attribute__((noinline,section(".text.rc_prepare")))
-void k58_build_zaf_sgc(uint32_t *w, uint32_t z, uint32_t e, uint32_t h, uint32_t is_822) {
-    /* Clone 624 B from stock 0x0880 (0xC12A40) or 0x0821 (0xC127D0) ZafSgcTable and
-     * patch exact (Z, E, H, A) words verified against 0x0880, 0x0821 & 0xA000. */
-    copy(w, (const void *)(is_822 ? 0xc127d0u : 0xc12a40u), 624u);
-    uint32_t w0 = is_822 ? 0x09e0u : 0x0dc0u;
-    uint32_t w14 = is_822 ? 0x09e0u : 0x0dbcu;
-    uint32_t vb = is_822 ? 316u : 440u;
+void k58_build_zaf_sgc(uint32_t *w, uint32_t z, uint32_t e, uint32_t h, uint32_t s35_a) {
+    /* Clone 624 B from stock 0x0880 (0xC12A40, s35_a==0) or 0x0821 (0xC127D0, s35_a!=0)
+     * ZafSgcTable and patch exact (Z, E, H, A) words verified against 0x0880, 0x0821 & 0xA000. */
+    copy(w, (const void *)(s35_a ? 0xc127d0u : 0xc12a40u), 624u);
+    uint32_t w0 = s35_a ? 0x09e0u : 0x0dc0u;
+    uint32_t w14 = s35_a ? 0x09e0u : 0x0dbcu;
+    uint32_t vb = s35_a ? 316u : 440u;
     uint32_t z3 = z + 3u, z23 = z + 23u;
     uint32_t vb_z3 = z3 | (vb << 16);
     uint32_t z23_635 = z23 | (635u << 16);
@@ -44,13 +44,13 @@ void k58_build_zaf_sgc(uint32_t *w, uint32_t z, uint32_t e, uint32_t h, uint32_t
     w[0x00cu / 4u] = w0 | (z << 16);
     w[0x014u / 4u] = w14 | (z << 16);
     w[0x034u / 4u] = e | (w0 << 16);
-    w[0x038u / 4u] = z | ((is_822 ? 496u : 2u) << 16);
+    w[0x038u / 4u] = z | ((s35_a ? 496u : 2u) << 16);
     w[0x03cu / 4u] = e | (w14 << 16);
     w[0x040u / 4u] = z;
     w[0x0a4u / 4u] = z + 25u;
-    w[0x0b4u / 4u] = (is_822 ? 3114u : 3240u) + z + 102u;
+    w[0x0b4u / 4u] = (s35_a ? s35_a : 3240u) + z + 102u;
     w[0x0c8u / 4u] = 24u | ((z + 85u) << 16);
-    if (!is_822) {
+    if (!s35_a) {
         /* E3 N635/Z73 session 154304. Keep FF vertical halves. */
         w[0x088u / 4u] = 640u;
         w[0x08cu / 4u] = 635u | (635u << 16);
@@ -76,23 +76,49 @@ static __attribute__((noinline)) void k58_clone_row(struct k58_catalog *out, uin
     }
 }
 
-static void k822_apply_row31(struct k58_catalog *out) {
-    /* Clone row 31 (0x0822 S35 3:2 4672x3114) from immutable stock row 23 (0x0821),
-     * preserving both NTSC (view[11]) and PAL (view[12]) stock SGC H=356 timing. */
-    k58_clone_row(out, K822_INDEX, 23u);
-    uint16_t *f5 = (uint16_t *)(uintptr_t)(out->view[5] + K822_INDEX * 20u);
-    f5[3] = 778u;
-    f5[9] = 16u;
-    uint16_t *f8 = (uint16_t *)(uintptr_t)(out->view[8] + K822_INDEX * 14u);
-    f8[4] = 778u;
-    f8[6] = 787u; /* 16*48 + 19 */
-    uint16_t *primary = (uint16_t *)(uintptr_t)(out->view[13] + K822_INDEX * 38u);
-    primary[13] = 3114u;
-    uint16_t *secondary = (uint16_t *)(uintptr_t)(out->view[14] + K822_INDEX * 38u);
-    secondary[13] = 65u;
-    uint16_t *derived = (uint16_t *)(uintptr_t)(out->view[17] + K822_INDEX * 18u);
-    derived[4] = 43u;
-    derived[8] = 1599u;
+struct k82x_spec {
+    uint16_t w, h, y_orig, e;
+};
+
+static const struct k82x_spec k82x_specs[3] = {
+    /* [0]=0x0882 (5760x3240), [1]=0x0822 (5024x3350, 1.395x), [2]=0x0823 (4672x3114, 1.50x) */
+    {5760u, 3240u, 0u, 0u},
+    {5024u, 3350u, 660u, 14u},
+    {4672u, 3114u, 778u, 16u},
+};
+
+static __attribute__((noinline, section(".text.k58_hooks")))
+void k82x_apply_row(struct k58_catalog *out, uint32_t k, const struct k82x_spec *s) {
+    /* Clone S35 3:2 row (k=0 -> 0x0822 idx31, k=1 -> 0x0823 idx32) from stock row 23 (0x0821),
+     * deriving pad/x_orig/z/r19/drv8 & building ZafSgcTable + IPL0_2 in one loop body. */
+    uint32_t idx = K822_INDEX + k;
+    uint32_t pad = (5048u - s->w) >> 1;
+    uint32_t x_orig = 980u + pad;
+    uint32_t r10 = 49u - s->e;
+    uint32_t z = 2u * r10 - 1u;
+    k58_clone_row(out, idx, 23u);
+    uint16_t *f5 = (uint16_t *)(uintptr_t)(out->view[5] + idx * 20u);
+    f5[2] = (uint16_t)x_orig;
+    f5[3] = s->y_orig;
+    f5[9] = s->e;
+    uint16_t *f8 = (uint16_t *)(uintptr_t)(out->view[8] + idx * 14u);
+    f8[3] = (uint16_t)x_orig;
+    f8[4] = s->y_orig;
+    f8[6] = (uint16_t)(s->e * 48u + 19u);
+    uint16_t *primary = (uint16_t *)(uintptr_t)(out->view[13] + idx * 38u);
+    primary[2] = (uint16_t)pad;
+    primary[4] = s->w;
+    primary[6] = (uint16_t)pad;
+    primary[13] = s->h;
+    uint16_t *secondary = (uint16_t *)(uintptr_t)(out->view[14] + idx * 38u);
+    secondary[13] = (uint16_t)z;
+    uint16_t *derived = (uint16_t *)(uintptr_t)(out->view[17] + idx * 18u);
+    derived[4] = (uint16_t)(r10 + 10u);
+    derived[8] = (uint16_t)(1356u + ((s->h - 2628u) >> 1));
+    struct k82x_aux *aux = &out->s35[k];
+    k58_build_zaf_sgc(aux->zaf_sgc, z, s->e, 356u, s->h);
+    copy(aux->ipl0_2, (const void *)0xbf50b4u, sizeof(aux->ipl0_2));
+    aux->ipl0_2[0] = ((uint32_t)s->y_orig << 16) | 0x0101u;
 }
 /* The published table is immutable until reboot. Do not rewrite a buffer
  * for which an asynchronous CamCore consumer may already hold a pointer. */
@@ -189,12 +215,13 @@ __attribute__((noinline, section(".text.k58_hooks"))) uint32_t k58_catalog_build
     const uint32_t *keys = (const uint32_t *)(uintptr_t)stock[2];
     if (keys[9] != 0x880 || keys[23] != 0x821) return 3;
     for (uint32_t i = 0; i < 30; ++i)
-        if (keys[i] == K58_MODE || keys[i] == K822_MODE) return 3;
+        if (keys[i] == K58_MODE || keys[i] == K822_MODE || keys[i] == K823_MODE) return 3;
     zero(out, sizeof(*out));
     copy(out->view, stock, sizeof(out->view));
     copy(out->keys, keys, 30 * sizeof(*keys));
     out->keys[K58_INDEX] = K58_MODE;
     out->keys[K822_INDEX] = K822_MODE;
+    out->keys[K823_INDEX] = K823_MODE;
     copy(out->requests, (const void *)(uintptr_t)stock[4], 30 * K58_REQUEST_BYTES);
     uint32_t used = 0;
     for (uint32_t i = 0; i < sizeof(k58_fields); ++i) {
@@ -208,21 +235,18 @@ __attribute__((noinline, section(".text.k58_hooks"))) uint32_t k58_catalog_build
         used += K58_COUNT * stride;
     }
     if (k58_apply_row30(out, left)) return 1;
-    k822_apply_row31(out);
-    k58_build_zaf_sgc(out->zaf_sgc_table_822, 65u, 16u, 356u, 1u);
-    copy(out->ipl0_2_822, (const void *)0xbf50b4u, sizeof(out->ipl0_2_822));
-    out->ipl0_2_822[0] = 0x030a0101u;
+    for (uint32_t k = 0; k < 2u; ++k)
+        k82x_apply_row(out, k, &k82x_specs[k + 1u]);
     out->view[2] = (uint32_t)(uintptr_t)out->keys;
     out->view[4] = (uint32_t)(uintptr_t)out->requests;
     out->view[1] = K58_COUNT;
     return 0;
 }
 
-static __attribute__((section(".text.k58_hooks"))) uint32_t k58_rebuild_request(struct k58_catalog *out, uint8_t *controller) {
+static __attribute__((noinline, section(".text.k58_hooks"))) uint32_t k58_rebuild_request(struct k58_catalog *out, uint8_t *controller) {
     uint8_t auxiliary[K58_REQUEST_BYTES] __attribute__((aligned(4)));
     typedef uint32_t (*build)(void *, const void *, const void *, uint32_t, void *, void *);
-    static const uint16_t expect[2][3] = {{K58_MODE, 5760u, 3240u}, {K822_MODE, 4672u, 3114u}};
-    for (uint32_t k = 0; k < 2u; ++k) {
+    for (uint32_t k = 0; k < 3u; ++k) {
         uint32_t idx = K58_INDEX + k;
         uint32_t tslot = k ? (11u + (out->view[3] & 1u)) : 12u;
         zero(auxiliary, sizeof(auxiliary));
@@ -230,9 +254,9 @@ static __attribute__((section(".text.k58_hooks"))) uint32_t k58_rebuild_request(
             (const void *)(uintptr_t)(out->view[tslot] + idx * 24u), idx,
             out->requests[idx], auxiliary);
         const uint8_t *req = out->requests[idx];
-        if (*(const uint32_t *)(req + 0x20) != expect[k][0] ||
-            *(const uint16_t *)(req + 0x50) != expect[k][1] ||
-            *(const uint16_t *)(req + 0x62) != expect[k][2])
+        if (*(const uint32_t *)(req + 0x20) != out->keys[idx] ||
+            *(const uint16_t *)(req + 0x50) != k82x_specs[k].w ||
+            *(const uint16_t *)(req + 0x62) != k82x_specs[k].h)
             return 7;
     }
     return 0;
@@ -269,14 +293,17 @@ __attribute__((section(".text.k58_hooks"))) uint32_t k58_stage_bytes(void *self,
         ((void (*)(void *, uint32_t))0x89aa87u)(self, index);
         return 0;
     }
-    if (index != K58_INDEX && index != K822_INDEX) return 1;
-    static const uint16_t addresses[10] = {1, 4, 5, 6, 7, 8, 9, 14, 16, 25};
+    if (index != K58_INDEX && index != K822_INDEX && index != K823_INDEX) return 1;
+    static const uint8_t addresses[10] = {1, 4, 5, 6, 7, 8, 9, 14, 16, 25};
     uint8_t values[10];
     uint32_t col = 14u;
-    if (index == K822_INDEX) {
-        /* 0x0822 (S35 3:2 4672x3114): stock col 14 + exact 7-byte delta (Z=65, E=16). */
-        static const uint8_t k822_vals[10] = {0x15u, 1u, 5u, 0x5bu, 3u, 0x1fu, 6u, 0x10u, 0x21u, 0x2bu};
-        copy(values, k822_vals, 10u);
+    if (index == K822_INDEX || index == K823_INDEX) {
+        /* 0x0822 (5024x3350, 1.395x, Z=69/E=14) & 0x0823 (4672x3114, 1.50x, Z=65/E=16). */
+        static const uint8_t k82x_vals[2][10] = {
+            {0x15u, 1u, 5u, 0xe5u, 2u, 0x95u, 6u, 0x0eu, 0x23u, 0x2du},
+            {0x15u, 1u, 5u, 0x5bu, 3u, 0x1fu, 6u, 0x10u, 0x21u, 0x2bu},
+        };
+        copy(values, k82x_vals[index - K822_INDEX], 10u);
     } else {
         const volatile uint32_t *tune = k58_tune;
         uint32_t flags = tune[4];

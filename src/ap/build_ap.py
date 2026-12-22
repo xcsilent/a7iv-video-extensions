@@ -1,9 +1,9 @@
-"""Build clean Zero-8K AP (Official 6.02 appFw.so + Custom LUT + 6-Profile Extended Format + libmpr.so 3.5K/S35 4K OG).
+"""Build clean Zero-8K AP (Official 6.02 appFw.so + Custom LUT + 6-Profile Extended Format + libmpr.so 3.5K OG / S35 4K 3:2).
 
 Zero retired-8K (format=5) hooks, zero UXC file modifications, zero added .rela.dyn.
 Outputs:
-  - <output>/lib/appFw.so   (Official 6.02 + Custom LUT + Extended Format 0xA6..0xAB + AV-CAM.BIN auto-patch)
-  - <output>/lib/libmpr.so  (Official 6.02 + PH1.p_memsz 0x164A40 + 3.5K/S35 4K OG recording & playback patches)
+  - <output>/lib/appFw.so   (Official 6.02 + Custom LUT + Extended Format 0xA5..0xAB + AV-CAM.BIN auto-patch)
+  - <output>/lib/libmpr.so  (Official 6.02 + PH1.p_memsz 0x164A40 + 3.5K OG / S35 4K 3:2 recording & playback patches)
   - <output>/manifest.json
 """
 
@@ -71,12 +71,17 @@ LUT_HOOKS_VA, LUT_HOOKS_MAX = 0x313B3CC, 0x9C
 LUT_BULK_VA,  LUT_BULK_MAX  = 0x313B83C, 0x80
 LUT_LIVE_VA,  LUT_LIVE_MAX  = 0x3137FE0, 0x7C
 LUT_DISP_VA,  LUT_DISP_MAX  = 0x3158610, 0x48
+LUT_PB_VA,    LUT_PB_MAX    = 0x315A9A4, 0x2A4
 LUT_ISP_BSS_VA              = 0x8F5FFD0  # 16 B owned tail BSS in PT_LOAD[1]
 
 STUB_SET_DISPLAY_LUT_VA = 0x35E7A60
 STUB_SET_LUT_PARAM_VA   = 0x35E7A68
 STUB_APPLY_LUT_VA       = 0x35E7A70
 STUB_SET_USER_LUT_VA    = 0x35E7A78
+STUB_BB_SET_LUT_VA      = 0x35BF0D4
+STUB_BB_SET_LOOKNAME_VA = 0x35BF0E4
+STUB_BB_SET_GAMUT_VA    = 0x35BF0F4
+SEQ_LUT_MEM_ALLOC_VA    = 0x321C5A0
 PP_CLAMP_CALL_VA        = 0x35F4A60
 PP_CLAMP4063_CALL_VA    = 0x35EE5B0
 PP_TRACE_CALL_VA        = 0x35F4A74
@@ -313,6 +318,7 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
         ('lut_bulk',  LUT_BULK_VA,  LUT_BULK_MAX),
         ('lut_live',  LUT_LIVE_VA,  LUT_LIVE_MAX),
         ('lut_disp',  LUT_DISP_VA,  LUT_DISP_MAX),
+        ('lut_pb',    LUT_PB_VA,    LUT_PB_MAX),
     )
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
@@ -329,6 +335,8 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'ap_bulk4063_detail   = 0x35ed960;\n'
             'ap_dmm62a_open       = 0x313a1b8;\n'
             'ap_send_lut_dmm      = 0x3503930;\n'
+            'ap_bb_send_wait      = 0x35b8ab4;\n'
+            'ap_bb_map_status     = 0x35b6e80;\n'
             'dword_8A8B0FC        = 0x8a8b0fc;\n'
             'dword_8A8B114        = 0x8a8b114;\n'
             'qword_8A8B100        = 0x8a8b100;\n'
@@ -384,6 +392,10 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'ap_dro_hook': syms['ap_dro_hook'],
             'ap_bulk4063_hook': syms['ap_bulk4063_hook'],
             'ap_bulk4063_post_lut': syms['ap_bulk4063_post_lut'],
+            'ap_lut_mem_alloc': syms['ap_lut_mem_alloc'],
+            'ap_bb_set_lut': syms['ap_bb_set_lut'],
+            'ap_bb_set_gamut': syms['ap_bb_set_gamut'],
+            'ap_bb_set_lookname': syms['ap_bb_set_lookname'],
         }
 
 
@@ -540,6 +552,7 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
         ('lut_bulk',  LUT_BULK_VA,  'fd7bbda9fd030091'),
         ('lut_live',  LUT_LIVE_VA,  'fd7bbda9fd030091'),
         ('lut_disp',  LUT_DISP_VA,  'fd7bbaa9fd030091'),
+        ('lut_pb',    LUT_PB_VA,    'ffc306d1fd7bbaa9'),
     )
     for name, va, exp_b8 in slot_specs:
         off = va2off(va)
@@ -554,15 +567,25 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
     stub_pre = bytes.fromhex('3f0000b9c0035fd6')
     hooks = {}
     for hname, sva, dst_va in (
-        ('SetDisplayLut', STUB_SET_DISPLAY_LUT_VA, lut_syms['ap_lut_apply']),
-        ('SetLutParam',   STUB_SET_LUT_PARAM_VA,   lut_syms['ap_lut_set_param']),
-        ('ApplyLut',      STUB_APPLY_LUT_VA,       lut_syms['ap_lut_apply']),
-        ('SetUserLut',    STUB_SET_USER_LUT_VA,    lut_syms['ap_lut_set_user']),
+        ('SetDisplayLut',  STUB_SET_DISPLAY_LUT_VA, lut_syms['ap_lut_apply']),
+        ('SetLutParam',    STUB_SET_LUT_PARAM_VA,   lut_syms['ap_lut_set_param']),
+        ('ApplyLut',       STUB_APPLY_LUT_VA,       lut_syms['ap_lut_apply']),
+        ('SetUserLut',     STUB_SET_USER_LUT_VA,    lut_syms['ap_lut_set_user']),
+        ('BbSetLut',       STUB_BB_SET_LUT_VA,      lut_syms['ap_bb_set_lut']),
+        ('BbSetLookname',  STUB_BB_SET_LOOKNAME_VA, lut_syms['ap_bb_set_lookname']),
+        ('BbSetGamut',     STUB_BB_SET_GAMUT_VA,    lut_syms['ap_bb_set_gamut']),
     ):
         soff = va2off(sva)
         assert image[soff:soff + 8] == stub_pre, hname
         image[soff:soff + 8] = struct.pack('<2I', encode_b(sva, dst_va), 0xD503201F)
         hooks[hname] = {'stub_va': hex(sva), 'target_va': hex(dst_va)}
+
+    mem_alloc_off = va2off(SEQ_LUT_MEM_ALLOC_VA)
+    assert image[mem_alloc_off:mem_alloc_off + 8] == bytes.fromhex('fd7bbfa980138052'), 'SeqLutMemAlloc'
+    image[mem_alloc_off:mem_alloc_off + 8] = struct.pack(
+        '<2I', encode_b(SEQ_LUT_MEM_ALLOC_VA, lut_syms['ap_lut_mem_alloc']), 0xD503201F
+    )
+    hooks['SeqLutMemAlloc'] = {'stub_va': hex(SEQ_LUT_MEM_ALLOC_VA), 'target_va': hex(lut_syms['ap_lut_mem_alloc'])}
 
     for hname, call_va, exp_hex, dst_va in (
         ('PPClamp',      PP_CLAMP_CALL_VA,      '000440b9', pp_clamp_va),
@@ -590,7 +613,7 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
 
 
 def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes, dict]:
-    """Install clean Zero-8K Extended Format + 6-profile (4K60/3.5K OG/FHD/5.8K/S35 4K OG) CP/MPR/AV-CAM hooks."""
+    """Install clean Zero-8K Extended Format + 6-profile (4K60/3.5K OG/FHD/5.8K/S35 4K 3:2) CP/MPR/AV-CAM hooks."""
     elf = ELFFile(BytesIO(raw))
     loads = [s for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
     ext_wire_va = (loads[0]['p_filesz'] + 15) & ~15
@@ -615,6 +638,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_native_shd_rate=0x1C361D0,
         ext_request=0x26D43FC, ext_request_rate=0x264E0B4, ext_service=0x7FC7C20,
         ext_enqueue_movie_format=0x24EF9BC, ext_enqueue_apsc=0x24F1014,
+        ext_notify_prop=0x256C714,
         ext_current_menu_id_ptr=0x28F18F0,
         ext_native_restriction=0x1C9F058,
         ext_native_page_restr=0x1C83604, ext_native_item_restr=0x1C8378C,
@@ -654,6 +678,9 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_native_s35_restr_continue=0x1C7B218,
         ext_native_s35_set_continue=0x1CA21E0,
         ext_native_s35_action_continue=0x1CD2FDC,
+        ext_native_s35_toggle_continue=0x1BA2D9C,
+        ext_native_s35_toggle_done=0x1BA2E48,
+        ext_native_s35_toggle_ret=0x1BA2DF0,
         ext_format_value=0x7FEAED0, ext_exposure_mode=0x8002E68,
         ext_direct_rec=0x7FE28D8, ext_still_movie_switch=0x8002328,
         ext_video_standard=0x8003548, ext_lang_value=0x7FF05A0,
@@ -767,6 +794,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         (0x1C7B214, 0xA9BD7BFD, 'ext_s35_restr', False),
         (0x1CA21DC, 0xA9B97BFD, 'ext_s35_set', False),
         (0x1CD2FD8, 0xA9BD7BFD, 'ext_s35_action', False),
+        (0x1BA2D98, 0xAA1303E0, 'ext_s35_toggle', False),
         (0x361E568, encode_bl(0x361E568, 0x17185E0), 'ext_set_movie_rec_param', True),
         (0x361E65C, encode_bl(0x361E65C, 0x17185E0), 'ext_set_movie_rec_param', True),
         (0x35BD250, 0xB9401260, 'ext_vdt_proxy_pin_fmt', False),
@@ -817,6 +845,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         hs58k_profiles=dict(hs4k=dict(name='XAVC HS 5.8K>4K 1.2x', tag=0xA9, native_format=6),
                             shd=dict(name='XAVC S 5.8K>HD 1.2x', tag=0xAA, native_format=8)),
         s35_og_profile=dict(name='XAVC HS 4K 3:2 S35', tag=0xAB, native_format=6, width=3840, height=2560, mode='0x0822'),
+        s35_35k_og_profile=dict(name='XAVC HS 3.5K OG (APS-C S35=On)', tag=0xA5, native_format=6, width=3456, height=2304, mode='0x0823'),
         restriction_callback=4231,
         hooks=len(hooks),
         raw_plugin=raw_plugin,

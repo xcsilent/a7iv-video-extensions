@@ -15,8 +15,8 @@ k60_full_format_begin:
     mrs r2,apsr
     ldr r0,=k60_full_format_desired
     ldr r3,[r0]
-    bic r3,r3,#7
-    add r3,r3,#9
+    bic r3,r3,#15
+    add r3,r3,#17
     str r3,[r0]
     dmb ish
     strd r1,r5,[r8,#0x28]
@@ -54,9 +54,9 @@ k60_full_format_copy:
     cmp r5,r6
     it ne
     movne r5,#0
-    and r6,r5,#7
+    and r6,r5,#15
     sub r6,r6,#2
-    cmp r6,#5
+    cmp r6,#6
     it hi
     movhi r5,#0
     dmb ish

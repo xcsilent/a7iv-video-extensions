@@ -5,7 +5,7 @@
 > [!NOTE]
 > Hardware-verified with full Unicorn / QEMU regression (`CP .text 87.5%`, `.stream 89.6%`, **zero new ROM hooks**), and included in the current public `patch/*.json` and [src/](../../../src/README_EN.md).
 
-This guide documents how **S35 4K 3:2 (`XAVC HS 4K 3:2 S35`, mode `0x0822`, token `0xAB`)** builds a **`4672×3114` → `4336×2890` SplitEE → `3840×2560` PAL 50p** pipeline on top of stock S35 timing (`0x0821`), while also fixing **EVF 3:2 Focus Map and Tracking Frame layout** for both `3.5K OG` and `S35 4K 3:2`.
+This guide documents how **S35 4K 3:2 (`XAVC HS 4K 3:2 S35`, `0x0822`, `5024×3350` 1.395× → `3840×2560` PAL 50p, token `0xAB`)** and **3.5K S35 3:2 (`0x0823`, `4672×3114` exact 1.50× → `3456×2304` PAL 50p / NTSC 60p, token `0xA5`)** extend the private catalog to **33 entries (Row 31 / Row 32)** on top of stock S35 timing (`0x0821`, `H=356 / 4.945 µs`), alongside **EVF 3:2 Focus Map/Tracking Frame auto-layout** and the `3.5K OG` APS-C S35 toggle.
 
 ---
 

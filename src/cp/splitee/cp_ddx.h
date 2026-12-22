@@ -76,11 +76,11 @@ struct k58_ddx_runtime {
     uint32_t select_hits;
     uint32_t last_err;
     uint32_t reserved;
-    struct k58_ddx_side side[4]; /* [0..1]=0x0882 L/R, [2..3]=0x0822 L/R */
+    struct k58_ddx_side side[6]; /* [0..1]=0x0882, [2..3]=0x0822, [4..5]=0x0823 */
 };
 
 _Static_assert(sizeof(struct k58_ddx_side) == 48u, "5.8K DDX side ABI");
-_Static_assert(sizeof(struct k58_ddx_runtime) == 208u, "1:1 SplitEE DDX runtime ABI");
+_Static_assert(sizeof(struct k58_ddx_runtime) == 304u, "1:1 SplitEE DDX runtime ABI");
 
 struct k58_ddx_runtime *k58_ddx_runtime_ptr(void);
 

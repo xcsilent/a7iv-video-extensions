@@ -51,7 +51,7 @@ enum {
 
 typedef struct {
     u32 ready;
-    u32 reserved_pad; /* Keeps selected@+8, preference@+12 ABI invariant */
+    u32 s35_og_val; /* 3.5K OG APS-C S35 toggle: 0=Off(FF,UI=2), 1=On(0x0823,UI=0), 2=Auto(FF,UI=1) */
     u32 selected;
     u32 preference;
     u64 mpr_og_flag; /* Cached volatile u32* (mpr_base + 0x45EE80), 0 if unverified */
@@ -59,7 +59,8 @@ typedef struct {
     u64 rows[ROW_COUNT][16];
 } State;
 
-_Static_assert(__builtin_offsetof(State, selected) == 8 &&
+_Static_assert(__builtin_offsetof(State, s35_og_val) == 4 &&
+               __builtin_offsetof(State, selected) == 8 &&
                __builtin_offsetof(State, preference) == 12 &&
                sizeof(State) <= 0xF00,
                "State layout / BSS capacity (must stay below ext_raw_bridge @ +0xF00)");
@@ -118,6 +119,7 @@ extern void ext_request_rate(void *, u32) H;  /* 0x264E0B4 */
 extern void ext_stage_hd_rate(u32) H, ext_stage_hs_rate(u32) H;
 extern void ext_enqueue_movie_format(const u32 *) H; /* 0x24EF9BC */
 extern void ext_enqueue_apsc(const u32 *) H;         /* 0x24F1014 */
+extern void ext_notify_prop(u32) H;                  /* 0x256C714 */
 extern const u32 *ext_current_menu_id_ptr(void) H;   /* 0x28F18F0 */
 extern void *ext_dlopen(const char *, int) H;   /* 0x1716310 */
 extern void *ext_dlsym(void *, const char *) H; /* 0x17166A0 */
@@ -323,8 +325,14 @@ INIT void ext_load_sidecar(void) {
         u32 buf[2] = {0, 0};
         long size = ext_read(fd, buf, 5);
         ext_close(fd);
-        if (size == 4 && buf[0] < ROW_COUNT)
-            ext_state.preference = buf[0];
+        if (size == 4) {
+            u32 sel = buf[0] & 0xFFU;
+            u32 s35 = buf[0] >> 8;
+            if (sel < ROW_COUNT && s35 <= 2U) {
+                ext_state.preference = sel;
+                ext_state.s35_og_val = s35;
+            }
+        }
     }
     /* Pre-patch AV-CAM.BIN at boot so 3.5K OG playback works immediately after cold boot
      * in BOTH Movie and Photo dial modes (skipping only when ext_restore_profile below will patch it). */
@@ -335,9 +343,10 @@ INIT void ext_load_sidecar(void) {
 }
 
 INIT void ext_save_sidecar(u32 val) {
+    u32 packed = (val & 0xFFU) | ((ext_state.s35_og_val & 0xFFU) << 8);
     int fd = ext_open("/log/ext_fmt.tmp", 0x241, 0600);
     if (fd < 0) return;
-    int ok = ext_write(fd, &val, 4) == 4;
+    int ok = ext_write(fd, &packed, 4) == 4;
     if (ok) ok = ext_fsync(fd) == 0;
     if (ext_close(fd)) ok = 0;
     if (ok) ext_rename("/log/ext_fmt.tmp", "/log/ext_fmt.bin");
@@ -346,6 +355,7 @@ INIT void ext_save_sidecar(u32 val) {
 /* ---------- Menu callbacks ---------- */
 INIT u32 ext_available(void) { return 1U; }
 INIT u32 ext_always_blocked(void) { return 1U; }
+WIRE u32 ext_not_restricted(void) { return 0U; }
 INIT u32 ext_58k_hs_restr(void) {
     return !(ext_video_standard & 1U) || ext_native_item_restr();
 }
@@ -585,6 +595,21 @@ WIRE void ext_before_set_movie_rec_param(unsigned char *rec_param) {
     if (old != sel && movie) ext_resync_cp(1U);
 }
 
+/* Apply APS-C S35 toggle for XAVC HS 3.5K OG (sel==2 -> 0x0823 S35 3:2 1.50x):
+ * arg = 633(On->1), 634(Auto->2), 635(Off->0), or 1(custom-key toggle 1<->0). */
+WIRE void ext_s35_apply(u32 arg) {
+    u32 v = ext_state.s35_og_val;
+    if (arg == 1U) v = (v == 1U) ? 0U : 1U;
+    else if (arg - 633U <= 2U) v = (arg == 635U) ? 0U : (arg - 632U);
+    else return;
+    if (v != ext_state.s35_og_val) {
+        ext_state.s35_og_val = v;
+        ext_resync_cp(1U);
+        ext_notify_prop(1450U);
+        ext_save_sidecar(ext_state.preference);
+    }
+}
+
 /* ---------- Assembly glue (callbacks section) ---------- */
 __asm__(".section .text.ext_callbacks,\"ax\"\n"
         /* 0x1C9F054: private restriction 4231 -> XAVC HS 4K item restriction;
@@ -603,23 +628,25 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "add w1,w1,1\ncmp w0,w1\nb.eq 8f\n"
         "mov w1,4231\ncmp w0,w1\nb.eq 1f\n"
 #endif
-        "cmp w0,117\nb.eq 4f\n"
+        "cmp w0,117\nb.eq .Lrestr_mov\n"
+        "sub w1,w0,571\ncmp w1,2\nb.ls .Lrestr_mov\n"
         "sub w1,w0,131\ncmp w1,4\nb.hi 2f\n"
-        "adrp x1,ext_exposure_mode\nldr w1,[x1,:lo12:ext_exposure_mode]\n"
+        ".Lrestr_mov: adrp x1,ext_exposure_mode\nldr w1,[x1,:lo12:ext_exposure_mode]\n"
         "cmp w1,15\nb.eq 5f\nsub w1,w1,5\ncmp w1,4\nb.hi 2f\n"
         "5: adrp x1,ext_state\nldr w1,[x1,:lo12:ext_state+8]\n"
+        "cmp w0,117\nb.eq 4f\n"
+        "cmp w0,571\nb.hs .Lrestr_s35\n"
         "cmp w1,5\nb.eq 6f\n"
         "cmp w1,3\nb.ne 2f\n"
         "b 6f\n"
-        "4: adrp x1,ext_exposure_mode\nldr w1,[x1,:lo12:ext_exposure_mode]\n"
-        "cmp w1,15\nb.eq 3f\nsub w1,w1,5\ncmp w1,4\nb.hi 2f\n"
-        "3: adrp x1,ext_state\nldr w1,[x1,:lo12:ext_state+8]\n"
-        "cmp w1,4\nb.eq 6f\n"
+        "4: cmp w1,4\nb.eq 6f\n"
         "cmp w1,6\nb.eq 6f\n"
         "sub w1,w1,1\ncmp w1,1\nb.hi 2f\n"
         "6: adrp x0,ext_always_blocked\nadd x0,x0,:lo12:ext_always_blocked\nret\n"
         "7: adrp x0,ext_58k_hs_restr\nadd x0,x0,:lo12:ext_58k_hs_restr\nret\n"
         "8: adrp x0,ext_58k_hd_restr\nadd x0,x0,:lo12:ext_58k_hd_restr\nret\n"
+        ".Lrestr_s35: cmp w1,2\nb.ne 2f\n"
+        "adrp x0,ext_not_restricted\nadd x0,x0,:lo12:ext_not_restricted\nret\n"
         "2: b ext_native_restriction\n"
         "1: adrp x0,ext_native_item_restr\nadd x0,x0,:lo12:ext_native_item_restr\nret\n"
 
@@ -648,7 +675,7 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         ".Lext_s35og: .asciz \"XAVC HS 4K 3:2 S35\"\n"
         ".Lm1_58k4k: .asciz \"5.8K>4K\\n1.2x\"\n"
         ".Lm1_58khd: .asciz \"5.8K>HD\\n1.2x\"\n"
-        ".Lm1_s35og: .asciz \"4.7K>4K\\nS35 OG\"\n"
+        ".Lm1_s35og: .asciz \"5K>4K\\nS35 3:2\"\n"
         ".Lext_full: .asciz \"XAVC HS 3.5K>4K FF\"\n"
         ".Lext_og: .asciz \"XAVC HS 3.5K OG\"\n"
         ".Lext_fhd: .asciz \"XAVC S 3.5K>HD FF\"\n"
@@ -696,15 +723,20 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "adrp x3,ext_format_value\nldr w3,[x3,:lo12:ext_format_value]\n"
         "tbnz w4,7,1f\ncmp w3,6\nb.eq 2f\nb 3f\n"
         "1: cmp w3,8\nb.ne 3f\n"
-        "2: and w4,w4,0x7f\nadr x3,.Lhud_tbl\nadd x3,x3,w4,uxtw\nret\n"
+        "2: and w4,w4,0x7f\nadr x3,.Lhud_tbl\nadd x3,x3,w4,uxtw\n"
+        "cmp w4,.Lhud_og-.Lhud_tbl\nb.ne 9f\n"
+        "adrp x4,ext_state\nldr w4,[x4,:lo12:ext_state+4]\n"
+        "cmp w4,1\nb.ne 9f\n"
+        "adr x3,.Lhud_ogs35\nret\n"
         "3: mov x3,x21\n9: ret\n"
         ".Lhud_tbl: .byte .Lhud_full-.Lhud_tbl,.Lhud_og-.Lhud_tbl,(.Lhud_fhd-.Lhud_tbl)|0x80"
         ",.Lhud_58uhd-.Lhud_tbl,(.Lhud_58hd-.Lhud_tbl)|0x80,.Lhud_s35og-.Lhud_tbl\n"
         ".Lhud_58hd: .asciz \"HD 5.8K\"\n"
         ".Lhud_58uhd: .asciz \"4K 5.8K\"\n"
-        ".Lhud_s35og: .asciz \"4K OG S35\"\n"
+        ".Lhud_s35og: .asciz \"4K 3:2 S35\"\n"
         ".Lhud_full: .asciz \"4K FULL\"\n"
         ".Lhud_og: .asciz \"3.5K OG\"\n"
+        ".Lhud_ogs35: .asciz \"3.5K S35\"\n"
         ".Lhud_fhd: .asciz \"HD 3.5K\"\n"
         ".balign 4\n"
         ".section .text.ext_callbacks,\"ax\"\n"
@@ -831,13 +863,15 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "ldp x0,x1,[sp,16]\nldp x29,x30,[sp],32\n"
         "stp x29,x30,[sp,-0x20]!\nb ext_native_format_wrapper_continue\n"
 
-        /* 0x35F8DF8: write 0xA6..0xAB into message[19] (FP+0x4B). */
+        /* 0x35F8DF8: write 0xA5..0xAB into message[19] (FP+0x4B);
+         * sel==2 (3.5K OG) emits 0xA5 (0x0823 S35 1.50x) when s35_og_val==1, else 0xA7 (0x5002 FF). */
         ".global ext_format_wire\n.hidden ext_format_wire\next_format_wire:\n"
         "ldr w8,[x19,4]\ncmp w8,4\nb.ne 1f\n"
         "ldr w8,[x19,0x18]\nmov w9,0x4655\nmovk w9,0x4c4c,lsl 16\ncmp w8,w9\nb.ne 1f\n"
-        "adrp x8,ext_state\nldr w8,[x8,:lo12:ext_state+8]\n"
-        "sub w9,w8,1\ncmp w9,5\nb.hi 1f\n"
-        "add w8,w8,0xa5\nstrb w8,[x29,0x4b]\n"
+        "adrp x8,ext_state\nadd x8,x8,:lo12:ext_state\nldp w9,w8,[x8,4]\n"
+        "cmp w8,2\nb.ne 3f\ncmp w9,1\nb.ne 3f\nmov w8,0xa5\nb 2f\n"
+        "3: sub w9,w8,1\ncmp w9,5\nb.hi 1f\nadd w8,w8,0xa5\n"
+        "2: strb w8,[x29,0x4b]\n"
         "1: ldrh w0,[x29,0x3a]\nb ext_native_format_wire_continue\n"
 
         /* 0x35E5474: force Full Frame (w0=2) in APS-C wire while extended active. */
@@ -856,17 +890,32 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "cbz w9,1f\nmov w0,0\n"
         "1: b ext_native_frame_size_wire_continue\n"
 
-        /* 4 Super35 menu callbacks & OG proxy/AF-window hooks.
-         * Value enum (page 0x5915F88): 0=On (S35 3:2, sel==6), 1=Auto, 2=Off (sel==1..5). */
+        /* 4 Super35 menu callbacks, custom-key toggle & OG proxy/AF-window hooks.
+         * Value enum (page 0x5915F88): 0=On (sel==6 or sel==2&s35==1), 1=Auto (sel==2&s35==2), 2=Off. */
+        ".section .text.ext_callbacks,\"ax\"\n"
         ".global ext_s35_value\n.hidden ext_s35_value\next_s35_value:\n"
         "str x30,[sp,-16]!\nbl ext_active_movie\nldr x30,[sp],16\n"
-        "cbz w0,1f\ncmp w0,6\nmov w0,2\ncsel w0,wzr,w0,eq\nret\n"
+        "cbz w0,1f\ncmp w0,6\nb.eq 3f\ncmp w0,2\nb.ne 2f\n"
+        "adrp x0,ext_state\nldr w0,[x0,:lo12:ext_state+4]\n"
+        "subs w0,w0,1\nb.hs 4f\n"
+        "2: mov w0,2\n4: ret\n"
+        "3: mov w0,0\nret\n"
         "1: stp x29,x30,[sp,-0x30]!\nb ext_native_s35_value_continue\n"
 
+        ".section .text.ext_wire,\"ax\"\n"
         ".global ext_s35_restr\n.hidden ext_s35_restr\next_s35_restr:\n"
         "str x30,[sp,-16]!\nbl ext_active_movie\nldr x30,[sp],16\n"
-        "cbz w0,1f\nmov w0,1\nret\n"
+        "cbz w0,1f\ncmp w0,2\ncset w0,ne\nret\n"
         "1: stp x29,x30,[sp,-0x30]!\nb ext_native_s35_restr_continue\n"
+
+        /* 0x1BA2D98 (master_input_eventgp_TOGGLE_screen_screengp_Enlarge_controller,
+         * post-rec/lock guards): custom-key APS-C/S35 toggle for 3.5K OG (sel==2). */
+        ".section .text.ext_bb,\"ax\"\n"
+        ".global ext_s35_toggle\n.hidden ext_s35_toggle\next_s35_toggle:\n"
+        "bl ext_active_movie\ncbz w0,1f\ncmp w0,2\nb.ne 2f\n"
+        "mov w0,1\nbl ext_s35_apply\nb ext_native_s35_toggle_done\n"
+        "1: mov x0,x19\nb ext_native_s35_toggle_continue\n"
+        "2: b ext_native_s35_toggle_ret\n"
 
         ".section .text.ext_raw_ui,\"ax\"\n"
         ".global ext_s35_set\n.hidden ext_s35_set\next_s35_set:\n"
@@ -875,7 +924,8 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
 
         ".global ext_s35_action\n.hidden ext_s35_action\next_s35_action:\n"
         "stp x0,x30,[sp,-16]!\nbl ext_active_movie\nmov w9,w0\nldp x0,x30,[sp],16\n"
-        "cbnz w9,1f\nstp x29,x30,[sp,-0x30]!\nb ext_native_s35_action_continue\n1: ret\n"
+        "cbz w9,1f\ncmp w9,2\nb.ne 2f\nb ext_s35_apply\n"
+        "1: stp x29,x30,[sp,-0x30]!\nb ext_native_s35_action_continue\n2: ret\n"
 
         /* 0x361E568 / 0x361E65C: before mpr::SetMovieRecParam(x0) */
         ".section .text.ext_wire,\"ax\"\n"
@@ -884,7 +934,7 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "ldp x0,x30,[sp],16\nb ext_native_set_movie_rec_param\n"
 
         /* 0x35BD250: infra_vdt_set_output_pin_format_param case 3 (VDT_OUT_YC_PIN_PROXY = 0x303).
-         * When 3.5K OG (sel==2) or S35 4K OG (sel==6) is active:
+         * When 3.5K OG (sel==2) or S35 4K 3:2 (sel==6) is active:
          *   a1[4]==0 (HEVC Proxy): 1920x1080 -> 1728x1152 (3:2)
          *   a1[4]==1 (AVC Proxy):  1280x720  -> 1152x768  (3:2) */
         ".section .text.ext_raw_ui,\"ax\"\n"
@@ -907,7 +957,7 @@ __asm__(".section .text.ext_callbacks,\"ax\"\n"
         "2: b ext_native_vdt_proxy_continue\n"
 
         /* 0x18B7C08 (BL sub_183C8E0 in view_mp_af_window::send_to_mp_distributor):
-         * During 3.5K OG (sel==2) or S35 4K OG (sel==6), set s[+0x270] = 1 (CP sub_5A4152)
+         * During 3.5K OG (sel==2) or S35 4K 3:2 (sel==6), set s[+0x270] = 1 (CP sub_5A4152)
          * so CP cpActAfWindow::sub_128438 skips its strict 16:9 (0,38,640,404) +-5px assertion. */
         ".section .text.ext_wire,\"ax\"\n"
         ".global ext_af_window_send\n.hidden ext_af_window_send\next_af_window_send:\n"

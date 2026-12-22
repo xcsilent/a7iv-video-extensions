@@ -34,7 +34,8 @@
  *   - 0x313B83C..0x313B8BC (0x80 B): .text.lut_bulk  (ap_bulk4063_post_lut, ap_lut_set_param)
  *   - 0x3137FE0..0x313805C (0x7C B): .text.lut_live  (sync_log_isp)
  *   - 0x3158610..0x3158658 (0x48 B): .text.lut_disp  (resolve_live_apply_mode)
- *   - 0x8F5FFD0..0x8F5FFE0 (16 B):   g_lut_isp_state ([2]=sent_on, owned tail BSS in PT_LOAD[1])
+ *   - 0x315A9A4..0x315AC48 (0x2A4 B):.text.lut_pb    (ap_lut_mem_alloc, send_bb_lut, ap_bb_set_lut, ap_bb_set_gamut, ap_bb_set_lookname)
+ *   - 0x8F5FFD0..0x8F5FFE0 (16 B):   g_lut_isp_state ([0]=bb_gamut_init, [2]=sent_on, owned tail BSS in PT_LOAD[1])
  */
 #include <stdint.h>
 #include "lut_uipc_abi.h"
@@ -52,6 +53,8 @@ extern s32  ap_infra_exec_wait(u32 dest, const void *cmd, u64 cmd_sz, u32 api_id
 extern void ap_bulk4063_detail(const u32 *input, u32 *status) __attribute__((visibility("hidden")));
 extern u32  ap_dmm62a_open(void) __attribute__((visibility("hidden")));
 extern u32  ap_send_lut_dmm(u32 sel, u32 exist, u32 *out_h, u32 *out_sz) __attribute__((visibility("hidden")));
+extern void ap_bb_send_wait(u32 qid, const void *req, u32 req_sz, void *rep, u32 rep_sz) __attribute__((visibility("hidden")));
+extern u32  ap_bb_map_status(u32 raw) __attribute__((visibility("hidden")));
 
 extern volatile u32 dword_8A8B0FC __attribute__((visibility("hidden")));
 extern volatile u32 dword_8A8B114 __attribute__((visibility("hidden")));
@@ -73,12 +76,13 @@ extern volatile u32 g_iso_max          __attribute__((visibility("hidden"))); /*
 extern volatile u32 g_exist_user_lut[] __attribute__((visibility("hidden"))); /* 0x806A250: u32[16] */
 extern volatile u32 g_user_lut_gamut[] __attribute__((visibility("hidden"))); /* 0x806C3E8: u32[16] (1=SG3.Cine, 0=SG3) */
 extern volatile u32 g_pplut_link[]     __attribute__((visibility("hidden"))); /* 0x806CF78: 4 slots, stride 0x38 (14 u32) */
-/* Owned 4 x u32 zero-initialized BSS at 0x8F5FFD0: [2]=sent_on ([0,1,3] reserved) */
+/* Owned 4 x u32 zero-initialized BSS at 0x8F5FFD0: [0]=bb_gamut_init, [2]=sent_on ([1,3] reserved) */
 extern volatile u32 g_lut_isp_state[4] __attribute__((visibility("hidden")));
 
 #define MLUT_REMOTE_QID A7M4_MLUT_AP_REMOTE_QID
 #define MLUT_CTL_MAGIC  A7M4_MLUT_CTL_MAGIC
 #define INFRA_CP_DEST   0x90030001u
+#define INFRA_BB_QID    0x92840747u
 
 __attribute__((section(".text.lut_main"), noinline))
 static void send_lut_words(u32 op, const u32 *src, u32 count, u32 *a2) {
@@ -430,4 +434,85 @@ void ap_lut_set_param(const u32 *a1, u32 *a2) {
         ap_lut_apply(a1, 0);
     }
     send_lut_words(1u, a1, n, a2);
+}
+
+/* Hook at 0x321C5A0 (sequence_lut_memory_alloc::run, sid=450):
+ * Ensure DMM 0x62A is open on cold boot straight into Playback. */
+__attribute__((section(".text.lut_pb")))
+u32 ap_lut_mem_alloc(void) {
+    ensure_dmm62a();
+    return (dword_8A8B0FC && dword_8A8B114) ? 1u : 0u;
+}
+
+__attribute__((section(".text.lut_pb"), noinline))
+static u32 send_bb_lut(u32 cmd_id, u32 req_sz, u32 w2, u32 w3, u32 w4, u32 *a2) {
+    u32 req[5];
+    u32 rep[3] = { 0u, 0u, 0u };
+    req[0] = (cmd_id << 16) | 0x200Du;
+    req[1] = 0x80010000u | req_sz;
+    req[2] = w2;
+    req[3] = w3;
+    req[4] = w4;
+    ap_bb_send_wait(INFRA_BB_QID, req, req_sz, rep, 12u);
+    u32 st = ap_bb_map_status(rep[2]);
+    if (a2)
+        *a2 = st;
+    return st;
+}
+
+/* Hook at 0x35BF0D4 (video_set_base_setting, API 51) -> A7M4 CP 0x200D/0x0162 (12 B SetLut).
+ * Aligns with stock A7C II 0x34EBABC mapped to A7M4 mode_t (0x3489E00: 3=Rec Movie,
+ * 4=Still Playback incl. MP4 preview, 5/6=Movie Playback) && system_mode in {11,12}. */
+__attribute__((section(".text.lut_pb")))
+void ap_bb_set_lut(const u32 *a1, u32 *a2) {
+    u32 en = (a1 && a1[0] == 0u &&
+              (a1[2] == 3u || ((a1[2] - 4u) <= 2u && (a1[3] - 11u) <= 1u))) ? 1u : 0u;
+    (void)send_bb_lut(0x0162u, 12u, en ? 0x01010100u : 0u, 0u, 0u, a2);
+}
+
+/* Hook at 0x35BF0F4 (video_set_lookname_procam, API 55) -> A7M4 CP 0x200D/0x0166 (10 B SetInputGamut).
+ * Aligns with stock A7C II 0x34EBC5C: a1[0]==0 -> SG3.Cine(1), a1[0]==1 -> SG3(0). */
+__attribute__((section(".text.lut_pb")))
+void ap_bb_set_gamut(const u32 *a1, u32 *a2) {
+    if (!a1 || a1[0] > 1u) {
+        if (a2)
+            *a2 = 0u;
+        return;
+    }
+    if (send_bb_lut(0x0166u, 10u, a1[0] ^ 1u, 0u, 0u, a2) == 0u)
+        g_lut_isp_state[0] = 1u;
+}
+
+/* Hook at 0x35BF0E4 (video_set_disp_lut_procam, API 53) -> A7M4 CP 0x200D/0x0165 (20 B SetLookname).
+ * Ensures CP AsyncData+1528 (InputGamut, boot=2) is initialized via 0x0166 before first 0x0165.
+ * Distinguishes HQ User LUT (has 124B L3D_REG tail -> send sz=48124) from non-HQ SD-card 48000B
+ * .cube (no 124B tail -> send sz=48000) while never reading uninitialized a1[4..6] when a1[2]!=0. */
+__attribute__((section(".text.lut_pb")))
+void ap_bb_set_lookname(const u32 *a1, u32 *a2) {
+    if (!a1) {
+        if (a2)
+            *a2 = 0u;
+        return;
+    }
+    if (!g_lut_isp_state[0] &&
+        send_bb_lut(0x0166u, 10u, resolve_rec_gamut() == 0u ? 1u : 0u, 0u, 0u, 0) == 0u)
+        g_lut_isp_state[0] = 1u;
+    u32 cat_name = 0x0100u; /* cat=0, name=1 (S-Log3 THRU) */
+    u32 handle = 0u, sz = 0u;
+    u32 sel = a1[0];
+    if (sel == 1u) {
+        cat_name = 0x0300u; /* cat=0, name=3 (s709) */
+    } else if (sel == 2u) {
+        cat_name = 0x0200u; /* cat=0, name=2 (709-800%) */
+    } else if (sel >= 3u && a1[1] != 0u) {
+        u32 sz2 = a1[2];
+        u32 is_hq = (sz2 == 48124u || sz2 == 48128u ||
+                     (sz2 == 0u && a1[4] == 48000u && a1[5] == 48000u && a1[6] == 124u));
+        if (is_hq || sz2 == 48000u) {
+            cat_name = 0x0001u; /* cat=1 (User LUT), name=0 */
+            handle = a1[1];
+            sz = is_hq ? 48124u : 48000u;
+        }
+    }
+    (void)send_bb_lut(0x0165u, 20u, cat_name, handle, sz, a2);
 }

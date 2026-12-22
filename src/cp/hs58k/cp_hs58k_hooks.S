@@ -15,9 +15,10 @@ k58_main_descriptor_bridge:
     it eq
     moveq.w r1,#0x880
     movw r2,#0x822
-    cmp r1,r2
-    it eq
-    moveq.w r1,#0x821
+    subs r2,r1,r2
+    cmp r2,#1
+    it ls
+    movls.w r1,#0x821
     movw r2,#0x5020
     ldr pc,=0x25598f
 .size k58_main_descriptor_bridge,.-k58_main_descriptor_bridge
@@ -31,15 +32,16 @@ k58_defaults_bridge:
     it eq
     moveq.w r0,#0x880
     movw r1,#0x822
-    cmp r0,r1
-    it eq
-    moveq.w r0,#0x821
+    subs r1,r0,r1
+    cmp r1,#1
+    it ls
+    movls.w r0,#0x821
     movw r1,#0x5020
     ldr pc,=0x2562e9
 .size k58_defaults_bridge,.-k58_defaults_bridge
 
 /* Original logging-only flags table has thirty entries. Map appended
- * indices 30->9 (0880) and 31->23 (0821) before replaying pointer load. */
+ * indices 30->9 (0880) and 31/32->23 (0821) before replaying pointer load. */
 .global k58_log_index_bridge
 .type k58_log_index_bridge,%function
 .thumb_func
@@ -47,9 +49,10 @@ k58_log_index_bridge:
     cmp r0,#30
     it eq
     moveq r0,#9
-    cmp r0,#31
-    it eq
-    moveq r0,#23
+    subs r1,r0,#31
+    cmp r1,#1
+    it ls
+    movls r0,#23
     ldr r1,=0x104c6b0
     ldr pc,=0x89b9f3
 .size k58_log_index_bridge,.-k58_log_index_bridge
@@ -65,8 +68,9 @@ k58_zaf_table_bridge:
     cmp r1,r2
     beq 1f
     movw r2,#0x822
-    cmp r1,r2
-    beq 1f
+    subs r2,r1,r2
+    cmp r2,#1
+    bls 1f
     movw r2,#0x501f
     ldr pc,=0x255feb
 1:  ldrb r2,[r0,#8]
@@ -90,9 +94,10 @@ k58_zaf_table_bridge:
     it eq
     moveq.w r0,#0x880
     movw r12,#0x822
-    cmp r0,r12
-    it eq
-    moveq.w r0,#0x821
+    sub.w r12,r0,r12
+    cmp.w r12,#1
+    it ls
+    movls.w r0,#0x821
     push {r4-r7,lr}
     add r7,sp,#12
     ldr pc,=\continuation
@@ -112,9 +117,10 @@ k58_e2_alias k58_zpd_range_bridge,0x93d37f
     it eq
     moveq.w r1,#0x880
     movw r12,#0x822
-    cmp r1,r12
-    it eq
-    moveq.w r1,#0x821
+    sub.w r12,r1,r12
+    cmp.w r12,#1
+    it ls
+    movls.w r1,#0x821
     push {r4-r7,lr}
     add r7,sp,#12
     ldr pc,=\continuation

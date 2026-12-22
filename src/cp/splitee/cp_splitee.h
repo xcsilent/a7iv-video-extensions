@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 static inline int k60_stream_mode(uint32_t mode) {
-    return mode == 0x5002u || mode == 0x882u || mode == 0x822u;
+    return mode == 0x5002u || mode == 0x882u || (mode & ~1u) == 0x822u;
 }
 
 #define K60_SPLIT_CONFIG_SIZE   0xbb8u

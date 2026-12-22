@@ -60,6 +60,8 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);               /* Thumb 0xA64
 /* 7 owned zero-initialized CP RAM words at tail of .stream (0x1567FD0..0x1567FEB):
  * [0]=pre_cnt [1]=load_cnt [2]=alloc_rc [3]=send_rc [4]=load_info [5]=uipc_ctl [6]=frame_cnt */
 #define MLUT_DIAG          ((volatile u32 *)A7M4_CP_MLUT_DIAG_VA)
+#define MLUT_VEF_MASK      ((volatile u32 *)A7M4_CP_MLUT_VEF_MASK_VA)
+#define MLUT_VEF_CB        0x0064A3F7u /* VEF playback MLUT callback sub_64A3F6 (Thumb) */
 
 #define VFX_BASE_TBL       ((const u32 *)0x00D54FECu)
 #define VFX_SH1100_TBL     ((volatile u32 *)0x01464600u)
@@ -99,46 +101,66 @@ static __attribute__((noinline)) void mlut_or(u32 ch, u32 off, u32 mask) {
     dsb_sy();
 }
 
+static const uint8_t mlut_clk_offs[4] = { 0x04u, 0x0Cu, 0x08u, 0x00u };
+static const uint8_t mlut_ch_mask[7]  = { 1u, 2u, 4u, 8u, 15u, 3u, 12u };
+
 static void mlut_clkrst_init(u32 ch) {
     /* Exact A7C2 0xB82948 order: +0x04, +0x0C, +0x08, +0x00; bit0 then bit16 */
-    static const u32 offs[4] = { 0x04u, 0x0Cu, 0x08u, 0x00u };
     for (u32 i = 0; i < 4u; ++i) {
-        volatile u32 *p = mlut_reg(ch, offs[i]);
-        *p = *p | 1u;
-        *p = *p | 0x10000u;
-        *MLUT_DUMMY_RB = (*p >> 16) & 1u;
-        dsb_sy();
+        u32 off = mlut_clk_offs[i];
+        mlut_or(ch, off, 1u);
+        mlut_or(ch, off, 0x10000u);
     }
+}
+
+static __attribute__((noinline)) void mlut_clkrst_seq(u32 ch, u32 n) {
+    for (u32 i = 0u; i < n; ++i)
+        mlut_or(ch, mlut_clk_offs[i], 1u);
 }
 
 static void mlut_clkrst_start(u32 ch) {
     /* Exact A7C2 0xB829A8 order: +0x04, +0x0C, +0x08, +0x00 |= 1 */
-    mlut_or(ch, 0x04u, 1u);
-    mlut_or(ch, 0x0Cu, 1u);
-    mlut_or(ch, 0x08u, 1u);
-    mlut_or(ch, 0x00u, 1u);
+    mlut_clkrst_seq(ch, 4u);
 }
 
 static void mlut_clkrst_stop(u32 ch) {
     /* Exact A7C2 ddl_VfxSetMlutOff: 0xB78A0E (+0x04 |= 1), 0xB78A8C (+0x0C |= 1) */
-    mlut_or(ch, 0x04u, 1u);
-    mlut_or(ch, 0x0Cu, 1u);
+    mlut_clkrst_seq(ch, 2u);
 }
 
-static __attribute__((noinline)) s32 ch_to_range(u32 ch, u32 *lo, u32 *hi) {
-    if (ch <= 3u) { *lo = ch; *hi = ch; return 0; }
-    if (ch == 4u) { *lo = 0u; *hi = 3u; return 0; }
-    if (ch == 5u) { *lo = 0u; *hi = 1u; return 0; }
-    if (ch == 6u) { *lo = 2u; *hi = 3u; return 0; }
-    return 1;
+/* Atomic IRQ- & multi-task-safe RMW on *MLUT_VEF_MASK:
+ *   bits [3:0]   = VEF playback active ownership (ch 0..3)
+ *   bits [19:16] = VEF playback DMA-in-progress guard (ch 0..3) */
+static __attribute__((noinline)) void mlut_vef_mask_upd(u32 set_bits, u32 clr_bits) {
+    u32 oldv, newv, st;
+    __asm__ volatile (
+        "1: ldrex %0, [%3]\n"
+        "   bic   %1, %0, %5\n"
+        "   orr   %1, %1, %4\n"
+        "   strex %2, %1, [%3]\n"
+        "   cmp   %2, #0\n"
+        "   bne   1b\n"
+        "   dsb   sy\n"
+        : "=&r"(oldv), "=&r"(newv), "=&r"(st)
+        : "r"(MLUT_VEF_MASK), "r"(set_bits), "r"(clr_bits)
+        : "cc", "memory"
+    );
+}
+
+static void mlut_vef_done_cb(s32 rc) {
+    /* Clear VEF DMA-busy bits; on DMA error also drop VEF active bits so frames stay bypassed. */
+    mlut_vef_mask_upd(0u, rc ? 0x000F000Fu : 0x000F0000u);
+    ((void (*)(s32))MLUT_VEF_CB)(rc);
 }
 
 static __attribute__((noinline)) void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 val) {
-    u32 lo = 0, hi = 0;
-    u32 mask = 1u << bit;
-    if (ch_to_range(ch, &lo, &hi) != 0)
+    if (ch >= 7u)
         return;
-    for (u32 i = lo; i <= hi; ++i) {
+    u32 mask = 1u << bit;
+    u32 cm = mlut_ch_mask[ch];
+    for (u32 i = 0u; i < 4u; ++i) {
+        if ((cm & (1u << i)) == 0u)
+            continue;
         u32 cur = VFX_SH1100_TBL[i];
         u32 next = val ? (cur | mask) : (cur & ~mask);
         volatile u32 *reg = (volatile u32 *)(VFX_BASE_TBL[i] + 0x1100u);
@@ -152,42 +174,58 @@ static __attribute__((noinline)) void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 va
 }
 
 static __attribute__((noinline)) u32 vfx_all_bit21_set(u32 ch) {
-    u32 lo = 0, hi = 0;
-    if (ch_to_range(ch, &lo, &hi) != 0)
+    if (ch >= 7u)
         return 0u;
-    for (u32 i = lo; i <= hi; ++i) {
-        if (((VFX_SH1100_TBL[i] >> 21) & 1u) == 0u)
+    u32 cm = mlut_ch_mask[ch];
+    for (u32 i = 0u; i < 4u; ++i) {
+        if ((cm & (1u << i)) && ((VFX_SH1100_TBL[i] >> 21) & 1u) == 0u)
             return 0u;
     }
     return 1u;
 }
 
-static __attribute__((noinline)) s32 resolve_handle(const u32 *handle_ptr, u32 *ch_out) {
-    if (!handle_ptr)
+static __attribute__((noinline)) s32 mlut_load_begin(u32 ch, u32 lookname, u32 *cb_io, u32 *vef_out) {
+    if (ch >= 7u || lookname == 0u || lookname >= 30u)
         return 1;
-    u32 handle = *handle_ptr;
-    if (CP_VFX_HANDLE_CH(0, handle, ch_out) == 0)
-        return 0;
-    return CP_VFX_HANDLE_CH(1, handle, ch_out);
-}
-
-static void mlut_zero_subblock(u32 ch, u32 desc_id) {
-    static const u32 zeros[4] = { 0u, 0u, 0u, 0u };
-    for (u32 idx = 0; idx < 19u; ++idx) {
-        const u32 *slot = (const u32 *)(MLUT_ON_DESC_TBL + idx * 0x90u);
-        if (slot[0] == desc_id) {
-            u32 desc[3];
-            desc[0] = slot[1];            /* offs ptr */
-            desc[1] = (u32)(uintptr_t)zeros; /* vals ptr = all zeros */
-            desc[2] = slot[3];            /* count (<= 3 for ids 3,4,5,11,12,13) */
-            if (desc[2] <= 4u)
-                CP_MLUT_APPLY_DESC(ch, desc);
-            return;
-        }
+    if (!vfx_all_bit21_set(ch))
+        return 8;
+    MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
+    u32 m = mlut_ch_mask[ch];
+    u32 bits = m | (m << 16);
+    if (*cb_io == MLUT_VEF_CB) {
+        mlut_vef_mask_upd(bits, 0u);
+        *MLUT_FW_STATE = 0u;
+        *cb_io = (u32)(uintptr_t)mlut_vef_done_cb;
+        *vef_out = bits;
+    } else {
+        *vef_out = 0u;
     }
+    return 0;
 }
 
-static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3d_on) {
+static __attribute__((noinline)) s32 mlut_load_finish(u32 ch, u32 vef_bits, s32 ok) {
+    u32 clr = vef_bits;
+    if (ok) {
+        vfx_set_sh1100_bit(ch, 28u, 1u);
+        u32 m = mlut_ch_mask[ch];
+        clr = vef_bits ? 0u : (m | (m << 16));
+    }
+    if (clr)
+        mlut_vef_mask_upd(0u, clr);
+    return ok ? 0 : 1;
+}
+
+static __attribute__((noinline)) u32 resolve_handle(const u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (!handle_ptr)
+        return 8u;
+    u32 handle = *handle_ptr;
+    if (CP_VFX_HANDLE_CH(0, handle, &ch) != 0 && CP_VFX_HANDLE_CH(1, handle, &ch) != 0)
+        return 8u;
+    return ch;
+}
+
+static __attribute__((noinline)) s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6) {
     void *buf = 0;
     /* Exact A7C II 0xB83282 sequence: alloc(qid, &buf, 0x38, 0) -> set_msg_src(buf, qid) -> snd_msg(qid, buf) */
     s32 rc = CP_UIPC_ALLOC(MLUT_UIPC_QID, &buf, 0x38u, 0u);
@@ -203,6 +241,7 @@ static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3
     dst[4] = MLUT_UIPC_QID;
     dst[5] = w5;
     dst[6] = w6;
+    u32 l3d_on = (w0 >= 2u) ? 1u : 0u;
     for (u32 i = 7u; i < 13u; ++i)
         dst[i] = l3d_on;
     dst[13] = 0u;
@@ -215,17 +254,26 @@ static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3
     return 0;
 }
 
-static u32 ap_phys_to_cp(u64 ap_phys) {
+static __attribute__((noinline)) u32 ap_phys_to_cp(u64 ap_phys, u32 span) {
     for (u32 i = 0; i < 4u; ++i) {
         u64 ab = CP_DDR_MAP_TBL[i].ap_base;
         u64 sz = CP_DDR_MAP_TBL[i].size;
-        if (ap_phys >= ab && (ap_phys - ab) < sz) {
-            return (u32)((ap_phys - ab) + CP_DDR_MAP_TBL[i].cp_base);
+        if (ap_phys >= ab) {
+            u64 off = ap_phys - ab;
+            if (off < sz && (u32)sz >= span && (u32)off <= (u32)sz - span) {
+                u32 base = (u32)CP_DDR_MAP_TBL[i].cp_base;
+                u32 o32 = (u32)off;
+                if (o32 <= UINT32_MAX - base && base + o32 <= UINT32_MAX - span)
+                    return base + o32;
+            }
         }
     }
     /* Fallback: if caller already passed a 32-bit CP DRAM address */
-    if (ap_phys >= 0x80000000ULL && ap_phys < 0xFE000000ULL)
-        return (u32)ap_phys;
+    if ((u32)(ap_phys >> 32) == 0u) {
+        u32 a32 = (u32)ap_phys;
+        if (a32 >= 0x80000000u && a32 <= 0xFE000000u - span)
+            return a32;
+    }
     return 0u;
 }
 
@@ -254,11 +302,13 @@ void k60_mlut_boot_init(void) {
     (void)CP_DMAC_OPEN(MLUT_DMAC_CH);
 }
 
-static u32 vfx_all_10fc_bypassed(u32 ch) {
-    u32 lo = 0, hi = 0;
-    if (ch_to_range(ch, &lo, &hi) != 0)
+static __attribute__((noinline)) u32 vfx_all_10fc_bypassed(u32 ch) {
+    if (ch >= 7u)
         return 1u;
-    for (u32 i = lo; i <= hi; ++i) {
+    u32 cm = mlut_ch_mask[ch];
+    for (u32 i = 0u; i < 4u; ++i) {
+        if ((cm & (1u << i)) == 0u)
+            continue;
         u32 mux = *(volatile u32 *)(VFX_BASE_TBL[i] + 0x10FCu);
         if ((mux & 0x3u) == 0u || (mux & 0x10u) == 0u ||
             (mux & 0x100u) == 0u || (mux & 0x1000u) == 0u)
@@ -281,39 +331,36 @@ static s32 mlut_pre_ch(u32 ch) {
         mlut_clkrst_start(ch);
     }
     vfx_set_sh1100_bit(ch, 28u, 0u);
-    /* Disable MLUT sub-blocks before new Look/LUT DMA (matches A7C2 0xBB2D74..0xBB2DA4) */
-    static const uint8_t sub_idx[6] = { 3u, 4u, 5u, 11u, 12u, 13u };
-    for (u32 i = 0u; i < 6u; ++i)
-        mlut_zero_subblock(ch, sub_idx[i]);
+    /* Disable MLUT sub-blocks 3,4,5,11,12,13 before new Look/LUT DMA (matches A7C2 0xBB2D74..0xBB2DA4) */
+    static const u32 zeros[4] = { 0u, 0u, 0u, 0u };
+    for (u32 idx = 0u; idx < 19u; ++idx) {
+        const u32 *slot = (const u32 *)(MLUT_ON_DESC_TBL + idx * 0x90u);
+        u32 id = slot[0];
+        if (((id - 3u) < 3u || (id - 11u) < 3u) && slot[3] <= 4u) {
+            u32 desc[3] = { slot[1], (u32)(uintptr_t)zeros, slot[3] };
+            CP_MLUT_APPLY_DESC(ch, desc);
+        }
+    }
     return 0;
 }
 
 /* 2. ddl_VfxSetMlutPre (0xA94A0C) */
 s32 k60_mlut_pre(u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
-        return 1;
-    if (mlut_pre_ch(ch) != 0)
-        return 1;
-    return 0;
+    return mlut_pre_ch(resolve_handle(handle_ptr));
 }
 
 static s32 mlut_lookname_ch(u32 ch, u32 lookname, u32 cb) {
-    if (ch >= 7u || lookname == 0u || lookname >= 30u)
-        return 1;
-    if (!vfx_all_bit21_set(ch))
-        return 8;
-    MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
-    if (mlut_uipc_post(0u, lookname, ch, cb, 0u, 0u, 0u) != 0)
-        return 1;
-    vfx_set_sh1100_bit(ch, 28u, 1u);
-    return 0;
+    u32 vef_bits = 0u;
+    s32 gate = mlut_load_begin(ch, lookname, &cb, &vef_bits);
+    if (gate != 0)
+        return gate;
+    return mlut_load_finish(ch, vef_bits, mlut_uipc_post(0u, lookname, ch, cb, 0u, 0u) == 0);
 }
 
 /* 3. ddl_VfxSetMlutLookname (0xA94A32) */
 s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+    u32 ch = resolve_handle(handle_ptr);
+    if (ch >= 7u)
         return 1;
     s32 rc = mlut_lookname_ch(ch, lookname, cb);
     MLUT_DIAG[4] = (lookname << 16) | ((u32)rc & 0xFFu);
@@ -342,7 +389,7 @@ static s32 mlut_ei_gain_ch(u32 ch, u32 ei, u32 base_iso) {
     u32 g13 = g & 0x1FFFu;
 
     for (u32 off = 0x300u; off <= 0x324u; off += 4u)
-        mlut_wr(ch, off, 0u);
+        mlut_wr(ch, off, off == 0x31Cu ? 0x7FFFu : 0u); /* +0x31C=0x7FFF per MLUT_EIGAIN_REG_THRU (0xFD849C) */
     mlut_wr(ch, 0x304u, s_pack);
     mlut_wr(ch, 0x314u, g13 | (g13 << 16));
     mlut_wr(ch, 0x318u, g13);
@@ -352,34 +399,28 @@ static s32 mlut_ei_gain_ch(u32 ch, u32 ei, u32 base_iso) {
 
 /* 4. ddl_VfxSetMlutEiGain (0xA94A58) */
 s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
-        return 1;
-    return mlut_ei_gain_ch(ch, ei, base_iso);
+    return mlut_ei_gain_ch(resolve_handle(handle_ptr), ei, base_iso);
 }
 
 static s32 mlut_user_lut_ch(u32 ch, u64 ap_phys, u32 size_bytes, u32 lookname, u32 cb) {
-    if (ch >= 7u || lookname == 0u || lookname >= 30u)
+    u32 is_vef = (cb == MLUT_VEF_CB);
+    u32 cfg = (size_bytes == MLUT_USER_BYTES + 124u);
+    if (size_bytes != MLUT_USER_BYTES && (!is_vef || !cfg))
         return 1;
-    if (!vfx_all_bit21_set(ch))
-        return 8;
-    MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
-    u32 cp_addr = ap_phys_to_cp(ap_phys);
-
-    if (size_bytes != MLUT_USER_BYTES || !cp_addr || (cp_addr & 3u) ||
-        cp_addr > UINT32_MAX - MLUT_USER_BYTES - 124u ||
-        ap_phys_to_cp(ap_phys + MLUT_USER_BYTES + 123u) != cp_addr + MLUT_USER_BYTES + 123u)
+    u32 has_cfg = !is_vef || cfg;
+    u32 cp_addr = ap_phys_to_cp(ap_phys, MLUT_USER_BYTES + (has_cfg ? 124u : 0u));
+    if (!cp_addr || (cp_addr & 3u))
         return 1;
-    if (mlut_uipc_post(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS, 0u) != 0)
-        return 1;
-    if (mlut_uipc_post(0u, lookname, ch, 0u, 0u, 0u, 0u) != 0)
-        return 1;
-    if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, cb, cp_addr + MLUT_USER_BYTES,
-                       MLUT_CONFIG_WORDS, 1u) != 0)
-        return 1;
-
-    vfx_set_sh1100_bit(ch, 28u, 1u);
-    return 0;
+    u32 vef_bits = 0u;
+    s32 gate = mlut_load_begin(ch, lookname, &cb, &vef_bits);
+    if (gate != 0)
+        return gate;
+    s32 ok = (mlut_uipc_post(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS) == 0 &&
+              mlut_uipc_post(0u, lookname, ch, 0u, 0u, 0u) == 0 &&
+              mlut_uipc_post(has_cfg ? MLUT_CONFIG_ENABLE : 2u, 0u, ch, cb,
+                             has_cfg ? (cp_addr + MLUT_USER_BYTES) : 0u,
+                             has_cfg ? MLUT_CONFIG_WORDS : 0u) == 0);
+    return mlut_load_finish(ch, vef_bits, ok);
 }
 
 /* A7C II sends a separate 124-byte DMA after the Look template. A7M4 lacks
@@ -408,8 +449,8 @@ void k60_mlut_config_enable(u32 *msg) {
 
 /* 5. ddl_VfxSetMlutUserLut (0xA94A7E) */
 s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (!lut_info || resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+    u32 ch = resolve_handle(handle_ptr);
+    if (!lut_info || ch >= 7u)
         return 1;
     u64 ap_phys = ((u64)lut_info[1] << 32) | (u64)lut_info[0];
     s32 rc = mlut_user_lut_ch(ch, ap_phys, lut_info[2], lookname, cb);
@@ -417,20 +458,13 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
     return rc;
 }
 
-static u32 mlut_desired_lookname(u32 *out_eff_look, u32 *out_size, u32 *out_tag, u32 *out_apply) {
+static __attribute__((noinline)) u32 mlut_desired_lookname(u32 *out_eff_look) {
     const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
     u32 g_look  = g[0xB94u / 4u];
     u32 g_apply = g[0xB98u / 4u];
-    u32 g_arg3  = g[0xB9Cu / 4u];
-    u32 g_arg2  = g[0xBA0u / 4u];
-    u32 g_arg5  = g[0xBA4u / 4u];
-    u32 g_size  = g[0x70u / 4u];
-    u32 g_tag   = g[0x94u / 4u];
-    u32 eff_look = (g_look == 10u && g_size != MLUT_USER_BYTES) ? 0u : g_look;
-    if (out_eff_look) *out_eff_look = eff_look;
-    if (out_size)     *out_size = g_size;
-    if (out_tag)      *out_tag = g_tag;
-    if (out_apply)    *out_apply = g_apply;
+    u32 eff_look = (g_look == 10u && g[0x70u / 4u] != MLUT_USER_BYTES) ? 0u : g_look;
+    if (out_eff_look)
+        *out_eff_look = eff_look;
     uint8_t dbg_ov = *MLUT_DBG_OVERRIDE;
     if (dbg_ov == 0xFFu)
         return 0u;
@@ -439,98 +473,91 @@ static u32 mlut_desired_lookname(u32 *out_eff_look, u32 *out_size, u32 *out_tag,
     /* g_apply == 0: Bake LUT into ALL active outputs (PPLUT1..4: Rec out0 + Monitor out1..3).
      * g_apply == 1: Monitor-only LUT (Log Shooting ON + Display LUT ON: Rec out0 stays pure S-Log3, out1..3 LUT).
      * g_apply >= 2: All outputs bypassed (Display LUT OFF / Log Shooting OFF). */
-    if (g_apply <= 1u && (g_look == 7u || g_look == 8u || g_look == 9u || g_look == 10u))
-        return CP_GET_LOOKNAME(g_apply, eff_look, g_arg2, g_arg3, g_arg5);
+    if (g_apply <= 1u && (g_look - 7u) <= 3u)
+        return CP_GET_LOOKNAME(g_apply, eff_look, g[0xBA0u / 4u], g[0xB9Cu / 4u], g[0xBA4u / 4u]);
     return 0u;
 }
 
 /* 6. ddl_VfxSetMlutOff (0xA94AA4) */
 s32 k60_mlut_off(u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+    u32 ch = resolve_handle(handle_ptr);
+    if (ch >= 7u)
         return 1;
-    /* Do not kill MLUT clocks while cp_DesiredFormatState_G actively wants Embed LUT ON,
-     * or while VFX+0x10FC is still routing live pixels through MLUT (matches A7C2 0xBB30CE). */
-    if (mlut_desired_lookname(0, 0, 0, 0) != 0u)
+    u32 m = mlut_ch_mask[ch];
+    /* Do not kill MLUT clocks while shooting cp_DesiredFormatState_G actively wants Embed LUT ON,
+     * or while VFX+0x10FC is still routing live pixels through MLUT (matches A7C2 0xBB30CE).
+     * VEF playback channels always honor VefPathCmdSetLut OFF cleanly. */
+    if ((*MLUT_VEF_MASK & m) == 0u && mlut_desired_lookname(0) != 0u)
         return 0;
     if (!vfx_all_10fc_bypassed(ch))
         return 8;
     if (vfx_all_bit21_set(ch))
         mlut_clkrst_stop(ch);
     vfx_set_sh1100_bit(ch, 28u, 1u);
+    mlut_vef_mask_upd(0u, m | (m << 16));
     *MLUT_FW_STATE = 0u;
     return 0;
 }
 
 /* 7. Per-frame / mode-start VSYNC-synchronized hook in sub_A95144 right before sub_A93DEE(v13, ch).
  * Matches A7C II a7c2_StartVfx (0x4E7EDC) + sub_BB387E: NEVER route pixels through MLUT while
- * MLUT_FW_STATE != 2 or MLUT_DMA_PENDING != 0 or bit28 == 0 (eliminates switching flicker/bad blocks). */
+ * MLUT_DMA_PENDING != 0, VEF DMA busy != 0, or bit28 == 0 (or MLUT_FW_STATE != 2 in shooting mode). */
 void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
     if (ch >= 4u || !v13 || !a1)
         return;
 
-    const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
-    u32 eff_look = 0u, g_size = 0u, g_tag = 0u, g_apply = 2u;
-    u32 want_lookname = mlut_desired_lookname(&eff_look, &g_size, &g_tag, &g_apply);
-
+    u32 active_flag = 0u;
     u32 sh = VFX_SH1100_TBL[ch];
-    u32 hw_ready = (*MLUT_FW_STATE == 2u &&
-                    *MLUT_DMA_PENDING == 0u &&
-                    ((sh >> 21) & 1u) != 0u &&
-                    ((sh >> 28) & 1u) != 0u) ? 1u : 0u;
-    if (!hw_ready) {
-        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
-        return;
-    }
+    u32 vef_w = *MLUT_VEF_MASK;
+    u32 vef_mode = (vef_w >> ch) & 1u;
+    if (*MLUT_DMA_PENDING != 0u || ((vef_w >> (ch + 16u)) & 1u) != 0u ||
+        (sh & 0x10200000u) != 0x10200000u ||
+        (!vef_mode && *MLUT_FW_STATE != 2u))
+        goto out_bypass;
 
-    u32 cur_mux = *(volatile u32 *)(VFX_BASE_TBL[ch] + 0x10FCu);
-    u32 all_bypassed = ((cur_mux & 0x3u) != 0u && (cur_mux & 0x10u) != 0u &&
-                        (cur_mux & 0x100u) != 0u && (cur_mux & 0x1000u) != 0u) ? 1u : 0u;
+    u32 all_bypassed = vfx_all_10fc_bypassed(ch);
 
-    u32 ready_on = (want_lookname != 0u &&
+    u32 ready_on = 0u, g_apply = 2u;
+    if (!vef_mode) {
+        const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
+        u32 eff_look = 0u;
+        u32 want_lookname = mlut_desired_lookname(&eff_look);
+        g_apply = g[0xB98u / 4u];
+        ready_on = (want_lookname != 0u &&
                     *MLUT_FW_LOOK == want_lookname &&
-                    (eff_look != 10u || *MLUT_FW_TAG == g_tag)) ? 1u : 0u;
+                    (eff_look != 10u || *MLUT_FW_TAG == g[0x94u / 4u])) ? 1u : 0u;
 
-    /* Per-frame drain guard: when Direct Rec stop / Movie->Still / Log OFF sends 0x4063
-     * (pp_enable=0 at G+0x200) + LUT1 op=2/op=1 (look=11), in-flight S-Log3 frames still
-     * carry per-frame a9[0..3] at a1[active_off[i] + 27] (sub_A1FD38 -> sub_4B58E0).
-     * Hold the already-active MLUT across those draining S-Log3 frames until a9[0..3]==0,
-     * without affecting live Movie Display LUT OFF toggle (pp_enable==1 && look!=11). */
-    u32 drain_hold = (!ready_on &&
-                      want_lookname == 0u &&
-                      *MLUT_FW_LOOK != 0u &&
-                      !all_bypassed &&
-                      *MLUT_DBG_OVERRIDE != 0xFFu &&
-                      (g[0xB94u / 4u] == 11u || g[0x200u / 4u] == 0u)) ? 1u : 0u;
-
-    if (!ready_on && !drain_hold) {
-        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
-        return;
+        /* Per-frame drain guard: hold already-active MLUT across in-flight S-Log3 tail frames
+         * when Direct Rec stops or Movie->Still switches, without affecting live Display LUT OFF. */
+        u32 drain_hold = (!ready_on &&
+                          want_lookname == 0u &&
+                          *MLUT_FW_LOOK != 0u &&
+                          !all_bypassed &&
+                          *MLUT_DBG_OVERRIDE != 0xFFu &&
+                          (g[0xB94u / 4u] == 11u || g[0x200u / 4u] == 0u)) ? 1u : 0u;
+        if (!ready_on && !drain_hold)
+            goto out_bypass;
     }
 
     /* Per-output bypass routing (matches A7C II sub_BB516C):
-     *   - ready_on: g_apply==0 bakes ALL active outputs; g_apply==1 clears bypass ONLY on Monitor (i>=1).
-     *   - drain_hold: follow per-frame a9[i] (a1[active_off[i] + 27]) from this frame's prepared slot. */
-    static const u32 active_off[4] = { 0x150u / 4u, 0x1C0u / 4u, 0x230u / 4u, 0x2A0u / 4u };
+     *   - shooting ready_on: g_apply==0 bakes ALL active outputs; g_apply==1 clears Monitor (i>=1).
+     *   - VEF playback / drain_hold: follow per-frame a1[active_off[i] + 27] directly. */
     u32 any = 0u;
     for (u32 i = 0; i < 4u; ++i) {
-        if (a1[active_off[i]] == 0u)
+        u32 off = 0x54u + i * 0x1Cu;
+        if (a1[off] == 0u)
             continue;
-        if (ready_on ? (g_apply == 0u || i >= 1u) : (a1[active_off[i] + 27u] != 0u)) {
+        if (ready_on ? (g_apply == 0u || i >= 1u) : (a1[off + 27u] != 0u)) {
             v13[i] = 0u;
             any = 1u;
         }
     }
-    if (!any) {
-        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
-        return;
-    }
+    if (!any)
+        goto out_bypass;
 
     /* Matches A7C2 sub_BB39AA: if all 4 outputs currently bypassed in VFX+0x10FC, kick MLUT DATA clk/rst */
     if (all_bypassed) {
-        mlut_or(ch, 0x04u, 1u);
-        mlut_or(ch, 0x0Cu, 1u);
-        mlut_or(ch, 0x08u, 1u);
+        mlut_clkrst_seq(ch, 3u);
         mlut_clkrst_start(ch);
     }
 
@@ -541,16 +568,10 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
         mlut_wr(ch, 0x50u, w);
         mlut_wr(ch, 0x54u, h);
     }
-    MLUT_DIAG[6] = ((MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu) | 0x80000000u;
-}
+    active_flag = 0x80000000u;
 
-/* 8. Preserve bit21 & bit28 in sub_A97E74 before sub_A929FE(a1, a2). */
-void k60_mlut_preserve_bits(u32 *a1, u32 ch) {
-    if (ch < 4u && a1) {
-        u32 sh = VFX_SH1100_TBL[ch];
-        a1[0x2B8u / 4u] = (sh >> 21) & 1u;
-        a1[0x2CCu / 4u] = (sh >> 28) & 1u;
-    }
+out_bypass:
+    MLUT_DIAG[6] = ((MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu) | active_flag;
 }
 
 /* 8b. Preserve bit21 & bit28 in sub_A97E8E before sub_A939E0(a1 + 0x264, ch). */
@@ -560,6 +581,12 @@ void k60_mlut_preserve_bits_sub(u32 *s612, u32 ch) {
         s612[0x54u / 4u] = (sh >> 21) & 1u;
         s612[0x68u / 4u] = (sh >> 28) & 1u;
     }
+}
+
+/* 8. Preserve bit21 & bit28 in sub_A97E74 before sub_A929FE(a1, a2). */
+void k60_mlut_preserve_bits(u32 *a1, u32 ch) {
+    if (a1)
+        k60_mlut_preserve_bits_sub(a1 + (0x264u / 4u), ch);
 }
 
 /* 9. AP->CP Custom LUT UIPC receiver on Task 160 (0x02AE085A / remote 0x92AE085A), magic 0x4C555431 ('LUT1').
@@ -591,11 +618,8 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
              *   sel==1 (0x0200A4E1): "s709"      -> 7  (SL3SG3C/SG3_TO_S709, lookname 3/11)
              *   sel==2 (0x0200AA85): "709(800%)" -> 8  (SL3SG3C/SG3_TO_709800, lookname 2/10)
              *   sel>=3 (0x0200AA08): "User1..16" -> 10 (User 17^3 L3D) if exist==1 else 11 (S-Log3) */
-            u32 look;
-            if (sel == 0u)      look = 11u;
-            else if (sel == 1u) look = 7u;
-            else if (sel == 2u) look = 8u;
-            else                look = (exist == 1u) ? 10u : 11u;
+            static const uint8_t sel_to_look[3] = { 11u, 7u, 8u };
+            u32 look = (sel < 3u) ? (u32)sel_to_look[sel] : ((exist == 1u) ? 10u : 11u);
 
             if (en == 0u) {
                 look = 11u;
@@ -616,22 +640,22 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             g[0xBA4u / 4u] = 0u;
             /* Program DesiredState_G+0x60..0x63 (out0..out3 mlut_en) so cp_BuildSelectedSourceChannelGeometry
              * (0x446D7C) keeps Main Rec (out0=0) and Monitor (out1..3=1) unmerged even in FHD 1080p! */
-            if (en != 0u && log_mode == 0u && (pp - 12u) < 4u)
-                g[0x60u / 4u] = 0x01010101u; /* PPLUT1..4: bake all outputs */
-            else if (en != 0u && log_mode != 0u)
-                g[0x60u / 4u] = 0x01010100u; /* Log Shooting: out0=S-Log3 Rec, out1..3=Monitor */
-            else
-                g[0x60u / 4u] = 0x00000000u;
+            u32 m60 = 0u;
+            if (en) {
+                if (log_mode)
+                    m60 = 0x01010100u; /* Log Shooting: out0=S-Log3 Rec, out1..3=Monitor */
+                else if ((pp - 12u) < 4u)
+                    m60 = 0x01010101u; /* PPLUT1..4: bake all outputs */
+            }
+            g[0x60u / 4u] = m60;
         } else if (op == 2u) {
             /* SetDisplayLut / ApplyLut: msg[2] = apply_mode (0=Bake ALL, 1=Monitor-only, 2=All bypass) */
             u32 mode = msg[2];
             g[0xB98u / 4u] = mode;
-            if (mode == 0u)
-                g[0x60u / 4u] = 0x01010101u;
-            else if (mode == 1u)
-                g[0x60u / 4u] = 0x01010100u;
+            if (mode <= 1u)
+                g[0x60u / 4u] = 0x01010101u - mode;
             else if (g[0x60u / 4u] == 0x01010101u)
-                g[0x60u / 4u] = 0x00000000u;
+                g[0x60u / 4u] = 0u;
         } else if (op == 3u) {
             /* SetUserLut: msg[2]=ap_phys_lo, msg[3]=ap_phys_hi, msg[4]=size_bytes (0xBB80 or 0) */
             g[0x68u / 4u] = msg[2];

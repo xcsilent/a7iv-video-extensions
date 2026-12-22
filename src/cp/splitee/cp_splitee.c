@@ -40,7 +40,7 @@ static __attribute__((noinline)) int span_any(const void *p, u32 n) {
     uintptr_t a = (uintptr_t)p;
     return a && !(a & 3u) && a <= UINT32_MAX - n;
 }
-static __attribute__((noinline)) int separate(const void *a, u32 na, const void *b, u32 nb) {
+static int separate(const void *a, u32 na, const void *b, u32 nb) {
     return (uintptr_t)a + na <= (uintptr_t)b || (uintptr_t)b + nb <= (uintptr_t)a;
 }
 #define equal cp_equal
@@ -70,16 +70,15 @@ uint32_t k60_split5002_build(struct k60_split5002_pair *p,
         return rc;
     if (word(p->config[0]) != 1u || word(p->config[1]) != 1u)
         return K60_SPLIT_INVALID;
-    static const u32 main_desc_880[2] = { 0xbf5ec8u, 0xbf6a80u };
-    static const u32 main_desc_821[2] = { 0xbf4758u, 0xbf5310u };
-    const u32 *main_desc = (word(in->request + 0x20u) == 0x822u) ? main_desc_821 : main_desc_880;
+    u32 desc_base = ((word(in->request + 0x20u) & ~1u) == 0x822u) ? 0xbf4758u : 0xbf5ec8u;
     for (u32 i = 0; i < 2u; ++i) {
         if (!word(p->config[i] + 0xcu + 45u * 4u) ||
             word(p->config[i] + 0xcu + 130u * 4u) == UINT32_MAX)
             return K60_SPLIT_INVALID;
         /* Populate stock cam14/cam26 descriptor pointers (+0x250 control36)
          * so dynamic Layer 2 rect reconfig (0x6CE7A2: breathing/zoom/Active SS) never derefs NULL. */
-        copy(p->config[i] + 4u, (const u8 *)&main_desc[i], 4u);
+        u32 desc = desc_base + i * K60_SPLIT_CONFIG_SIZE;
+        copy(p->config[i] + 4u, (const u8 *)&desc, 4u);
     }
     copy(p->request, in->request, K60_SPLIT_REQUEST_SIZE);
     __asm__ volatile("dmb ish" ::: "memory");
@@ -141,37 +140,37 @@ uint32_t k60_family_build(struct k60_split5002_family *f, const u8 *r) {
     f->aspect[0] = at(0x123dcf4u);
     f->aspect[1] = at(0x123dcf8u);
     u32 mode = word(r + 0x20u);
-    in->target[0] = 4352u;
-    in->target[1] = 2904u;
+    u32 wh_tgt = 4352u | (2904u << 16);
     if (mode == 0x882u) {
         /* One immutable 4K intermediate for both final encoder profiles. HD
          * uses the existing RC downsampler after the 5.76K -> 4K EE stage. */
         if (half(r+0x50) != 5760 || half(r+0x62) != 3240 ||
             word(r+0x24) < 300u || word(r+0x24) > 2000u || word(r+0x28) < 2000u || word(r+0x28) > 12000u)
             return K60_SPLIT_INVALID;
-        in->target[0] = 3840;
-        in->target[1] = 2160;
-    } else if (mode == 0x822u) {
-        /* 4672x3114 S35 3:2 -> 4336x2890 SplitEE intermediate (fits PFR 3.16 MB,
-         * 1.13x EIS/distortion margin for 3840x2560, 4x4 sub_div matches stock 0x0821). */
-        if (half(r+0x50) != 4672 || half(r+0x62) != 3114)
+        wh_tgt = 3840u | (2160u << 16);
+    } else if ((mode & ~1u) == 0x822u) {
+        /* 0x0822 (5024x3350, 1.395x) & 0x0823 (4672x3114, 1.50x) S35 3:2 -> 4336x2890
+         * SplitEE intermediate (fits PFR 3.16 MB, 4x4 sub_div matches stock 0x0821). */
+        u32 ew = (mode == 0x822u) ? 5024u : 4672u;
+        u32 eh = (mode == 0x822u) ? 3350u : 3114u;
+        if (half(r+0x50) != ew || half(r+0x62) != eh)
             return K60_SPLIT_INVALID;
         *(u32 *)(in->coefficients20 + 4u) = 0x00040004u;
-        in->target[0] = 4336;
-        in->target[1] = 2890;
+        wh_tgt = 4336u | (2890u << 16);
     }
+    in->target[0] = (uint16_t)wh_tgt;
+    in->target[1] = (uint16_t)(wh_tgt >> 16);
 
     u32 rc = k60_split5002_build(&f->pair, in);
     if (!rc && (f->aspect[0] != at(0x123dcf4u) || f->aspect[1] != at(0x123dcf8u)))
         rc = K60_SPLIT_INVALID;
     for (u32 side = 0; !rc && side < 2u; ++side) {
         const u8 *p = f->pair.config[side];
-        if (mode == 0x882u || mode == 0x822u) {
+        if (mode != 0x5002u) {
             const uint16_t *g = (const uint16_t *)(p+0xa24);
-            u32 gx = (mode == 0x882u) ? (side * 1920u) : (side ? 2176u : 0u);
-            u32 gw = (mode == 0x882u) ? 1920u : (side ? 2160u : 2176u);
-            u32 gh = (mode == 0x882u) ? 2160u : 2890u;
-            if (g[0] != gx || g[1] || g[2] != gw || g[3] != gh)
+            u32 split = (mode == 0x882u) ? 1920u : 2176u;
+            if (g[0] != (side ? split : 0u) || g[1] ||
+                g[2] != (side ? in->target[0] - split : split) || g[3] != in->target[1])
                 rc = K60_SPLIT_INVALID;
             continue;
         }

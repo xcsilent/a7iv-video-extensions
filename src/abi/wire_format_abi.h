@@ -10,12 +10,14 @@
 
 #define A7M4_WIRE_FULL_MAGIC      0x4C4C4655u /* "FULL" */
 #define A7M4_WIRE_TAG_BASE        0xA5u       /* tag = A7M4_WIRE_TAG_BASE + profile_id (1..6) */
+#define A7M4_WIRE_TAG_35K_32_S35  0xA5u       /* 3456x2304, mode 0x0823 PAL50/NTSC60 S35 3:2 (1.50x) */
 #define A7M4_WIRE_TAG_4K_FULL     0xA6u       /* 3840x2160, mode 0x5002 */
-#define A7M4_WIRE_TAG_35K_OG      0xA7u       /* 3456x2304, mode 0x5002 */
+#define A7M4_WIRE_TAG_35K_OG      0xA7u       /* 3456x2304, mode 0x5002 (Full-Frame Open Gate) */
 #define A7M4_WIRE_TAG_35K_HD      0xA8u       /* 1920x1080, mode 0x5002 */
 #define A7M4_WIRE_TAG_58K_4K      0xA9u       /* 3840x2160, mode 0x0882 PAL50 */
 #define A7M4_WIRE_TAG_58K_HD      0xAAu       /* 1920x1080, mode 0x0882 PAL50 */
-#define A7M4_WIRE_TAG_S35_4K_OG   0xABu       /* 3840x2560, mode 0x0822 PAL50 S35 3:2 */
+#define A7M4_WIRE_TAG_S35_4K_32   0xABu       /* 3840x2560, mode 0x0822 PAL50 S35 4K 3:2 (1.395x) */
+#define A7M4_WIRE_TAG_S35_4K_OG   A7M4_WIRE_TAG_S35_4K_32 /* legacy alias */
 
 #define A7M4_LIBMPR_OG_FLAG_VA    0x0045EE80ULL
 #define A7M4_LIBMPR_PB_WH_VA      0x0045EE84ULL

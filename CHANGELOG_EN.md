@@ -6,6 +6,30 @@
 
 ---
 
+## Playback Embedded LUT Alignment, `0x0822` 5.0K (1.395×) Upgrade & `0x0823` 3.5K S35 Toggle (2026-12-22)
+
+Synced two core firmware upgrades and SRAW Studio color fixes from `main`:
+
+### Updates & Fixes
+
+1. **Playback Embedded LUT Aligned with Stock A7C II Display LUT Switch (`50a898a`)**:
+   - Aligned embedded-LUT playback behavior in `appFw.so` (`AP_PB_LUT_SLOT` `0x315A9A4` + `0x321C5A0 / 0x35BF0D4 / 0x35BF0E4 / 0x35BF0F4`) and `CPAPP-B.BIN` VFX MLUT driver so playback embedded LUTs follow the stock Display LUT switch identically to A7C II.
+2. **Upgraded S35 4K 3:2 (`0x0822`) to `5024×3350` (1.395×) & Added `0x0823` 3.5K OG APS-C Toggle (`60ec571`)**:
+   - Upgraded `XAVC HS 4K 3:2 S35` (`0x0822`, PAL 50p, token `0xAB`) active readout from `4672×3114` to **`5024×3350`** (`1.395×` crop, ~`16.57 ms` theoretical readout, `Z=69 / E=14`) for wider FOV and sharper oversampling.
+   - Added `0x0823` (`4672×3114` exact `1.50×` S35 3:2 → `3456×2304` PAL 50p / NTSC 60p, token `0xA5`) wired to the **APS-C S35 Shooting** menu and custom-key toggle (`0x1BA2D98`) under `XAVC HS 3.5K OG`, persisted in `/log/ext_fmt.bin` with distinct `3.5K OG` / `3.5K S35` HUD labels.
+3. **SRAW Studio Color Pipeline Fixes (`f82194d`)**:
+   - Fixed viewport double-gamma, S-Log3 gamut/luma mapping, export VUI tags, and Adobe DCP Bradford chromatic adaptation.
+
+### Core Component Checksums (Fully Classified, 0 Unclassified, Verified via `patch/apply.py`)
+
+| Diff Manifest | Output Component | Output SHA-256 | Diff Runs |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `9a1a0e03906a6a3fe473959603146118177f0b9d0d18ee11c04a80ce959645db` | `1244` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `0de401914d89f772c695b72c7d43a0d93c819050fbd19dfaa067018e4f8034b3` | `963` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+
+---
+
 ## S35 4K 3:2 (`0x0822`), USB-C SSD Video sRAW Plugin & SRAW Studio v0.1 (2026-12-21)
 
 Synced the latest `main` firmware diffs, refactored source layout (`src/abi/`, `src/ap/`, `src/cp/`, `src/raw_rec/`), and the cross-platform **SRAW Studio `v0.1`** desktop workstation:

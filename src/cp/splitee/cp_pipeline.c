@@ -163,9 +163,10 @@ static u32 profile_wh(u32 token) {
         0x04380780u, /* 4 (0xA8): 1920x1080 (0x5002 HD) */
         0x08700f00u, /* 5 (0xA9): 3840x2160 (0x0882 PAL50) */
         0x04380780u, /* 6 (0xAA): 1920x1080 (0x0882 PAL50 HD) */
-        0x0a000f00u, /* 7 (0xAB): 3840x2560 (0x0822 PAL50 S35 4K OG) */
+        0x0a000f00u, /* 7 (0xAB): 3840x2560 (0x0822 PAL50 S35 4K 3:2 1.395x) */
+        0x09000d80u, /* 8 (0xA5): 3456x2304 (0x0823 PAL50/NTSC60 S35 3.5K 3:2 1.50x) */
     };
-    u32 code = token & 7u;
+    u32 code = token & 15u;
     return code >= 2u && code < 2u + sizeof(wh)/sizeof(wh[0]) ? wh[code - 2u] : 0u;
 }
 
@@ -174,8 +175,8 @@ static int k60_is_og_wh(u32 wh) {
 }
 
 static int k60_is_og_token(u32 token) {
-    u32 code = token & 7u;
-    return code == 3u || code == 7u;
+    u32 code = token & 15u;
+    return code == 3u || (code - 7u) <= 1u;
 }
 
 /* One active plan generation. Select cannot replace it until all slots drain.
@@ -269,10 +270,12 @@ void k60_full_format_commit(const u8 *message) {
     u32 tagged = message[0] == 5u && message[3] == 0x40u &&
                  message[8] == FULL_FORMAT_SIZE && message[9] <= 1u && !z &&
                  message[18] == FULL_FORMAT_YUV &&
-                 ((tag >= 0xa6u && tag <= 0xa8u) ||
+                 ((tag >= 0xa5u && tag <= 0xa8u) ||
                   (message[9] == 1u && tag >= 0xa9u && tag <= 0xabu));
+    u32 code = tagged ? (tag - 0xa4u) : 0u;
+    if (code == 1u) code = 8u;
     __atomic_store_n(&k60_full_format_desired,
-                     (pending & ~7u) | (tagged ? tag - 0xa4u : 0u), __ATOMIC_RELEASE);
+                     (pending & ~15u) | code, __ATOMIC_RELEASE);
 }
 
 static u32 full_format_selected(void) {
@@ -324,7 +327,8 @@ u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
     if (token && s) {
         u32 selected_mode = 0x5002u;
         u32 rc;
-        if ((token & 7u) >= 5u) {
+        u32 code = token & 15u;
+        if (code >= 5u) {
             u32 err = 0u;
             if (s->k58_error)
                 s->k58_error = k58_catalog_attach(&s->k58_catalog);
@@ -339,14 +343,14 @@ u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
                 rc = 0x8000880au;
                 goto unlock;
             }
-            selected_mode = ((token & 7u) == 7u) ? K822_MODE : K58_MODE;
+            selected_mode = (code == 8u) ? K823_MODE : (code == 7u) ? K822_MODE : K58_MODE;
         }
         rc = ((u32 (*)(u32, u32, u32, u32, u32, u32, u32, void *))0xa1c917u)(
             selected_mode, f5, f6, 0x4394a9u, variant, 3, 1, out);
         if (word(out) == selected_mode) {
             int reuse_same = any_slot_ready(s) && (mode_epoch(s) & 1u) &&
-                             (s->format_token & 7u) == (token & 7u) &&
-                             (s->active_token & 7u) == (token & 7u);
+                             (s->format_token & 15u) == code &&
+                             (s->active_token & 15u) == code;
             s->format_plan = (u32)(uintptr_t)out;
             s->format_token = token;
             if (!reuse_same)
@@ -997,8 +1001,8 @@ static __attribute__((noinline)) int cp_lcd_apply_aspect(struct hs4k_state **sp,
 static __attribute__((noinline)) u32 k60_og_active_code(void) {
     struct hs4k_state *s = state();
     if (!s || !(mode_epoch(s) & 1u)) return 0u;
-    u32 code = s->format_token & 7u;
-    return (code == 3u || code == 7u) ? code : 0u;
+    u32 code = s->format_token & 15u;
+    return (code == 3u || (code - 7u) <= 1u) ? code : 0u;
 }
 
 static int k60_is_35k_og_active(void) { return k60_og_active_code() != 0u; }
@@ -1031,7 +1035,7 @@ u32 k60_mode_plans_equivalent_impl(const u8 *active, const u8 *working) {
     u32 eq = ((u32 (*)(const u8 *, const u8 *))0xa1e49bu)(active, working);
     if (eq && k60_stream_mode(word(active)) && word(working) == word(active)) {
         struct hs4k_state *s = state();
-        if (s && s->format_token && (s->format_token & 7u) != (s->active_token & 7u))
+        if (s && s->format_token && (s->format_token & 15u) != (s->active_token & 15u))
             return 0u;
     }
     return eq;
@@ -1161,8 +1165,8 @@ u32 k60_zpd_hw_table_impl(u32 dst, u32 cap, const u32 *p_tidx) {
     u32 src = 0x00d40b68u + ((tidx <= 3u) ? tidx : 0u) * 0x900u;
     u32 rc = ((u32 (*)(u32, u32))0x00a3c9b5u)(dst, src);
     if (rc != 0u) {
-        u32 code = k60_og_active_code();
-        if ((tidx == 1u && code == 3u) || (tidx == 3u && code == 7u)) {
+        u32 code = k60_og_active_code(); /* 0, 3, 7, or 8 */
+        if ((tidx == 1u && code == 3u) || (tidx == 3u && code >= 7u)) {
             *(volatile uint16_t *)(uintptr_t)(dst + 0x52u) = 31u;
             *(volatile uint16_t *)(uintptr_t)(dst + 0x54u) = (tidx == 1u) ? 0x0100u : 0x1000u;
         }
@@ -1172,10 +1176,9 @@ u32 k60_zpd_hw_table_impl(u32 dst, u32 cap, const u32 *p_tidx) {
 
 __attribute__((section(".text.k58_hooks")))
 static u32 k60_zpd_og_select(u32 tidx, const u32 *t1, const u32 *t3) {
-    u32 code = k60_og_active_code();
-    if (tidx == 1u && code == 3u) return (u32)(uintptr_t)t1;
-    if (tidx == 3u && code == 7u) return (u32)(uintptr_t)t3;
-    return 0u;
+    u32 code = k60_og_active_code(); /* 0, 3, 7, or 8 */
+    return (tidx == 1u && code == 3u) ? (u32)(uintptr_t)t1 :
+           (tidx == 3u && code >= 7u) ? (u32)(uintptr_t)t3 : 0u;
 }
 
 __attribute__((section(".text.k58_hooks")))
@@ -1203,7 +1206,7 @@ u32 k60_idt_aspect_impl(u32 o) {
                 return k60_is_og_token(s->slots[idx].format_token) ? 2u : asp;
             u32 m = load(o + 0x4b8u);
             if ((mode_epoch(s) & 1u) && k60_is_og_token(s->format_token) &&
-                (m == 0x5002u || m == 0x0822u))
+                (m == 0x5002u || (m & ~1u) == 0x0822u))
                 return 2u;
         }
     }
@@ -1266,7 +1269,8 @@ u32 k60_raw_fmt_select(u32 o, u32 stock_fmt) {
             u32 need_mb = (mode_key == 0x0B20u) ? 6u :
                           (mode_key == 0x5002u) ? 16u :
                           (mode_key == 0x0821u) ? 24u :
-                          (mode_key == 0x0822u) ? 28u :
+                          (mode_key == 0x0822u) ? 33u :
+                          (mode_key == 0x0823u) ? 28u :
                           (mode_key == 0x0882u) ? 36u : 54u;
             if (cap_mb < need_mb) {
                 if (ctl_b[2] < 0xFFu) ctl_b[2] = (u8)(ctl_b[2] + 1u);
@@ -1286,9 +1290,10 @@ u32 k60_raw_fmt_select(u32 o, u32 stock_fmt) {
 }
 #endif
 __attribute__((section(".text.rc_prepare")))
-const void *k822_ipl0_2_ptr(void) {
+const void *k822_ipl0_2_ptr(u32 mode) {
     struct hs4k_state *s = state();
-    return (s && !s->k58_error) ? (const void *)s->k58_catalog.ipl0_2_822 : (const void *)0xbf50b4u;
+    return (s && !s->k58_error) ? (const void *)s->k58_catalog.s35[mode & 1u].ipl0_2
+                                : (const void *)0xbf50b4u;
 }
 
 __attribute__((section(".text.rc_prepare")))
@@ -1296,8 +1301,8 @@ const void *k58_zaf_sgc_table_ptr(u32 mode) {
     struct hs4k_state *s = state();
     if (!s || s->k58_error)
         return 0;
-    if (mode == K822_MODE)
-        return s->k58_catalog.zaf_sgc_table_822;
+    if ((mode & ~1u) == K822_MODE)
+        return s->k58_catalog.s35[mode & 1u].zaf_sgc;
     if (!__atomic_load_n(&s->k58_catalog.zaf_sgc_valid, __ATOMIC_ACQUIRE))
         return 0;
     return s->k58_catalog.zaf_sgc_table;

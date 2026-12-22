@@ -6,6 +6,30 @@
 
 ---
 
+## 回放内嵌 LUT 对齐原厂开关、`0x0822` 升级至 5.0K（1.395×）与 `0x0823` 3.5K S35 切换（2026-12-22）
+
+同步主分支最新两项核心功能更新及 SRAW Studio 色彩修复：
+
+### 本次更新与修复
+
+1. **回放内嵌 LUT 与原厂 A7C II「显示 LUT」控制对齐（`50a898a`）**：
+   - 在 `appFw.so`（`AP_PB_LUT_SLOT` `0x315A9A4` 及 `0x321C5A0 / 0x35BF0D4 / 0x35BF0E4 / 0x35BF0F4`）与 `CPAPP-B.BIN` VFX MLUT 驱动中同步对齐回放模式下的内嵌 LUT 还原与「显示 LUT」开关控制，行为与原厂 A7C II 保持一致。
+2. **S35 4K 3:2（`0x0822`）升级至 `5024×3350`（1.395×）并新增 `0x0823` 3.5K OG APS-C 切换（`60ec571`）**：
+   - 将 `XAVC HS 4K 3:2 S35`（`0x0822`，PAL 50p，令牌 `0xAB`）源有效读出由 `4672×3114` 升级为 **`5024×3350`**（`1.395×` 裁切，理论读出约 `16.57 ms`，`Z=69 / E=14`），进一步扩大视角并提升超采样解析力。
+   - 新增 `0x0823`（`4672×3114` 精确 `1.50×` S35 3:2 → `3456×2304` PAL 50p / NTSC 60p，令牌 `0xA5`），并在 `XAVC HS 3.5K OG` 下接入机身「APS-C S35 拍摄」菜单与自定义键实时切换（`0x1BA2D98`，持久化至 `/log/ext_fmt.bin`，HUD 自动区分 `3.5K OG` / `3.5K S35`）。
+3. **SRAW Studio 色彩管线修复（`f82194d`）**：
+   - 修复视窗双重 Gamma、S-Log3 色域/亮度映射、导出 VUI 标记与 Adobe DCP Bradford 色适应转换。
+
+### 核心组件校验信息（已全分类，0 未归类项，`patch/apply.py` 逐字节验证通过）
+
+| 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `9a1a0e03906a6a3fe473959603146118177f0b9d0d18ee11c04a80ce959645db` | `1244` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `0de401914d89f772c695b72c7d43a0d93c819050fbd19dfaa067018e4f8034b3` | `963` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
+
+---
+
 ## S35 4K 3:2（`0x0822`）、USB-C SSD 视频 sRAW 插件与 SRAW Studio v0.1（2026-12-21）
 
 同步主分支最新全量固件补丁、重构后源码（含共享 `src/abi/` 与 `src/raw_rec/`）及跨平台桌面工作站 **SRAW Studio `v0.1`**：

@@ -153,7 +153,7 @@ def run_full_suite(cp_dir: Path = CP_DIR):
         wire = bytearray(WIRES['full50'])
         wire[19], wire[9] = tag, 1
         uc.mem_write(msg, bytes(wire))
-        put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~7) + 9)
+        put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~15) + 17)
         call_fn(uc, syms['k60_full_format_commit'], msg)
         put(syms['k60_full_format_snapshot'], get(syms['k60_full_format_desired']))
         call_fn(uc, syms['k60_stream_select'], *select_args)
@@ -304,7 +304,7 @@ def run_full_suite(cp_dir: Path = CP_DIR):
     # 7. 0x0882 off-center PDAF crop coordinate translation (0x91238A hook via 0x913810 & 0x914200)
     pdaf_offset_report = verify_pdaf_crop_offset(cp_dir)
 
-    # 8. 0x0822 S35 4K Open Gate (4672x3114 -> 4336x2890 SplitEE -> 3840x2560 PAL50) full verification
+    # 8. 0x0822 S35 4K 3:2 (5024x3350 -> 4336x2890 SplitEE -> 3840x2560 PAL50) + 0x0823 S35 3.5K 3:2 full verification
     s35_og_report = verify_s35_og_0822(cp_dir) if meta.get('s35_og') else None
 
     if has_rx1:
@@ -358,9 +358,9 @@ def verify_0882_ddx(cp_dir: Path) -> dict:
     stop, sp = 0x0207F000, 0x02060000
     factory_obj, user_obj = 0x012762A4, 0x01278394
     state_va = 0x02680000
-    state_bytes = 46344 if meta.get('s35_og') else 44888
+    state_bytes = 47800 if meta.get('s35_35k_og') else (46344 if meta.get('s35_og') else 44888)
     ddx5002_va = state_va + state_bytes - 88
-    ddx58k_va = ddx5002_va - (208 if meta.get('s35_og') else 112)
+    ddx58k_va = ddx5002_va - (304 if meta.get('s35_35k_og') else (208 if meta.get('s35_og') else 112))
     heap = [0x02700000]
     allocs, frees, cache_cleans, loader_calls, dma_calls = [], [], [], [], []
     native_loader = [False]
@@ -560,7 +560,7 @@ def verify_preview_cache_key_distinct(cp_dir: Path) -> dict:
     def get(addr):
         return struct.unpack('<I', mu.mem_read(addr, 4))[0]
 
-    mu.mem_write(state_va, bytes(46344))
+    mu.mem_write(state_va, bytes(47800))
     put(syms['k60_stream_bound'], state_va)
     put(state_va + 24076, 1)            # s->slots[0].ready = 1
     put(fam_va, 0x46355031)             # K60_FAMILY_READY
@@ -573,7 +573,7 @@ def verify_preview_cache_key_distinct(cp_dir: Path) -> dict:
         struct.pack_into('<I', req, 0x20, mode)
         put(owner + 0x4B8, mode)
         mu.mem_write(req_va, bytes(req))
-        if mode in (0x0882, 0x0822, 0x5002):
+        if mode in (0x0882, 0x0822, 0x0823, 0x5002):
             mu.mem_write(fam_va + 608, bytes(req))
         put(ctl + store_off, 0xDEADBEEF)
         mu.reg_write(arm.UC_ARM_REG_R4, ctl)
@@ -595,16 +595,18 @@ def verify_preview_cache_key_distinct(cp_dir: Path) -> dict:
     for name, hook_va, resume_va, off in sites:
         k_882 = run_key_hook(hook_va, resume_va, 0x0882, off)
         k_822 = run_key_hook(hook_va, resume_va, 0x0822, off)
+        k_823 = run_key_hook(hook_va, resume_va, 0x0823, off)
         k_5002 = run_key_hook(hook_va, resume_va, 0x5002, off)
         k_880 = run_key_hook(hook_va, resume_va, 0x0880, off)
         assert k_882 == (fam_va ^ 0x0882), (name, hex(k_882), hex(fam_va ^ 0x0882))
         assert k_822 == (fam_va ^ 0x0822), (name, hex(k_822), hex(fam_va ^ 0x0822))
+        assert k_823 == (fam_va ^ 0x0823), (name, hex(k_823), hex(fam_va ^ 0x0823))
         assert k_5002 == (fam_va ^ 0x5002), (name, hex(k_5002), hex(fam_va ^ 0x5002))
-        assert len({k_882, k_822, k_5002}) == 3, (name, 'cache key collision!', hex(k_882), hex(k_822), hex(k_5002))
-        for k in (k_882, k_822, k_5002):
-            assert k not in (0xFFFFFFFF, 0x0882, 0x0822, 0x5002, 0x0880, 0x0821)
+        assert len({k_882, k_822, k_823, k_5002}) == 4, (name, 'cache key collision!')
+        for k in (k_882, k_822, k_823, k_5002):
+            assert k not in (0xFFFFFFFF, 0x0882, 0x0822, 0x0823, 0x5002, 0x0880, 0x0821)
         assert k_880 == 0x0880, (name, hex(k_880))
-        out[name] = {'0x0882': hex(k_882), '0x0822': hex(k_822), '0x5002': hex(k_5002), '0x0880_neg': hex(k_880)}
+        out[name] = {'0x0882': hex(k_882), '0x0822': hex(k_822), '0x0823': hex(k_823), '0x5002': hex(k_5002), '0x0880_neg': hex(k_880)}
     return out
 
 
@@ -674,7 +676,7 @@ def verify_pdaf_crop_offset(cp_dir: Path) -> dict:
 
 
 def verify_s35_og_0822(cp_dir: Path) -> dict:
-    """Comprehensive Unicorn verification of 0x0822 S35 4K Open Gate (4672x3114 -> 4336x2890 -> 3840x2560)."""
+    """Comprehensive Unicorn verification of 0x0822 S35 4K 3:2 (5024x3350 -> 3840x2560) & 0x0823 S35 3.5K 3:2 (4672x3114 -> 3456x2304)."""
     uc, meta, _, syms = load_cp_uc(cp_dir)
     uc.reg_write(arm.UC_ARM_REG_C1_C0_2, 0xF00000)
     uc.reg_write(arm.UC_ARM_REG_FPEXC, 0x40000000)
@@ -735,6 +737,9 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
             put(ctx + 0xB3C, 0x0A000F00)
             put(ctx + 0xB48, 2)
             ret(mu, owner + 0x460)
+        elif pc == 0x585FB8:
+            mu.mem_write(r0, bytes(mu.mem_read(r1, r2)))
+            ret(mu, r0)
         elif pc == 0xA32386:
             raise AssertionError('Unexpected native assertion')
 
@@ -761,9 +766,12 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         wire = bytearray(WIRES['full50'])
         wire[19], wire[9] = tag, pal
         uc.mem_write(msg, bytes(wire))
-        put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~7) + 9)
+        # Exercise REAL seqlock path: k60_full_format_begin -> k60_full_format_commit -> k60_full_format_copy
+        uc.reg_write(arm.UC_ARM_REG_R8, 0x2068100)
+        call_fn(uc, syms['k60_full_format_begin'], 0, 3)
+        assert (get(syms['k60_full_format_desired']) & 15) == 1
         call_fn(uc, syms['k60_full_format_commit'], msg)
-        put(syms['k60_full_format_snapshot'], get(syms['k60_full_format_desired']))
+        call_fn(uc, syms['k60_full_format_copy'], B, 0x2068100, 16)
 
     # NTSC 0xAB rejected -> stock 0x0821
     publish(0xAB, 0)
@@ -777,18 +785,20 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     assert call_fn(uc, syms['k60_profile_plan_wh'], MODE_PLAN) == 0x0A000F00
     assert call_fn(uc, syms['k60_calcrc_aspect'], MODE_PLAN) == 2
 
-    # 2. Verify row 31 request & staging delta on col 14
+    # 2. Verify row 31 (0x0822) & row 32 (0x0823) requests & staging delta on col 14
     cat = get(controller + 0x684)
-    assert get(cat + 4) == 32 and get(get(cat + 8) + 31 * 4) == 0x822
+    assert get(cat + 4) == 33 and get(get(cat + 8) + 31 * 4) == 0x822 and get(get(cat + 8) + 32 * 4) == 0x823
     req = bytes(uc.mem_read(get(cat + 16) + 31 * 348, 348))
     assert struct.unpack_from('<I', req, 0x20)[0] == 0x822
-    assert struct.unpack_from('<H', req, 0x50)[0] == 4672
-    assert struct.unpack_from('<H', req, 0x62)[0] == 3114
-    assert struct.unpack_from('<H', req, 0x88)[0] == 65
-    assert struct.unpack_from('<2H', req, 0xF0) == (1168, 778)
-    assert struct.unpack_from('<2H', req, 0x154) == (989, 16 * 48 + 19)
+    assert struct.unpack_from('<H', req, 0x4C)[0] == 12
+    assert struct.unpack_from('<H', req, 0x50)[0] == 5024
+    assert struct.unpack_from('<H', req, 0x54)[0] == 12
+    assert struct.unpack_from('<H', req, 0x62)[0] == 3350
+    assert struct.unpack_from('<H', req, 0x88)[0] == 69
+    assert struct.unpack_from('<2H', req, 0xF0) == (992, 660)
+    assert struct.unpack_from('<2H', req, 0x154) == (989, 14 * 48 + 19)
     assert call_fn(uc, syms['k58_stage_bytes'], 0, 31) == 0
-    delta822 = {6: 0x5B, 7: 3, 8: 0x1F, 9: 6, 14: 0x10, 16: 0x21, 25: 0x2B}
+    delta822 = {6: 0xE5, 7: 2, 8: 0x95, 9: 6, 14: 0x0E, 16: 0x23, 25: 0x2D}
     for i in range(129):
         row_va = 0xFB33EC + 24 * i
         dst = get(row_va)
@@ -809,7 +819,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     assert call_fn(uc, syms['k60_stream_prepare'], owner, 0) == owner + 0x460
 
     st = get(syms['k60_stream_bound'])
-    assert get(st + 56) == 46344
+    assert get(st + 56) == 47800
     fam = st + 76
     cfg0, cfg1 = fam + 604 + 4 + 348, fam + 604 + 4 + 348 + 0xBB8
     assert get(cfg0 + 4) == 0xBF4758 and get(cfg1 + 4) == 0xBF5310
@@ -817,9 +827,11 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     g1 = struct.unpack('<4H', uc.mem_read(cfg1 + 0xA24, 8))
     assert g0 == (0, 0, 2176, 2890) and g1 == (2176, 0, 2160, 2890), (g0, g1)
 
-    # 4. IPL0_2 custom y_orig=778 pointer & 0xBF4758/0xBF5310 coefficients
-    ipl0_822_ptr = call_fn(uc, syms['k822_ipl0_2_ptr'])
-    assert get(ipl0_822_ptr) == 0x030A0101, hex(get(ipl0_822_ptr))
+    # 4. IPL0_2 custom y_orig=660 (0x0822) & y_orig=778 (0x0823) pointers & 0xBF4758/0xBF5310 coefficients
+    ipl0_822_ptr = call_fn(uc, syms['k822_ipl0_2_ptr'], 0x822)
+    ipl0_823_ptr = call_fn(uc, syms['k822_ipl0_2_ptr'], 0x823)
+    assert get(ipl0_822_ptr) == 0x02940101, hex(get(ipl0_822_ptr))
+    assert get(ipl0_823_ptr) == 0x030A0101, hex(get(ipl0_823_ptr))
     parent, child = 0x1300000, 0x1310000
     for ctl, vt in ((parent, 0xBF2784), (child, 0xBF2838)):
         put(ctl, vt)
@@ -849,16 +861,50 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     uc.mem_write(param_va, struct.pack('<3I', 0x822, 0, 0))
     zaf822_ptr = call_fn(uc, 0x255FE4, param_va)
     assert zaf822_ptr != 0 and zaf822_ptr != 0xC127D0, hex(zaf822_ptr)
-    assert get(zaf822_ptr + 0x34) == (16 | (0x09E0 << 16))
-    assert get(zaf822_ptr + 0x38) == (65 | (496 << 16))
-    assert get(zaf822_ptr + 0xB4) == 3114 + 65 + 102
+    assert get(zaf822_ptr + 0x34) == (14 | (0x09E0 << 16))
+    assert get(zaf822_ptr + 0x38) == (69 | (496 << 16))
+    assert get(zaf822_ptr + 0xB4) == 3350 + 69 + 102
     assert get(zaf822_ptr + 0x13C) == 1958
     uc.mem_write(config_va, bytes(12))
     assert call_fn(uc, 0x2474F0, param_va, config_va) == 1
     uc.mem_write(0x2068440, struct.pack('<3I', 0x821, 0, 0))
     assert call_fn(uc, 0x255988, param_va) == call_fn(uc, 0x255988, 0x2068440)
 
-    # 6. ZPD S35 3:2 grid (tidx=3 -> 65x31 @ y0=16, y_start=0x1000; tidx=1 untouched)
+    # 5b. 0x0823 (0xA5, S35 3.5K 3:2 4672x3114 -> 3456x2304, NTSC 60p & PAL 50p) end-to-end check
+    req823 = bytes(uc.mem_read(get(cat + 16) + 32 * 348, 348))
+    assert struct.unpack_from('<I', req823, 0x20)[0] == 0x823
+    assert struct.unpack_from('<H', req823, 0x4C)[0] == 188
+    assert struct.unpack_from('<H', req823, 0x50)[0] == 4672
+    assert struct.unpack_from('<H', req823, 0x54)[0] == 188
+    assert struct.unpack_from('<H', req823, 0x62)[0] == 3114
+    assert struct.unpack_from('<H', req823, 0x88)[0] == 65
+    assert struct.unpack_from('<2H', req823, 0xF0) == (1168, 778)
+    assert call_fn(uc, syms['k58_stage_bytes'], 0, 32) == 0
+    delta823 = {6: 0x5B, 7: 3, 8: 0x1F, 9: 6, 14: 0x10, 16: 0x21, 25: 0x2B}
+    for i in range(129):
+        row_va = 0xFB33EC + 24 * i
+        dst = get(row_va)
+        reg_addr = struct.unpack('<H', uc.mem_read(dst - 2, 2))[0]
+        got_val = uc.mem_read(dst, 1)[0]
+        exp_val = delta823.get(reg_addr, uc.mem_read(row_va + 4 + 14, 1)[0])
+        assert got_val == exp_val, (reg_addr, hex(got_val), hex(exp_val))
+    uc.mem_write(param_va, struct.pack('<3I', 0x823, 0, 0))
+    zaf823_ptr = call_fn(uc, 0x255FE4, param_va)
+    assert zaf823_ptr != 0 and zaf823_ptr != zaf822_ptr and zaf823_ptr != 0xC127D0, hex(zaf823_ptr)
+    assert get(zaf823_ptr + 0x34) == (16 | (0x09E0 << 16))
+    assert get(zaf823_ptr + 0x38) == (65 | (496 << 16))
+    assert get(zaf823_ptr + 0xB4) == 3114 + 65 + 102
+    assert call_fn(uc, 0x2474F0, param_va, config_va) == 1
+    assert call_fn(uc, 0x255988, param_va) == call_fn(uc, 0x255988, 0x2068440)
+    # NTSC (pal=0) & PAL (pal=1) 0xA5 both select 0x0823 with 3456x2304 (0x09000D80) & ZPD tidx=3 31 rows
+    for pal_flag in (0, 1):
+        publish(0xA5, pal_flag)
+        call_fn(uc, syms['k60_stream_select'], *select_args)
+        assert get(MODE_PLAN) == 0x823
+        assert call_fn(uc, syms['k60_profile_plan_wh'], MODE_PLAN) == 0x09000D80
+        assert call_fn(uc, syms['k60_calcrc_aspect'], MODE_PLAN) == 2
+
+    # 6. ZPD S35 3:2 grid (tidx=3 -> 65x31 @ y0=16, y_start=0x1000 for both 0x0823/0xA5 & 0x0822/0xAB)
     hw_dst, tidx_va = 0x2069000, 0x2069A00
     put(tidx_va, 3)
     assert call_fn(uc, syms['k60_zpd_hw_table_impl'], hw_dst, 0x900, tidx_va) != 0
@@ -871,7 +917,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     assert call_fn(uc, syms['k60_zpd_grid_desc_impl'], 1, 1) == 0
     assert call_fn(uc, syms['k60_zpd_area_desc_impl'], 1, 0) == 0
 
-    # 7. 0x0822 1:1 SplitEE DDX (keys 29/30) byte-for-byte parity with idx0 factory/user crop
+    # 7. 0x0822 (keys 29/30) & 0x0823 (keys 31/32) 1:1 SplitEE DDX byte-for-byte parity with idx0
     factory_obj, user_obj = 0x012762A4, 0x01278394
     sources = ddx_codec.load_sources()
     f_raw, u_raw = sources[0].table(0), sources[1].table(0)
@@ -883,46 +929,53 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         put(obj + 16, 25, 51)
         put(obj + 2424, 0, length)
         put(obj + 0x20E8, 0)
-    win822 = {1: (1168, 778, 2512, 3130), 2: (3328, 778, 2512, 3130)}
     desc, win_va, info = 0x02610000, 0x02620000, 0x02630000
-    for side, (x0, y0, ww, hh) in win822.items():
-        uc.mem_write(desc, struct.pack('<5I6H', 0x12C12C02, 0x01900000, 0x01956C10, 0, 0, *([0] * 6)))
-        uc.mem_write(info, struct.pack('<IB', 0x0822, side))
-        uc.mem_write(win_va, struct.pack('<HHii', hh, ww, y0, x0))
-        uc.reg_write(arm.UC_ARM_REG_R6, info)
-        uc.reg_write(arm.UC_ARM_REG_R0, 0x01275F00)
-        uc.reg_write(arm.UC_ARM_REG_R1, 0x02640000)
-        uc.reg_write(arm.UC_ARM_REG_R2, desc)
-        uc.reg_write(arm.UC_ARM_REG_R3, win_va)
-        uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
-        uc.reg_write(arm.UC_ARM_REG_LR, 0x207F001)
-        uc.emu_start(0x7D9EA7, 0x7D9EAA, count=10_000_000)
-        d = struct.unpack('<5I6H', loader_calls[-1][0])
-        exp_idx = 28 + side
-        assert d[0] == ((exp_idx << 20) | (exp_idx << 8) | 2), hex(d[0])
-        for k, pts in enumerate((f_pts, u_pts)):
-            cropped = sorted((x - x0, y - y0) for x, y in pts if x0 <= x < x0 + ww and y0 <= y < y0 + hh)
-            logical = ddx_codec.encode_ddx(cropped)
-            dma = ddx_codec.pad_sentinels(logical, 16)
-            assert d[3 + k] == len(logical)
-            assert bytes(uc.mem_read(d[1 + k], len(dma))) == dma
+    for mode_id, key_base, wins in (
+        (0x0822, 28, {1: (992, 660, 2688, 3366), 2: (3328, 660, 2688, 3366)}),
+        (0x0823, 30, {1: (1168, 778, 2512, 3130), 2: (3328, 778, 2512, 3130)}),
+    ):
+        for side, (x0, y0, ww, hh) in wins.items():
+            uc.mem_write(desc, struct.pack('<5I6H', 0x12C12C02, 0x01900000, 0x01956C10, 0, 0, *([0] * 6)))
+            uc.mem_write(info, struct.pack('<IB', mode_id, side))
+            uc.mem_write(win_va, struct.pack('<HHii', hh, ww, y0, x0))
+            uc.reg_write(arm.UC_ARM_REG_R6, info)
+            uc.reg_write(arm.UC_ARM_REG_R0, 0x01275F00)
+            uc.reg_write(arm.UC_ARM_REG_R1, 0x02640000)
+            uc.reg_write(arm.UC_ARM_REG_R2, desc)
+            uc.reg_write(arm.UC_ARM_REG_R3, win_va)
+            uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
+            uc.reg_write(arm.UC_ARM_REG_LR, 0x207F001)
+            uc.emu_start(0x7D9EA7, 0x7D9EAA, count=10_000_000)
+            d = struct.unpack('<5I6H', loader_calls[-1][0])
+            exp_idx = key_base + side
+            assert d[0] == ((exp_idx << 20) | (exp_idx << 8) | 2), hex(d[0])
+            for k, pts in enumerate((f_pts, u_pts)):
+                cropped = sorted((x - x0, y - y0) for x, y in pts if x0 <= x < x0 + ww and y0 <= y < y0 + hh)
+                logical = ddx_codec.encode_ddx(cropped)
+                dma = ddx_codec.pad_sentinels(logical, 16)
+                assert d[3 + k] == len(logical)
+                assert bytes(uc.mem_read(d[1 + k], len(dma))) == dma
 
-    # 8. Pixel Mapping clear invalidates all 4 slots (0x0882 + 0x0822)
-    ddx58k_va = st + 46344 - 88 - 208
+    # 8. Pixel Mapping clear invalidates all 6 slots (0x0882 + 0x0822 + 0x0823)
+    ddx58k_va = st + 47800 - 88 - 304
     uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
     uc.reg_write(arm.UC_ARM_REG_LR, 0x207F001)
     uc.emu_start(0x7DA8B3, 0x7DA8B6, count=100000)
-    assert get(ddx58k_va + 16 + 2 * 48) == 3 and get(ddx58k_va + 16 + 3 * 48) == 3
+    assert all(get(ddx58k_va + 16 + s * 48) == 3 for s in (2, 3, 4, 5))
 
     return {
         'mode': '0x0822',
-        'sensor': [4672, 3114],
+        'sensor': [5024, 3350],
         'splitee_left': list(g0),
         'splitee_right': list(g1),
         'output_wh': '3840x2560',
         'ipl0_2_w0': hex(get(ipl0_822_ptr)),
+        'mode_823': '0x0823',
+        'sensor_823': [4672, 3114],
+        'output_wh_823': '3456x2304',
+        'ipl0_2_823_w0': hex(get(ipl0_823_ptr)),
         'zpd_tidx3_rows': 31,
-        'ddx_keys': [29, 30],
+        'ddx_keys': [29, 30, 31, 32],
     }
 
 

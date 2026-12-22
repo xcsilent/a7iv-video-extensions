@@ -23,12 +23,12 @@
 | --- | --- | --- |
 | **5.8K 超采样 50p** | PAL 制式下以 `5760×3240`（约 **`1.22×` 裁切**）超采样录制 **4K 50p HEVC**（`5.8K>4K 1.2x`）与 **1080p 50p H.264**（`5.8K>HD 1.2x`），锐度明显优于 3.5K 且裁切远小于原厂 S35 1.5× | [5.8K 超采样指南（含实拍对比）](features/5k8-oversampled.md) |
 | **全画幅无裁切 4K 50p/60p** | 告别原厂 4K 50p/60p 的 APS-C 1.5× 裁切，以全画幅视野录制 **3840×2160 16:9 HEVC**（PAL 50p / NTSC 59.94p） | [全画幅 4K 实测指南](features/4k-full.md) |
-| **3.5K Open Gate（3:2）** | 以全画幅 3:2 传感器比例录制 **3456×2304 HEVC**（50p / 59.94p），支持机内 3:2 回放，后期可自由裁切横屏 16:9 或竖屏 9:16 | [Open Gate 拍摄与回放](features/open-gate.md) |
-| **S35 4K 3:2（50p）** | PAL 制式下以 APS-C / S35 区域 `4672×3114` 超采样录制 **3840×2560 3:2 HEVC 50p**（理论读出约 `15.40 ms`），支持 3:2 机内回放、3:2 代理与 EVF 3:2 焦点图/跟踪框 | [S35 4K 3:2 指南](features/s35-4k-32.md) |
+| **3.5K Open Gate（3:2）** | 以全画幅 3:2 传感器比例录制 **3456×2304 HEVC**（50p / 59.94p），支持机内 3:2 回放与「APS-C S35 拍摄」菜单/自定键切换（开启后以 `4672×3114` 精确 `1.50×` S35 3:2 `0x0823` 录制，HUD 显示 `3.5K S35`） | [Open Gate 拍摄与回放](features/open-gate.md) |
+| **S35 4K 3:2（50p）** | PAL 制式下以 `5024×3350`（约 **`1.395×` 裁切**）超采样录制 **3840×2560 3:2 HEVC 50p**（理论读出约 `16.57 ms`），支持 3:2 机内回放、3:2 代理与 EVF 3:2 焦点图/跟踪框 | [S35 4K 3:2 指南](features/s35-4k-32.md) |
 | **外接 USB-C SSD 视频 sRAW** | 机身 USB-C 直连 exFAT 外接 SSD 录制开放 **SRAW v3（`.SRAW`）** 12-bit 压缩拜耳（`RDC6`），同步采集帧对齐 `.WAV`、逐帧陀螺仪与帧级 EXIF，直连 **SRAW Studio** 后期闭环 | [视频 sRAW 指南](features/sraw-video.md) · [SRAW Studio](tools/sraw_studio/README.md) |
 | **全画幅 3.5K 超采样 HD** | 全画幅 3.5K 超采样直出 **1920×1080 H.264**（50p / 59.94p），兼顾全画幅视角与轻量高帧率交付 | [HD 直出指南](features/3k5-hd.md) |
 | **全扩展格式坏点校正** | 覆盖全部 5 档扩展格式（含 5.8K `0x0882` 1:1 裁剪与 `0x5002` 2×2 保相位投影），自动映射本机出厂与用户坏点表，消除暗部固定亮点 | [暗场实测与映射说明](features/bad-pixels.md) |
-| **原生自定义 3D-LUT** | 支持导入 `.cube`（`User1–User16`）及内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换与 Base ISO 800 对齐 | [LUT 导入与直出指南](features/custom-lut.md) |
+| **原生自定义 3D-LUT** | 支持导入 `.cube`（`User1–User16`）及内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、回放内嵌 LUT 与原厂「显示 LUT」开关对齐、PPLUT 烧录直出、自定义按键切换与 Base ISO 800 对齐 | [LUT 导入与直出指南](features/custom-lut.md) |
 | **副厂镜头对焦协议解限** | 默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线回归验证](src/cp/tests/test_cp_lens_unfiltered.py) |
 
 > **开发者入口**：如需查阅 AP/CP 跨核协议、零 UXC 菜单注入、5.8K / S35 3:2 / `0x5002` SplitEE 管线、3:2 Open Gate 六环全链路、SRAW v3 二进制规范与 USB-C SSD 录制架构、硬件 17³ VFX MLUT 与 Unicorn/QEMU 离线仿真验证，请直接阅读 **[核心代码实现原理与管线手册（docs/technical/）](docs/technical/README.md)**（共 12 篇含 Mermaid 架构图）或浏览 **[主分支完整源码（src/）](src/README.md)**。
@@ -45,7 +45,8 @@
 | 原生 1080 高帧率 | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
 | **扩展 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
 | **扩展 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **扩展 S35 4K 3:2** | **15.40 ms** | 50.00 | 3840×2560 | 4672×3114 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **扩展 S35 4K 3:2** | **16.57 ms** | 50.00 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **扩展 3.5K S35 3:2** | **15.40 ms** | 59.94 | 3456×2304 | 4672×3114 | `0x0823` | 4.945 µs | — | 16.68 ms |
 | **扩展 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **扩展 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **扩展 3.5K HD** | **11.55 ms** | 59.94 | 1920×1080 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -170,9 +171,9 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 
 | 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `73cec00238853a0b0b59e98f2cd4d56888720fa3631f37b498a498b629dde4ce` | `923` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `0de401914d89f772c695b72c7d43a0d93c819050fbd19dfaa067018e4f8034b3` | `963` |
 | [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `27de47c38d7c8b89cbf54168c25a568b3985d2542c01d9ac424b0e770dc7abe7` | `179` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `3958cdc8df854e7c8a8843b82df7db08f789894f9f55b7c9de07809b1c5c983f` | `1251` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `9a1a0e03906a6a3fe473959603146118177f0b9d0d18ee11c04a80ce959645db` | `1244` |
 
 **配套机内视频 sRAW 插件（纯原创开源，已内置于 [patch/raw-rec/](patch/raw-rec/)，运行 `python patch/apply.py` 自动校验并一并输出，封装时放入 `dev/nflasha15/lib/` 与 `appFw.so` 同目录）**
 
@@ -267,7 +268,7 @@ a7iv-video-extensions/
 - **3.5K Open Gate（`3456×2304`）素材剪辑软件能直接打开吗？**
   可以。主文件为标准 10-bit HEVC（H.265）MP4，附带 `<VideoLayout>` 已同步为 `3456×2304 3:2` 的原厂 `M01.XML`，DaVinci Resolve、Premiere Pro、Final Cut Pro 等均可直接按 3:2 画幅识别。
 - **S35 4K 3:2（`3840×2560`）和 3.5K Open Gate 有什么区别？**
-  `3.5K Open Gate` 是全画幅整个传感器 3:2 读出（`3504×2336` → `3456×2304`，理论读出约 `11.55 ms`）；**S35 4K 3:2** 则是 APS-C / S35 裁切区域的 3:2 读出（`4672×3114` → `3840×2560` PAL 50p，理论读出约 `15.40 ms`），不属于全画幅 Open Gate，但在 S35 视角下具备真 4K 横向解析力与 3:2 构图余量。
+  `3.5K Open Gate` 是全画幅整个传感器 3:2 读出（`3504×2336` → `3456×2304`，理论读出约 `11.55 ms`），并支持通过「APS-C S35 拍摄」一键切换至精确 `1.50×` S35 3:2（`0x0823`，`4672×3114` → `3456×2304`，约 `15.40 ms`）；**S35 4K 3:2**（`0x0822`）则采用 `5024×3350`（`1.395×` 裁切）超采样输出 `3840×2560` PAL 50p（约 `16.57 ms`），不属于全画幅 Open Gate，但在 S35 视角下具备真 4K 横向解析力与 3:2 构图余量。
 - **视频 `.SRAW` 素材怎么进 DaVinci Resolve / Premiere 剪辑？需要转码占双倍硬盘吗？**
   不需要转码。使用仓库内置的 **[SRAW Studio](tools/sraw_studio/README.md)**（内置 `srawfs`）一键将 `.SRAW` 目录挂载为虚拟盘，即可直接把标准 **CinemaDNG 1.4 序列 + `.WAV` 音频 + Gyroflow `.gcsv` 防抖数据**拖入剪辑软件或 Lightroom；也可以在 SRAW Studio 内直接完成调色、无损头尾裁切、AI 降噪与硬件加速导出。
 

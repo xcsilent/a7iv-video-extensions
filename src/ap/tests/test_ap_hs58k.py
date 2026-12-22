@@ -152,7 +152,7 @@ def verify(ap, base):
     # HUD resolution label: 4K 5.8K (sel=4, fmt=6) and HD 5.8K (sel=5, fmt=8)
     fallback=base+0x9102000
     put(fallback,b'ORIG\0')
-    for sel,fmt,want in ((4,6,'4K 5.8K'),(5,8,'HD 5.8K'),(4,7,'ORIG'),(5,10,'ORIG'),(5,6,'ORIG'),(6,6,'4K OG S35'),(6,7,'ORIG')):
+    for sel,fmt,want in ((4,6,'4K 5.8K'),(5,8,'HD 5.8K'),(4,7,'ORIG'),(5,10,'ORIG'),(5,6,'ORIG'),(6,6,'4K 3:2 S35'),(6,7,'ORIG')):
         word(0x7fe28d8,1); word(0x8002328,1); word(0x8002e68,7); word(0x7feaed0,fmt)
         put(state+8,struct.pack('<2I',sel,sel))
         cpu.reg_write(r.UC_ARM64_REG_X21,fallback)
@@ -186,30 +186,40 @@ def verify(ap, base):
         (0x0200fffd,'5.8K>4K\n1.2x'),
         (0x0200fffe,'5.8K>HD\n1.2x'),
         (0x0200fff7,'XAVC HS 4K 3:2 S35'),
-        (0x0200ffff,'4.7K>4K\nS35 OG'),
+        (0x0200ffff,'5K>4K\nS35 3:2'),
     ):
         cpu.reg_write(r.UC_ARM64_REG_X1,sid); cpu.reg_write(r.UC_ARM64_REG_SP,stack)
         cpu.emu_start(base+syms['ext_set_string'],base+0x1714da0,count=3000)
         assert cpu.reg_read(r.UC_ARM64_REG_PC)==base+0x1714da0
         assert cstr(cpu.reg_read(r.UC_ARM64_REG_X1))==want
         cases+=1
-    # Format wire tag: sel=4 -> 0xA9, sel=5 -> 0xAA at [x29+0x4b]
+    # Format wire tag: sel=4 -> 0xA9, sel=5 -> 0xAA, sel=6 -> 0xAB; sel=2 + s35_og_val=1 -> 0xA5
     fp,x19=base+0x9103000,base+0x9104000
     put(base+0x35f8dfc,bytes(4))
-    for sel,tag in ((4,0xa9),(5,0xaa),(6,0xab)):
+    for sel,s35,tag in ((4,0,0xa9),(5,0,0xaa),(6,0,0xab),(2,0,0xa7),(2,1,0xa5),(2,2,0xa7)):
         put(fp,bytes(128)); put(x19,struct.pack('<8I',0,4,0,0,0,0,0x4c4c4655,0))
-        put(state+8,struct.pack('<2I',sel,sel))
+        put(state+4,struct.pack('<3I',s35,sel,sel))
         cpu.reg_write(r.UC_ARM64_REG_X29,fp); cpu.reg_write(r.UC_ARM64_REG_X19,x19)
         cpu.reg_write(r.UC_ARM64_REG_SP,stack)
         cpu.emu_start(base+syms['ext_format_wire'],base+0x35f8dfc,count=3000)
         assert cpu.reg_read(r.UC_ARM64_REG_PC)==base+0x35f8dfc
         assert read(fp+0x4b,1)==bytes([tag])
         cases+=1
-    # Super35 menu value: sel=4/5 -> 2 (Off), sel=6 (S35 4K 3:2, PAL 50p) -> 0 (On)
+    # Super35 menu value & HUD for sel=2 (3.5K OG S35 toggle) and sel=4/5/6
     word(0x7fe28d8,1); word(0x8002328,1); word(0x8002e68,7); word(0x8003548,1)
-    for sel,fmt,rate_va,want_s35 in ((4,6,0x7feaf48,2),(5,8,0x7feaf98,2),(6,6,0x7feaf48,0)):
-        word(0x7feaed0,fmt); word(rate_va,1); put(state+8,struct.pack('<2I',sel,sel))
-        assert run('ext_s35_value')==want_s35,(sel,want_s35)
+    for sel,s35,fmt,rate_va,want_s35 in ((4,0,6,0x7feaf48,2),(5,0,8,0x7feaf98,2),(6,0,6,0x7feaf48,0),(2,0,6,0x7feaf48,2),(2,1,6,0x7feaf48,0),(2,2,6,0x7feaf48,1)):
+        word(0x7feaed0,fmt); word(rate_va,1); put(state+4,struct.pack('<3I',s35,sel,sel))
+        assert run('ext_s35_value')==want_s35,(sel,s35,want_s35)
+        cases+=1
+    # HUD label switches "3.5K OG" <-> "3.5K S35" when sel=2 toggles s35_og_val=0/1
+    orig_p=base+0x9100000; put(orig_p,b'ORIG\0')
+    word(0x7feaed0,6); word(0x7feaf48,1)
+    for s35,want in ((0,'3.5K OG'),(1,'3.5K S35'),(2,'3.5K OG')):
+        put(state+4,struct.pack('<3I',s35,2,2))
+        cpu.reg_write(r.UC_ARM64_REG_X21,orig_p); cpu.reg_write(r.UC_ARM64_REG_SP,stack)
+        cpu.reg_write(r.UC_ARM64_REG_X30,stop)
+        cpu.emu_start(base+syms['ext_hud_text'],stop,count=3000)
+        assert cstr(cpu.reg_read(r.UC_ARM64_REG_X3))==want,(s35,want)
         cases+=1
     return dict(base=hex(base),cases=cases,rows=rows,sha256=sha256(raw).hexdigest())
 

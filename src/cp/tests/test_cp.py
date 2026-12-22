@@ -601,7 +601,7 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
         0x00549908: 'unlock_mtx', 0x00A64B04: 'sub_A64B04', 0x00458D68: 'get_lookname',
         0x00A93DEE: 'sub_A93DEE', 0x00A929FE: 'sub_A929FE', 0x00A939E0: 'sub_A939E0',
         0x0049BE94: 'build_config_chain', 0x00A64CA8: 'run_config_chain', 0x00458CFC: 'lut_callback',
-        0x0056DED8: 'cache_clean',
+        0x0064A3F6: 'vef_lut_callback', 0x0056DED8: 'cache_clean',
     }
 
     def hook(uc, addr, size, _):
@@ -713,7 +713,7 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
     assert run_t(0xA94A7E, r0=LUT_INFO, r1=8, r2=0x00458CFD, r3=H_PTR) != 0
     assert not uipc_msgs
 
-    # 4. EI Gain (including ISO 102400 regression: (102400<<9)/800 = 0x10000 -> g=0x1000, shift=4, s=7)
+    # 4. EI Gain (including ISO 102400 regression and +0x31C upper clip 0x7FFF per MLUT_EIGAIN_REG_THRU 0xFD849C)
     for ei, base, exp_g, exp_s in (
         (800, 800, 0x200, 3),
         (3200, 800, 0x800, 3),
@@ -721,8 +721,10 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
         (102400, 800, 0x1000, 7),
     ):
         assert run_t(0xA94A58, r0=ei, r1=base, r2=H_PTR) == 0
+        assert struct.unpack('<I', mu.mem_read(0xF4509300, 4))[0] == 1
         assert struct.unpack('<I', mu.mem_read(0xF4509304, 4))[0] == (exp_s | (exp_s << 8) | (exp_s << 16))
         assert struct.unpack('<I', mu.mem_read(0xF4509314, 4))[0] == (exp_g | (exp_g << 16))
+        assert struct.unpack('<3I', mu.mem_read(0xF4509318, 12)) == (exp_g, 0x7FFF, 0)
 
     # 5. Preserve bits (sub_A97E74 AND sub_A97E8E)
     A1 = 0x02020300
@@ -889,10 +891,103 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
         run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
         assert bytes(mu.mem_read(G, len(before))) == before
         assert [c[0:2] for c in calls if c[0] in ('lock_mtx', 'unlock_mtx')] == [('lock_mtx', 30)]
+    lock_result = 0
+
+    # 6e. Playback VEF MLUT coexistence (A7C II alignment):
+    # VEF calls ddl_VfxSetMlutLookname / ddl_VfxSetMlutUserLut with cb=0x0064A3F7 (sub_64A3F6 Thumb).
+    VEF_MASK_VA = 0x01567FC0
+    VEF_CB = 0x0064A3F7
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0
+    # Cold-boot / Shooting-OFF state: MLUT_FW_STATE=0, CP_DESIRED_STATE_G Display LUT OFF (mode=2, look=11)
+    mu.mem_write(0x01451B0C, struct.pack('<I', 2))  # pretend shooting previously cached state=2
+    mu.mem_write(G + 0xB94, struct.pack('<I', 11))
+    mu.mem_write(G + 0xB98, struct.pack('<I', 2))
+    mu.mem_write(0x01464600, struct.pack('<2I', 0x13E00019, 0x13E00019))
+    mu.mem_write(0x014F727E, b'\x00')  # VEF never writes shooting MLUT_DMA_PENDING!
+    uipc_msgs.clear()
+    assert run_t(0xA94A32, r0=3, r1=VEF_CB, r2=H_PTR) == 0  # VEF lookname=3 (s709) on ch=5 (VFX0+1)
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x00030003  # active + DMA-busy!
+    assert struct.unpack('<I', mu.mem_read(0x01451B0C, 4))[0] == 0  # shooting SRAM cache invalidated!
+    assert len(uipc_msgs) == 1 and uipc_msgs[0][:3] == (0, 3, 5)
+    vef_done_cb = uipc_msgs[0][3]
+    assert vef_done_cb != 0 and vef_done_cb != VEF_CB
+
+    # While VEF DMA is in progress (busy bits set, 0x014F727E==0), frame_apply MUST stay bypassed!
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031111))
+    mu.mem_write(A1_JOB + 0x1BC, struct.pack('<I', 0))       # out0=0
+    mu.mem_write(A1_JOB + 0x22C, struct.pack('<I', 1))       # out1 (PanelEvf)=1
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 1, 1, 1)
+
+    # DMAC completion invokes vef_done_cb(0) -> clears busy bits, forwards to VEF_CB(0), unblocks frame_apply!
+    calls.clear()
+    run_t(vef_done_cb & ~1, r0=0)
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x00000003
+    assert [c[:2] for c in calls if c[0] == 'vef_lut_callback'] == [('vef_lut_callback', 0)]
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 0, 1, 1)
+
+    # Toggling Display LUT in Playback triggers AP 'LUT1' op=2 right after 0x0162: MUST NOT wipe MLUT_VEF_MASK!
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 2, 1, *([0] * 11)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x00000003
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 0, 1, 1)
+
+    # Display LUT OFF in VEF sets a1[active_off[i]+27]=0 -> all outputs bypassed!
+    mu.mem_write(A1_JOB + 0x22C, struct.pack('<I', 0))
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 1, 1, 1)
+
+    # VEF HQ User LUT (size=48124 = 0xBBFC) MUST run MLUT_CONFIG_ENABLE 124B DMA + vef_done_cb
+    mu.mem_write(VEF_MASK_VA, struct.pack('<I', 0))
+    mu.mem_write(0x01451B0C, struct.pack('<I', 2))
+    mu.mem_write(LUT_INFO, struct.pack('<QI', 0x820CB5000, 48124))
+    uipc_msgs.clear()
+    assert run_t(0xA94A7E, r0=LUT_INFO, r1=6, r2=VEF_CB, r3=H_PTR) == 0
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x00030003
+    assert struct.unpack('<I', mu.mem_read(0x01451B0C, 4))[0] == 0
+    assert len(uipc_msgs) == 3 and uipc_msgs[2][:7] == (0x4C334443, 0, 5, vef_done_cb, 0x02AE085A, 0x20CC0B80, 31)
+    # DMA error rc=-7 MUST drop both busy & active bits so broken LUT is never routed!
+    calls.clear()
+    run_t(vef_done_cb & ~1, r0=0xFFFFFFF9)
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0
+    assert [c[:2] for c in calls if c[0] == 'vef_lut_callback'] == [('vef_lut_callback', 0xFFFFFFF9)]
+
+    # VEF non-HQ SD-card .cube (size=48000 = 0xBB80) MUST skip 124B config DMA and post stock cmd=2!
+    mu.mem_write(LUT_INFO, struct.pack('<QI', 0x820CB5000, 48000))
+    uipc_msgs.clear()
+    assert run_t(0xA94A7E, r0=LUT_INFO, r1=6, r2=VEF_CB, r3=H_PTR) == 0
+    assert len(uipc_msgs) == 3 and uipc_msgs[2][:7] == (2, 0, 5, vef_done_cb, 0x02AE085A, 0, 0)
+    run_t(vef_done_cb & ~1, r0=0)
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x00000003
+
+    # VEF ddl_VfxSetMlutOff MUST succeed even if shooting CP_DESIRED_STATE_G still wants a LUT!
+    mu.mem_write(G + 0xB94, struct.pack('<I', 10))
+    mu.mem_write(G + 0xB98, struct.pack('<I', 1))
+    mu.mem_write(G + 0x70, struct.pack('<I', 0xBB80))
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031101))  # active pixel path -> busy (8)
+    assert run_t(0xA94AA4, r0=H_PTR) == 8
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0x3
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031111))  # all bypassed
+    mu.mem_write(0xF41010FC, struct.pack('<I', 0x00031111))
+    assert run_t(0xA94AA4, r0=H_PTR) == 0
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0
+
+    # Shooting load (cb != VEF_CB) MUST clear any stale VEF active/busy mask on its channels
+    mu.mem_write(VEF_MASK_VA, struct.pack('<I', 0x00030003))
+    uipc_msgs.clear()
+    assert run_t(0xA94A32, r0=3, r1=0x00458CFD, r2=H_PTR) == 0
+    assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0
+    assert len(uipc_msgs) == 1 and uipc_msgs[0][:4] == (0, 3, 5, 0x00458CFD)
 
     return ['mlut_mutex_failure', 'mlut_boot', 'mlut_pre_no_oob', 'mlut_user_lut_3cmd', 'mlut_ei_gain',
             'mlut_preserve', 'mlut_preserve_e8e', 'mlut_select_lut_map', 'mlut_per_output_display_lut_gate',
-            'mlut_slog3_tail_drain']
+            'mlut_slog3_tail_drain', 'mlut_vef_playback_coexistence']
 
 
 def verify_splitee_rect_reconfig(cp_dir: Path) -> list:

@@ -195,7 +195,7 @@ def verify_image(directory):
         elif pc == 0x585FB8:
             mu.mem_write(r0, bytes(mu.mem_read(r1, r2)))
             if changed[0]:
-                put(syms['k60_full_format_desired'], get(syms['k60_full_format_desired']) + 8)
+                put(syms['k60_full_format_desired'], get(syms['k60_full_format_desired']) + 16)
             ret(r0)
         elif pc == 0x4455A4:
             # CPU geometry is real; hardware selection is supplied separately.
@@ -221,7 +221,7 @@ def verify_image(directory):
     # Reading the format_token in a native fixture avoids recursive emu_start.
     def call_nested_wh(_plan):
         token = get(get(syms['k60_stream_bound']) + 24608)
-        return {2: 0x08700F00, 3: 0x09000D80, 4: 0x04380780}[token & 7]
+        return {2: 0x08700F00, 3: 0x09000D80, 4: 0x04380780}[token & 15]
 
     mu.hook_add(UC_HOOK_CODE, native)
     for off, val in ((0, B), (12, context), (16, B + 0x2520), (92, B + 0x4C70)):
@@ -239,7 +239,7 @@ def verify_image(directory):
         if mutate is None:
             call(0x3042E8, message)
         else:
-            put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~7) + 9)
+            put(syms['k60_full_format_desired'], (get(syms['k60_full_format_desired']) & ~15) + 17)
             call('k60_full_format_commit', message)
         call(copy_site, B, DESIRED_STATE, 0xD14, end=copy_site + 4)
         put(B + 0x11A4, get(DESIRED_STATE + 0x28))
@@ -264,11 +264,11 @@ def verify_image(directory):
     call('k60_full_format_begin', 99, 3)
     assert get(DESIRED_STATE + 0x28) == 3 and get(DESIRED_STATE + 0x2C) == 0x1234
     assert mu.reg_read(arm.UC_ARM_REG_CPSR) & 0xF8000000 == 0xA8000000
-    assert get(syms['k60_full_format_desired']) & 7 == 1
+    assert get(syms['k60_full_format_desired']) & 15 == 1
     call(0x7D50FA, B, DESIRED_STATE, 0xD14, end=0x7D50FE)
     assert get(syms['k60_full_format_snapshot']) == 0
 
-    for tag in (0, 0xA5, 0xA9, 0xFF):
+    for tag in (0, 0xA4, 0xA9, 0xAC, 0xFF):
         publish(tag)
         assert select() == 0x1234
         assert call('k60_profile_plan_wh', MODE_PLAN) == 0
@@ -301,7 +301,7 @@ def verify_image(directory):
         st = get(syms['k60_stream_bound'])
         # Fixed offsets derived from C layout; family/diag ABI remains fixed.
         if meta.get('protocol_build') in ('0x4b3236ef', '0x4b3236f0'):
-            assert get(st + 56) == 46344
+            assert get(st + 56) == (47800 if meta.get('s35_35k_og') else 46344)
         elif meta.get('protocol_build') in ('0x4b3236eb', '0x4b3236ec', '0x4b3236ed'):
             assert get(st + 56) == 44888
         elif meta.get('protocol_build') == '0x4b3236ee':
@@ -386,12 +386,29 @@ def verify_image(directory):
     assert select() == 0x1234
     assert call('k60_profile_plan_wh', source) == 0
     assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 0
-    # Both copy bridges reject every reserved protocol code.
-    reserved = (0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7))
+    # Both copy bridges reject every reserved protocol code & accept 0xA5 (code=8).
+    reserved = (0, 1, 9, 10, 15) if meta.get('s35_35k_og') else ((0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7)))
     for code in reserved:
         put(syms['k60_full_format_desired'], 0x100 | code)
         call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
         assert get(syms['k60_full_format_snapshot']) == 0
+    if meta.get('s35_35k_og'):
+        put(syms['k60_full_format_desired'], 0x100 | 8)
+        call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
+        assert get(syms['k60_full_format_snapshot']) == (0x100 | 8)
+        # 28-bit seqlock wrap-around: 0xFFFFFFF8 -> begin(0x00000001) -> commit(0xA5->0x00000008) -> copy
+        put(syms['k60_full_format_desired'], 0xFFFFFFF8)
+        mu.reg_write(arm.UC_ARM_REG_R8, DESIRED_STATE)
+        mu.reg_write(arm.UC_ARM_REG_R5, 0x1234)
+        call('k60_full_format_begin', 99, 3)
+        assert get(syms['k60_full_format_desired']) == 0x00000001
+        wire = bytearray(WIRES['full60'])
+        wire[19] = 0xA5
+        mu.mem_write(message, bytes(wire))
+        call('k60_full_format_commit', message)
+        assert get(syms['k60_full_format_desired']) == 0x00000008
+        call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
+        assert get(syms['k60_full_format_snapshot']) == 0x00000008
     # Pure-CP 0x631A90 LCD 3:2 / 16:9 auto-aspect hook tests (LV + PB + photo + malformed SSYC)
     SUB_ACC, STATE_OBJ, DESC_D, META_H = 0x206D000, 0x206D100, 0x206D200, 0x206D400
     put(SUB_ACC + 8, STATE_OBJ)
@@ -585,16 +602,17 @@ def verify_image(directory):
     assert select() == 0
     assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (1, 1, (0, 120, 1280, 720))  # exit restores 16:9
     assert run_1e59a8(1, 2, 1920, 1080, (0, 120, 1280, 720)) == (1, 0, (0, 120, 1280, 720))
-    # S35 4K OG (code==7 / 0xAB) triggers identical EVF 3:2 auto-layout refresh
-    publish(0xA7)
-    assert select() == 0
-    s_va = get(syms['k60_stream_bound'])
-    put(s_va + 24608, (get(s_va + 24608) & ~7) | 7)  # format_token code = 7 (0xAB S35 4K OG)
-    assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (1, 1, (0, 53, 1280, 854))
-    assert get(STATE_OBJ + 0xB0) == 2
-    publish(0xA6)
-    assert select() == 0
-    assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (1, 1, (0, 120, 1280, 720))
+    # S35 4K 3:2 (code==7 / 0xAB) & S35 3.5K 3:2 (code==8 / 0xA5) trigger identical EVF 3:2 auto-layout refresh
+    for s35_code in (7, 8):
+        publish(0xA7)
+        assert select() == 0
+        s_va = get(syms['k60_stream_bound'])
+        put(s_va + 24608, (get(s_va + 24608) & ~15) | s35_code)
+        assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (1, 1, (0, 53, 1280, 854))
+        assert get(STATE_OBJ + 0xB0) == 2
+        publish(0xA6)
+        assert select() == 0
+        assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (1, 1, (0, 120, 1280, 720))
     put(STATE_OBJ + 0xB0, 1)  # Photo 3:2 untouched
     assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (1, 0, (0, 53, 1280, 854))
     put(STATE_OBJ + 0xB0, 2)
