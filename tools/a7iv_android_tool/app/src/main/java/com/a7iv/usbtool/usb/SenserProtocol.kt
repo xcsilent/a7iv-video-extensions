@@ -120,7 +120,7 @@ class SenserAuth(private val transport: UsbTransport) {
         val resp = readExact(AUTH_PACKET_SIZE)
         val rcmd = ((resp[0].toInt() and 0xFF) shl 8) or (resp[1].toInt() and 0xFF)
         val salt = ((resp[2].toInt() and 0xFF) shl 8) or (resp[3].toInt() and 0xFF)
-        val ret = (rcmd.inv() and 0xFFFF) - salt
+        val ret = ((rcmd.inv() and 0xFFFF) - salt) and 0xFFFF
         return Pair(ret, resp.copyOfRange(4, AUTH_PACKET_SIZE))
     }
 
@@ -257,7 +257,7 @@ class SenserWire(private val transport: UsbTransport) {
                 }
             }
 
-            sequence = (sequence + 1) and 0xFFFF
+            sequence = if (sequence >= 0xFFFF) 1 else (sequence + 1)
             return Pair(statusCode, out.toByteArray())
         } catch (e: Throwable) {
             healthy = false

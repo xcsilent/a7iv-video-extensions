@@ -159,10 +159,51 @@ int a7iv_sqfs_read_file(
     return 0;
 }
 
+int a7iv_sqfs_read_files(
+    const char *initrd_path,
+    const char *const *rel_paths,
+    size_t count,
+    uint8_t **out_bufs,
+    size_t *out_lens,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!initrd_path || (!rel_paths && count > 0) || (!out_bufs && count > 0) || (!out_lens && count > 0)) {
+        set_err(err_buf, err_cap, "invalid arguments to a7iv_sqfs_read_files");
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        out_bufs[i] = NULL;
+        out_lens[i] = 0;
+    }
+    sqfs_reader_bundle_t b;
+    if (open_reader_bundle(initrd_path, &b, err_buf, err_cap) != 0) return -1;
+
+    for (size_t i = 0; i < count; i++) {
+        if (!rel_paths[i]) continue;
+        sqfs_inode_generic_t *inode = NULL;
+        if (sqfs_dir_reader_find_by_path(b.dr, NULL, rel_paths[i], &inode) != 0 || !inode) {
+            continue;
+        }
+        if (inode->base.type == SQFS_INODE_FILE || inode->base.type == SQFS_INODE_EXT_FILE) {
+            uint8_t *buf = NULL;
+            size_t len = 0;
+            if (read_inode_all(b.data, inode, &buf, &len) == 0) {
+                out_bufs[i] = buf;
+                out_lens[i] = len;
+            }
+        }
+        free(inode);
+    }
+    close_reader_bundle(&b);
+    return 0;
+}
+
 /* Hardlink tracking table during tree walk */
 typedef struct {
     sqfs_u32 inode_num;
     char *first_path;
+    int replaced;
 } hl_entry_t;
 
 typedef struct {
@@ -177,14 +218,14 @@ static void hl_free(hl_table_t *t) {
     memset(t, 0, sizeof(*t));
 }
 
-static const char *hl_find(const hl_table_t *t, sqfs_u32 ino) {
+static hl_entry_t *hl_find(const hl_table_t *t, sqfs_u32 ino) {
     for (size_t i = 0; i < t->count; i++) {
-        if (t->items[i].inode_num == ino) return t->items[i].first_path;
+        if (t->items[i].inode_num == ino) return &t->items[i];
     }
     return NULL;
 }
 
-static int hl_add(hl_table_t *t, sqfs_u32 ino, const char *path) {
+static int hl_add(hl_table_t *t, sqfs_u32 ino, const char *path, int replaced) {
     if (t->count == t->cap) {
         size_t ncap = t->cap ? t->cap * 2 : 64;
         hl_entry_t *ni = (hl_entry_t *)realloc(t->items, ncap * sizeof(hl_entry_t));
@@ -194,6 +235,7 @@ static int hl_add(hl_table_t *t, sqfs_u32 ino, const char *path) {
     }
     t->items[t->count].inode_num = ino;
     t->items[t->count].first_path = strdup(path);
+    t->items[t->count].replaced = replaced;
     if (!t->items[t->count].first_path) return -1;
     t->count++;
     return 0;
@@ -303,21 +345,24 @@ static int copy_tree_recursive(
         const sqfs_inode_generic_t *in = c->inode;
         mode_t mode = sqfs_mode_from_inode(in);
 
-        /* Handle regular file hardlinks */
+        /* Handle regular file hardlinks (refuse patching regardless of visit order) */
         if (S_ISREG(mode)) {
-            const char *existing = hl_find(hls, in->base.inode_number);
+            int is_rep = (find_replacement(rs, rel) >= 0);
+            hl_entry_t *existing = hl_find(hls, in->base.inode_number);
             if (existing != NULL) {
-                if (find_replacement(rs, rel) >= 0) {
-                    set_err(err, err_cap, "refusing to patch hardlinked target: %s", rel);
+                if (is_rep || existing->replaced) {
+                    set_err(err, err_cap, "refusing to patch hardlinked target: %s <-> %s",
+                            existing->first_path, rel);
                     return -1;
                 }
-                if (!fstree_add_hard_link(&wr->fs, rel, existing)) {
-                    set_err(err, err_cap, "fstree_add_hard_link failed for %s -> %s", rel, existing);
+                if (!fstree_add_hard_link(&wr->fs, rel, existing->first_path)) {
+                    set_err(err, err_cap, "fstree_add_hard_link failed for %s -> %s",
+                            rel, existing->first_path);
                     return -1;
                 }
                 continue;
             }
-            if (hl_add(hls, in->base.inode_number, rel) != 0) {
+            if (hl_add(hls, in->base.inode_number, rel, is_rep) != 0) {
                 set_err(err, err_cap, "out of memory tracking hardlink");
                 return -1;
             }
@@ -337,9 +382,13 @@ static int copy_tree_recursive(
             sqfs_u32 slen = (in->base.type == SQFS_INODE_SLINK)
                 ? in->data.slink.target_size
                 : in->data.slink_ext.target_size;
-            extra_alloc = (char *)malloc(slen + 1);
+            if (slen > 65536U) {
+                set_err(err, err_cap, "symlink target too long (%u) at %s", slen, rel);
+                return -1;
+            }
+            extra_alloc = (char *)malloc((size_t)slen + 1U);
             if (!extra_alloc) { set_err(err, err_cap, "oom symlink"); return -1; }
-            memcpy(extra_alloc, in->extra, slen);
+            if (slen > 0U) memcpy(extra_alloc, in->extra, (size_t)slen);
             extra_alloc[slen] = '\0';
             extra = extra_alloc;
         }
@@ -416,7 +465,7 @@ static int verify_trees_equal(
         if (S_ISLNK(ma)) {
             sqfs_u32 la = (ca->inode->base.type == SQFS_INODE_SLINK) ? ca->inode->data.slink.target_size : ca->inode->data.slink_ext.target_size;
             sqfs_u32 lb = (cb->inode->base.type == SQFS_INODE_SLINK) ? cb->inode->data.slink.target_size : cb->inode->data.slink_ext.target_size;
-            if (la != lb || memcmp(ca->inode->extra, cb->inode->extra, la) != 0) {
+            if (la != lb || (la > 0U && memcmp(ca->inode->extra, cb->inode->extra, (size_t)la) != 0)) {
                 set_err(err, err_cap, "roundtrip symlink target mismatch at %s", rel);
                 return -1;
             }
@@ -428,7 +477,7 @@ static int verify_trees_equal(
             }
             int ridx = find_replacement(rs, rel);
             if (ridx >= 0) {
-                if (lb != rs->lens[ridx] || memcmp(db, rs->data[ridx], lb) != 0) {
+                if (lb != rs->lens[ridx] || (lb > 0 && memcmp(db, rs->data[ridx], lb) != 0)) {
                     free(db);
                     set_err(err, err_cap, "roundtrip replaced file content mismatch at %s", rel);
                     return -1;
@@ -472,6 +521,14 @@ int a7iv_sqfs_patch_initrd(
     char *err_buf,
     size_t err_cap
 ) {
+    if (!src_path || !dst_path) {
+        set_err(err_buf, err_cap, "null path argument");
+        return -1;
+    }
+    if (strcmp(src_path, dst_path) == 0) {
+        set_err(err_buf, err_cap, "src_path and dst_path must differ");
+        return -1;
+    }
     sqfs_reader_bundle_t src;
     if (open_reader_bundle(src_path, &src, err_buf, err_cap) != 0) return -1;
 
@@ -564,6 +621,6 @@ int a7iv_sqfs_patch_initrd(
     free(used);
     sqfs_dir_tree_destroy(src_root);
     close_reader_bundle(&src);
-    if (status != 0) unlink(dst_path);
+    if (status != 0 && strcmp(src_path, dst_path) != 0) unlink(dst_path);
     return status;
 }

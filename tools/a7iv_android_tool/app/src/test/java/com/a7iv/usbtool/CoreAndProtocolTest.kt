@@ -1,6 +1,7 @@
 package com.a7iv.usbtool
 
 import com.a7iv.usbtool.core.FatVolume
+import com.a7iv.usbtool.core.HashUtil
 import com.a7iv.usbtool.core.PublicKeyUtil
 import com.a7iv.usbtool.core.VersionBcd
 import com.a7iv.usbtool.usb.AuthDigestMode
@@ -94,7 +95,48 @@ class CoreAndProtocolTest {
             "\n-----END PUBLIC KEY-----\n"
         val custom = PublicKeyUtil.parseRsa2048Pem(pem.toByteArray())
         assertEquals(2048, custom.bitLength)
-        assertEquals(SenserCrypto.sha256Hex(kp.public.encoded), custom.derSha256)
+        assertEquals(HashUtil.sha256Hex(kp.public.encoded), custom.derSha256)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun publicKeyParserRejectsPrivateKeyPem() {
+        val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val privPem = "-----BEGIN PRIVATE KEY-----\n" +
+            Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(kp.private.encoded) +
+            "\n-----END PRIVATE KEY-----\n"
+        PublicKeyUtil.parseRsa2048Pem(privPem.toByteArray())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun fatVolumeRejectsBadClusterInChain() {
+        val bps = 512
+        val img = ByteArray(32 * bps)
+        val bb = ByteBuffer.wrap(img).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(11, bps.toShort())
+        img[13] = 2
+        bb.putShort(14, 1)
+        img[16] = 2
+        bb.putShort(17, 16)
+        bb.putShort(19, 32)
+        bb.putShort(22, 2)
+        img[510] = 0x55
+        img[511] = 0xAA.toByte()
+        // Mark cluster 2 -> 0xFF7 (FAT12 bad cluster)
+        val fatBase = 1 * bps
+        val off = fatBase + 2 + 1
+        img[off] = 0xF7.toByte()
+        img[off + 1] = 0x0F.toByte()
+        FatVolume(img).clusterChain(2)
+    }
+
+    @Test
+    fun senserAuthHandlesHighSaltWraparound() {
+        val sim = FakeSenserTransport(AuthDigestMode.KEYAPPEND, useSha1 = false, salt = 0xFFFF)
+        val auth = SenserAuth(sim)
+        auth.start()
+        auth.authenticate(AuthDigestMode.KEYAPPEND)
+        auth.stop()
+        assertTrue(sim.authCompleted)
     }
 
     @Test
@@ -169,6 +211,63 @@ class CoreAndProtocolTest {
         assertTrue(parts[1].mountReadWrite)
         assertEquals("/usr", parts[2].mountPoint)
         assertTrue(!parts[2].mountReadWrite)
+    }
+
+    @Test
+    fun cnflashaPartitionDescriptionsAndKeyBackupResolution() {
+        val manifest = """
+            ===PARTITIONS===
+            major minor  #blocks  name
+
+             252      129      24512 cnflasha1
+             252      130      20480 cnflasha2
+             252      131      76800 cnflasha3
+             252      136      65536 cnflasha8
+             252      143     524288 cnflasha15
+             252      192       4096 nflashaB0
+             252      193       4096 nflashaB1
+
+            ===MOUNTINFO===
+            15 1 252:130 / /setting rw,noatime - vfat /dev/nflasha2 rw,sync
+            16 1 252:136 / /cp rw,noatime - vfat /dev/nflasha8 rw,sync
+        """.trimIndent()
+        val parts = WorkerClient.parsePartitionManifest(manifest)
+        assertEquals(7, parts.size)
+
+        val byName = parts.associateBy { it.name }
+        assertTrue(byName.getValue("cnflasha1").description.contains("p1"))
+        assertTrue(byName.getValue("cnflasha2").description.contains("p2"))
+        assertEquals("/setting", byName.getValue("cnflasha2").mountPoint)
+        assertTrue(byName.getValue("cnflasha3").description.contains("p3"))
+        assertTrue(byName.getValue("cnflasha8").description.contains("p8"))
+        assertEquals("/cp", byName.getValue("cnflasha8").mountPoint)
+        assertTrue(byName.getValue("cnflasha15").description.contains("p15"))
+        assertTrue(byName.getValue("nflashaB0").description.contains("Boot0"))
+
+        val resolvedCn = WorkerClient.resolveKeyBackupTargets(parts)
+        assertEquals(listOf("cnflasha1", "cnflasha2", "cnflasha8"), resolvedCn.targets)
+        assertTrue(resolvedCn.missingLabels.isEmpty())
+
+        val legacyManifest = """
+            ===PARTITIONS===
+            major minor  #blocks  name
+
+             252      129      24512 cnflasha1
+             252        2      20480 nflasha2
+             252        8      65536 nflasha8
+
+            ===MOUNTINFO===
+        """.trimIndent()
+        val resolvedLegacy = WorkerClient.resolveKeyBackupTargets(WorkerClient.parsePartitionManifest(legacyManifest))
+        assertEquals(listOf("cnflasha1", "nflasha2", "nflasha8"), resolvedLegacy.targets)
+        assertTrue(resolvedLegacy.missingLabels.isEmpty())
+
+        val partialParts = parts.filter { it.name == "cnflasha1" }
+        val resolvedPartial = WorkerClient.resolveKeyBackupTargets(partialParts)
+        assertEquals(listOf("cnflasha1"), resolvedPartial.targets)
+        assertEquals(2, resolvedPartial.missingLabels.size)
+        assertTrue(resolvedPartial.missingLabels[0].startsWith("p2"))
+        assertTrue(resolvedPartial.missingLabels[1].startsWith("p8"))
     }
 
     @Test
@@ -263,6 +362,7 @@ class CoreAndProtocolTest {
         private val mode: AuthDigestMode,
         private val useSha1: Boolean,
         private val requireLazyMount: Boolean = false,
+        private val salt: Int = 0,
     ) : UsbTransport {
         override val vendorId = 0x054C
         override val productId = 0x0336
@@ -304,8 +404,9 @@ class CoreAndProtocolTest {
             when (cmd) {
                 SenserAuth.AUTH_CMD_CHALLENGE -> {
                     round++
-                    val rcmd = (if (useSha1) 2 else 8).inv() and 0xFFFF
+                    val rcmd = ((if (useSha1) 2 else 8) + salt).inv() and 0xFFFF
                     resp[0] = (rcmd ushr 8).toByte(); resp[1] = (rcmd and 0xFF).toByte()
+                    resp[2] = (salt ushr 8).toByte(); resp[3] = (salt and 0xFF).toByte()
                     System.arraycopy(challengeFor(round), 0, resp, 4, 512)
                 }
                 SenserAuth.AUTH_CMD_RESPONSE -> {
@@ -319,13 +420,15 @@ class CoreAndProtocolTest {
                     val expected = if (useSha1) SenserCrypto.sha1Faulty(input) else SenserCrypto.sha256(input)
                     assertEquals(1.toByte(), pkt[4])
                     assertArrayEquals(expected, pkt.copyOfRange(5, 5 + expected.size))
-                    val rcmd = 4.inv() and 0xFFFF
+                    val rcmd = (4 + salt).inv() and 0xFFFF
                     resp[0] = (rcmd ushr 8).toByte(); resp[1] = (rcmd and 0xFF).toByte()
+                    resp[2] = (salt ushr 8).toByte(); resp[3] = (salt and 0xFF).toByte()
                 }
                 SenserAuth.AUTH_CMD_COMPLETE -> {
                     authCompleted = true
-                    val rcmd = 6.inv() and 0xFFFF
+                    val rcmd = (6 + salt).inv() and 0xFFFF
                     resp[0] = (rcmd ushr 8).toByte(); resp[1] = (rcmd and 0xFF).toByte()
+                    resp[2] = (salt ushr 8).toByte(); resp[3] = (salt and 0xFF).toByte()
                     resp[4] = 1
                 }
             }

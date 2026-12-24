@@ -67,7 +67,7 @@ echo ">>> Building SquashFS v4 gzip 128KB fixture (PEM + binary .so + symlink + 
 FIX_DIR="/tmp/a7iv_sqfs_fixture"
 rm -rf "$FIX_DIR" /tmp/test_src_initrd.img /tmp/test_rebuilt_1.img /tmp/test_rebuilt_2.img
 mkdir -p "$FIX_DIR/etc" "$FIX_DIR/usr/lib" "$FIX_DIR/dev" "$FIX_DIR/empty_dir"
-printf '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtesthostfixture\n-----END PUBLIC KEY-----\n' > "$FIX_DIR/etc/VerificationKey.pem"
+printf -- '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtesthostfixture\n-----END PUBLIC KEY-----\n' > "$FIX_DIR/etc/VerificationKey.pem"
 dd if=/dev/urandom of="$FIX_DIR/usr/lib/libsdfileinputupdaterapi.so" bs=1024 count=128 status=none
 ln -s libsdfileinputupdaterapi.so "$FIX_DIR/usr/lib/libsdfileinputupdaterapi.so.1"
 mksquashfs "$FIX_DIR" /tmp/test_src_initrd.img -comp gzip -b 131072 -noappend -quiet

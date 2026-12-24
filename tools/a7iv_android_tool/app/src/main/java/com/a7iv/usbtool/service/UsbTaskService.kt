@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.a7iv.usbtool.R
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground service holding a partial wake lock while camera USB backup/patching is in progress,
@@ -24,6 +25,7 @@ class UsbTaskService : Service() {
         private const val NOTIF_ID = 7041
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_TEXT = "text"
+        private val isRunning = AtomicBoolean(false)
 
         fun start(context: Context, title: String, text: String) {
             try {
@@ -42,6 +44,7 @@ class UsbTaskService : Service() {
         }
 
         fun update(context: Context, title: String, text: String) {
+            if (!isRunning.get()) return
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(context, title, text))
@@ -50,6 +53,7 @@ class UsbTaskService : Service() {
         }
 
         fun stop(context: Context) {
+            isRunning.set(false)
             try {
                 context.stopService(Intent(context, UsbTaskService::class.java))
             } catch (_: Throwable) {
@@ -103,24 +107,27 @@ class UsbTaskService : Service() {
                 startForeground(NOTIF_ID, notif)
             }
         } catch (_: Throwable) {
+            isRunning.set(false)
             stopSelf()
             return START_NOT_STICKY
         }
+        isRunning.set(true)
         acquireWakeLock()
         return START_NOT_STICKY
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock == null) {
+        val wl = wakeLock ?: run {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "A7IVUsbTool::UsbTransaction").apply {
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "A7IVUsbTool::UsbTransaction").apply {
                 setReferenceCounted(false)
-                acquire(20 * 60 * 1000L) // 20 min safety cap
-            }
+            }.also { wakeLock = it }
         }
+        wl.acquire(20 * 60 * 1000L) // 20 min safety cap, renewed on each task start
     }
 
     override fun onDestroy() {
+        isRunning.set(false)
         try {
             wakeLock?.let { if (it.isHeld) it.release() }
         } catch (_: Throwable) {

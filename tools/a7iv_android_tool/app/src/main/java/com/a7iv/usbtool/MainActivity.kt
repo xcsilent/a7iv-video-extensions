@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -46,7 +47,11 @@ class MainActivity : ComponentActivity() {
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            vm.refreshUsbDevices()
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                vm.onUsbDetached()
+            } else {
+                vm.refreshUsbDevices()
+            }
         }
     }
 
@@ -103,8 +108,8 @@ fun A7IVToolApp(vm: MainViewModel) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
 
-    // SAF launchers
-    var pendingUsbBackupPart by remember { mutableStateOf<String?>(null) }
+    // SAF launchers (use rememberSaveable so state survives Activity recreation while picker is open)
+    var pendingUsbBackupPart by rememberSaveable { mutableStateOf<String?>(null) }
     val usbBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -131,14 +136,14 @@ fun A7IVToolApp(vm: MainViewModel) {
         }
     }
 
-    var pendingExportFile by remember { mutableStateOf<File?>(null) }
+    var pendingExportFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        val f = pendingExportFile
-        pendingExportFile = null
-        if (uri != null && f != null) {
-            vm.exportLocalBackupToUri(f, uri)
+        val path = pendingExportFilePath
+        pendingExportFilePath = null
+        if (uri != null && path != null) {
+            vm.exportLocalBackupToUri(File(path), uri)
         }
     }
 
@@ -243,7 +248,7 @@ fun A7IVToolApp(vm: MainViewModel) {
                         state = state,
                         vm = vm,
                         onExportBackup = { file ->
-                            pendingExportFile = file
+                            pendingExportFilePath = file.absolutePath
                             exportBackupLauncher.launch(file.name)
                         }
                     )

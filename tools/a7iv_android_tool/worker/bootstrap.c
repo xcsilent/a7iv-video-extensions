@@ -54,8 +54,10 @@ void _init(void) {
         if (!g_launch.error) g_launch.error = -22;
         return;
     }
-    g_launch.fs_avail = (i64)((u64)g_fs.f_bsize * (u64)g_fs.f_bavail);
-    if ((u64)g_launch.fs_avail < 8UL * 1024UL * 1024UL) { g_launch.error = -28; return; }
+    if (g_fs.f_bsize <= 0 || g_fs.f_bavail <= 0) { g_launch.error = -28; return; }
+    u64 avail = (u64)g_fs.f_bsize * (u64)g_fs.f_bavail;
+    g_launch.fs_avail = (i64)avail;
+    if (avail < 8UL * 1024UL * 1024UL) { g_launch.error = -28; return; }
     if ((g_launch.error = sys_mkdirat(job_dir, 0700)) != 0) return;
 
     char worker_path[80], launch_path[80], exec_err_path[80];

@@ -23,6 +23,22 @@ int a7iv_sqfs_read_file(
 );
 
 /**
+ * Reads multiple regular files from a SquashFS v4 gzip initrd image using a single open reader bundle.
+ * For each index i: if found and regular, sets out_bufs[i] (caller must free) and out_lens[i];
+ * otherwise sets out_bufs[i] = NULL and out_lens[i] = 0.
+ * Returns 0 if the SquashFS image itself opened cleanly, non-zero on container open error.
+ */
+int a7iv_sqfs_read_files(
+    const char *initrd_path,
+    const char *const *rel_paths,
+    size_t count,
+    uint8_t **out_bufs,
+    size_t *out_lens,
+    char *err_buf,
+    size_t err_cap
+);
+
+/**
  * Rebuilds a SquashFS v4 gzip initrd image replacing ONLY the specified regular files,
  * preserving all directories, symlinks, device nodes, FIFOs, sockets, hardlinks,
  * mode/uid/gid/mtime, block size, and exportable flag.

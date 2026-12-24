@@ -74,18 +74,28 @@ class FatVolume(private val image: ByteArray) {
         val tot32 = bb.getInt(32)
         totalSectors = if (tot16 != 0) tot16 else tot32
         fatSectors = if (fat16 != 0) fat16 else bb.getInt(36)
-        require(bytesPerSector in listOf(512, 1024, 2048, 4096) && sectorsPerCluster > 0) {
+        require(
+            bytesPerSector in listOf(512, 1024, 2048, 4096) &&
+                sectorsPerCluster > 0 &&
+                (sectorsPerCluster and (sectorsPerCluster - 1)) == 0 &&
+                reservedSectors > 0 &&
+                numFats in 1..2 &&
+                fatSectors > 0 &&
+                totalSectors > 0
+        ) {
             "非法 FAT BPB 几何参数"
         }
         clusterSize = bytesPerSector * sectorsPerCluster
         rootDirSectors = ((rootEntryCount * 32) + (bytesPerSector - 1)) / bytesPerSector
         firstDataSector = reservedSectors + numFats * fatSectors + rootDirSectors
+        require(totalSectors > firstDataSector) { "FAT 总扇区数小于数据区起始扇区" }
         fatStartByte = reservedSectors * bytesPerSector
         rootDirStartByte = (reservedSectors + numFats * fatSectors) * bytesPerSector
         firstDataByte = firstDataSector * bytesPerSector
 
         val dataSectors = totalSectors - firstDataSector
         totalDataClusters = dataSectors / sectorsPerCluster
+        require(totalDataClusters > 0) { "FAT 数据簇数为 0" }
         fatType = when {
             fat16 == 0 || totalDataClusters >= 65525 -> FatType.FAT32
             totalDataClusters < 4085 -> FatType.FAT12
@@ -93,6 +103,11 @@ class FatVolume(private val image: ByteArray) {
         }
         isFat32 = (fatType == FatType.FAT32)
         rootCluster = if (isFat32) bb.getInt(44) else 0
+        if (isFat32) {
+            require(rootCluster >= 2 && rootCluster < totalDataClusters + 2) {
+                "FAT32 根目录起始簇无效: $rootCluster"
+            }
+        }
         require(bytesPerSector.toLong() * totalSectors.toLong() <= image.size.toLong()) {
             "FAT 卷大小超出镜像边界"
         }
@@ -102,19 +117,28 @@ class FatVolume(private val image: ByteArray) {
 
     private fun nextCluster(cluster: Int): Int {
         val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+        val fatEndByte = fatStartByte + fatSectors * bytesPerSector
         return when (fatType) {
             FatType.FAT12 -> {
                 val off = fatStartByte + cluster + (cluster ushr 1)
+                require(off >= fatStartByte && off + 2 <= fatEndByte) { "FAT12 表项越界: cluster=$cluster" }
                 val raw = bb.getShort(off).toInt() and 0xFFFF
                 val v = if ((cluster and 1) != 0) (raw ushr 4) else (raw and 0x0FFF)
+                require(v != 0xFF7 && v !in 0..1) { "FAT12 簇链包含坏簇或空闲/保留簇: cluster=$cluster -> $v" }
                 if (v >= 0xFF8) -1 else v
             }
             FatType.FAT16 -> {
-                val v = bb.getShort(fatStartByte + cluster * 2).toInt() and 0xFFFF
+                val off = fatStartByte + cluster * 2
+                require(off >= fatStartByte && off + 2 <= fatEndByte) { "FAT16 表项越界: cluster=$cluster" }
+                val v = bb.getShort(off).toInt() and 0xFFFF
+                require(v != 0xFFF7 && v !in 0..1) { "FAT16 簇链包含坏簇或空闲/保留簇: cluster=$cluster -> $v" }
                 if (v >= 0xFFF8) -1 else v
             }
             FatType.FAT32 -> {
-                val v = bb.getInt(fatStartByte + cluster * 4) and 0x0FFFFFFF
+                val off = fatStartByte + cluster * 4
+                require(off >= fatStartByte && off + 4 <= fatEndByte) { "FAT32 表项越界: cluster=$cluster" }
+                val v = bb.getInt(off) and 0x0FFFFFFF
+                require(v != 0x0FFFFFF7 && v !in 0..1) { "FAT32 簇链包含坏簇或空闲/保留簇: cluster=$cluster -> $v" }
                 if (v >= 0x0FFFFFF8) -1 else v
             }
         }
@@ -142,7 +166,9 @@ class FatVolume(private val image: ByteArray) {
         return if (isFat32) {
             parseDirClusters(clusterChain(rootCluster))
         } else {
-            parseDirRange(rootDirStartByte, rootDirSectors * bytesPerSector)
+            val out = mutableListOf<FatDirEntry>()
+            parseDirRange(rootDirStartByte, rootDirSectors * bytesPerSector, out)
+            out
         }
     }
 
@@ -154,19 +180,19 @@ class FatVolume(private val image: ByteArray) {
     private fun parseDirClusters(clusters: List<Int>): List<FatDirEntry> {
         val out = mutableListOf<FatDirEntry>()
         for (c in clusters) {
-            out.addAll(parseDirRange(clusterDiskOffset(c), clusterSize))
+            val hitEod = parseDirRange(clusterDiskOffset(c), clusterSize, out)
+            if (hitEod) break
         }
         return out
     }
 
-    private fun parseDirRange(startOffset: Int, length: Int): List<FatDirEntry> {
-        val out = mutableListOf<FatDirEntry>()
+    private fun parseDirRange(startOffset: Int, length: Int, out: MutableList<FatDirEntry>): Boolean {
         val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
         var off = startOffset
         val end = startOffset + length
         while (off + 32 <= end) {
             val firstByte = image[off].toInt() and 0xFF
-            if (firstByte == 0x00) break // End of directory
+            if (firstByte == 0x00) return true // End of directory
             if (firstByte == 0xE5) { off += 32; continue } // Deleted
             val attr = image[off + 11].toInt() and 0xFF
             if (attr == 0x0F || (attr and 0x08) != 0) { off += 32; continue } // LFN or volume label
@@ -180,7 +206,7 @@ class FatVolume(private val image: ByteArray) {
             out.add(FatDirEntry(name, attr, cluster, size, off))
             off += 32
         }
-        return out
+        return false
     }
 
     fun findEntry(path: String): FatDirEntry {
@@ -265,8 +291,20 @@ class FatVolume(private val image: ByteArray) {
             "$path 新大小(${newData.size} B)超出原有 FAT 簇链分配($allocated B)，为安全禁止重分配簇"
         }
 
+        // Preserve untouched slack space beyond max(oldFileSize, newData.size) to minimize diffs
         val padded = ByteArray(allocated)
+        for ((ci, c) in chain.withIndex()) {
+            val diskOff = clusterDiskOffset(c)
+            require(diskOff >= 0 && diskOff + clusterSize <= fatVolumeBytes) {
+                "FAT 原始簇越出卷边界"
+            }
+            System.arraycopy(image, diskOff, padded, ci * clusterSize, clusterSize)
+        }
         System.arraycopy(newData, 0, padded, 0, newData.size)
+        if (entry.fileSize > newData.size) {
+            val clearEnd = min(entry.fileSize, allocated)
+            padded.fill(0, newData.size, clearEnd)
+        }
 
         val spans = mutableListOf<DiskSpan>()
         // Coalesce contiguous clusters into merged disk spans

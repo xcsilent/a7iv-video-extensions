@@ -314,8 +314,18 @@ def main():
             assert vals[2] == 16 and vals[4] == 0, f"Partial write race failed: {vals}"
             print("[PASS] Non-atomic Jiritsu req write tolerance verified")
 
+            # 9b. OP_WRITE_DAT4 when /setting is mounted directly from /dev/cnflasha2
+            (root / "proc" / "self" / "mounts").write_text(
+                "/dev/cnflasha2 /setting vfat rw,nodiratime,noatime,sync 0 0\n",
+                encoding="ascii",
+            )
+            res_cn2 = rpc_call(job_dir, nonce, 17, 6, sha_a=bytes([0x01, 0x06, 0x02, 0x06]))
+            assert res_cn2["error"] == 0 and res_cn2["flags"] == 2, f"cnflasha2 /setting mount rejected: {res_cn2}"
+            assert (root / "setting" / "updater" / "dat4").read_bytes() == bytes([0x02, 0x06])
+            print("[PASS] OP_WRITE_DAT4 /dev/cnflasha2 /setting mount compatibility verified")
+
             # 10. OP_EXIT
-            res = rpc_call(job_dir, nonce, 17, 99)
+            res = rpc_call(job_dir, nonce, 18, 99)
             assert res["error"] == 0
             rc = proc.wait(timeout=5)
             assert rc == 0, f"Worker exited with rc={rc}"

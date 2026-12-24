@@ -1,9 +1,9 @@
 package com.a7iv.usbtool.worker
 
+import com.a7iv.usbtool.core.HashUtil
 import com.a7iv.usbtool.core.P1DiffWindow
 import com.a7iv.usbtool.core.VersionBcd
 import com.a7iv.usbtool.usb.JiritsuClient
-import com.a7iv.usbtool.usb.SenserCrypto
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.OutputStream
@@ -21,6 +21,11 @@ data class PartitionInfo(
     val mountPoint: String?,
     val mountReadWrite: Boolean,
     val description: String,
+)
+
+data class KeyBackupResolution(
+    val targets: List<String>,
+    val missingLabels: List<String>,
 )
 
 data class CameraWorkerStatus(
@@ -94,7 +99,6 @@ class WorkerClient private constructor(
         private const val OP_LIST_PARTITIONS = 2
         private const val OP_READ_BLOCK = 3
         private const val OP_HASH_BLOCK = 4
-        private const val OP_READ_FILE = 5
         private const val OP_WRITE_DAT4 = 6
         private const val OP_P1_COMMIT = 7
         private const val OP_DUMP_TO_SD = 8
@@ -109,7 +113,7 @@ class WorkerClient private constructor(
             require(nonce.size == 16)
             require(jobDir.startsWith("/tmp_wbshd/") && jobDir.length < 56)
             require(idleTimeoutSec in 1L..3600L)
-            val nonceHex = nonce.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+            val nonceHex = HashUtil.toHex(nonce)
             val timeoutStr = idleTimeoutSec.toString()
             val slotOffset = findSingleMagic(templateBytes, BOOT_CFG_MAGIC)
             val patched = templateBytes.copyOf()
@@ -214,7 +218,7 @@ class WorkerClient private constructor(
             }
 
             val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            val nonceHex = nonce.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+            val nonceHex = HashUtil.toHex(nonce)
             val jobDir = "/tmp_wbshd/a7t_$nonceHex"
             val libBytes = patchBootstrapTemplate(templateBytes, nonce, jobDir, 600L)
             require(libBytes.size <= JiritsuClient.MAX_UPLOAD_BYTES)
@@ -288,21 +292,48 @@ class WorkerClient private constructor(
             throw IllegalStateException("等待相机文件超时: $path")
         }
 
-        fun describePartition(name: String, mountPoint: String?): String = when (name) {
-            "cnflasha1", "nflasha1" -> "p1 更新器引导分区 (initrd / 校验器)"
-            "nflasha2" -> "p2 机身设置与版本号 (/setting/updater/dat4)"
-            "nflasha3" -> "p3 AP 内核与系统镜像 (/system)"
-            "nflasha7" -> "p7 初始根文件系统"
-            "nflasha8" -> "p8 CP 协处理器固件 (/cp)"
-            "nflasha10" -> "p10 临时/配置区 (/tmp, /etc, /var)"
-            "nflasha11" -> "p11 运行日志分区 (/log)"
-            "nflasha12" -> "p12 证书与 LUT 分区 (/cert)"
-            "nflasha15" -> "p15 主根文件系统 (/usr, appFw.so)"
-            "nflasha18" -> "p18 镜头数据分区 (/lens)"
-            "nflashaB0" -> "eMMC 硬件引导分区 Boot0"
-            "nflashaB1" -> "eMMC 硬件引导分区 Boot1"
-            "nflasha" -> "整片 eMMC 用户区（约 1.82 GiB）"
-            else -> mountPoint?.let { "挂载点 $it" } ?: "eMMC 分区"
+        fun describePartition(name: String, mountPoint: String?): String {
+            if (name == "nflasha" || name == "cnflasha") return "整片 eMMC 用户区（约 1.82 GiB）"
+            if (name == "nflashaB0") return "eMMC 硬件引导分区 Boot0"
+            if (name == "nflashaB1") return "eMMC 硬件引导分区 Boot1"
+            val suffix = when {
+                name.startsWith("cnflasha") -> name.removePrefix("cnflasha")
+                name.startsWith("nflasha") -> name.removePrefix("nflasha")
+                else -> null
+            }
+            return when (suffix) {
+                "1" -> "p1 更新器引导分区 (initrd / 校验器)"
+                "2" -> "p2 机身设置与版本号 (/setting/updater/dat4)"
+                "3" -> "p3 AP 内核与系统镜像 (/system)"
+                "7" -> "p7 初始根文件系统"
+                "8" -> "p8 CP 协处理器固件 (/cp)"
+                "10" -> "p10 临时/配置区 (/tmp, /etc, /var)"
+                "11" -> "p11 运行日志分区 (/log)"
+                "12" -> "p12 证书与 LUT 分区 (/cert)"
+                "15" -> "p15 主根文件系统 (/usr, appFw.so)"
+                "18" -> "p18 镜头数据分区 (/lens)"
+                else -> mountPoint?.let { "挂载点 $it" } ?: "eMMC 分区"
+            }
+        }
+
+        fun resolveKeyBackupTargets(partitions: List<PartitionInfo>): KeyBackupResolution {
+            val available = partitions.map { it.name }.toSet()
+            val requiredSpecs = listOf(
+                "p1" to listOf("cnflasha1", "nflasha1"),
+                "p2" to listOf("cnflasha2", "nflasha2"),
+                "p8" to listOf("cnflasha8", "nflasha8"),
+            )
+            val targets = mutableListOf<String>()
+            val missing = mutableListOf<String>()
+            for ((label, candidates) in requiredSpecs) {
+                val matched = candidates.firstOrNull { it in available }
+                if (matched != null) {
+                    targets += matched
+                } else {
+                    missing += "$label (${candidates.joinToString("/")})"
+                }
+            }
+            return KeyBackupResolution(targets = targets, missingLabels = missing)
         }
 
         fun parsePartitionManifest(text: String): List<PartitionInfo> {
@@ -381,10 +412,16 @@ class WorkerClient private constructor(
         onProgressPoll: ((Long, Long, Int) -> Unit)? = null,
     ): RpcResponse {
         check(!closed) { "WorkerClient 已关闭" }
-        val seq = nextSeq++
+        val seq = nextSeq
         val reqBuf = encodeRpcReq(nonce, seq, op, offset, length, target, shaA, shaB, shaC, flags)
 
+        // Clear any stale response (e.g. a previous seq=0 rejection) before submitting the new request
+        try {
+            jiritsu.deleteFile("$jobDir/resp")
+        } catch (_: Throwable) {
+        }
         jiritsu.writeFile("$jobDir/req", reqBuf)
+        nextSeq = seq + 1
 
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -459,7 +496,7 @@ class WorkerClient private constructor(
         require(r.error == 0L) { "读取分区列表失败 (errno=${r.error})" }
         val data = jiritsu.readFile("$jobDir/out.bin", maxBytes = r.dataLen.toInt() + 64)
             ?: throw IllegalStateException("未能读取分区列表输出文件")
-        require(SenserCrypto.sha256(data).contentEquals(r.shaA)) { "分区列表输出校验失败" }
+        require(HashUtil.sha256(data).contentEquals(r.shaA)) { "分区列表输出校验失败" }
         return parsePartitionManifest(data.toString(Charsets.UTF_8))
     }
 
@@ -510,7 +547,7 @@ class WorkerClient private constructor(
         } else {
             "SD:/A7IV_BACKUP/$partitionName.bin"
         }
-        val shaHex = r.shaA.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+        val shaHex = HashUtil.toHex(r.shaA)
         return DumpToSdResult(
             partition = partitionName,
             sdPath = sdPath,
@@ -544,7 +581,7 @@ class WorkerClient private constructor(
             val chunk = jiritsu.readFile("$jobDir/out.bin", maxBytes = r.dataLen.toInt() + 64)
                 ?: throw IllegalStateException("未能读取数据块 @ $offset")
             require(chunk.size.toLong() == r.dataLen) { "数据块长度不符 (${chunk.size} != ${r.dataLen})" }
-            require(SenserCrypto.sha256(chunk).contentEquals(r.shaA)) { "数据块 SHA-256 校验失败 @ $offset" }
+            require(HashUtil.sha256(chunk).contentEquals(r.shaA)) { "数据块 SHA-256 校验失败 @ $offset" }
             output.write(chunk)
             md.update(chunk)
             offset += chunk.size
@@ -559,7 +596,7 @@ class WorkerClient private constructor(
         return UsbReadbackResult(
             partition = partitionName,
             totalBytes = total,
-            sha256 = hostDigest.joinToString("") { String.format("%02x", it.toInt() and 0xFF) },
+            sha256 = HashUtil.toHex(hostDigest),
             cameraHashMatched = true,
         )
     }
@@ -624,9 +661,9 @@ class WorkerClient private constructor(
         require(tableRb != null && tableRb.contentEquals(tableBuf)) { "p1_table 回读校验失败" }
 
         onProgress("原子提交并全盘校验 /dev/cnflasha1", windows.size, windows.size)
-        val tableSha = SenserCrypto.sha256(tableBuf)
-        val beforeSha = SenserCrypto.sha256(originalP1)
-        val afterSha = SenserCrypto.sha256(candidateP1)
+        val tableSha = HashUtil.sha256(tableBuf)
+        val beforeSha = HashUtil.sha256(originalP1)
+        val afterSha = HashUtil.sha256(candidateP1)
 
         val r = callRpc(
             op = OP_P1_COMMIT,
@@ -647,8 +684,8 @@ class WorkerClient private constructor(
         }
         require(r.shaB.contentEquals(afterSha)) { "相机写后全分区哈希与目标不符" }
         return P1CommitResult(
-            beforeSha256 = r.shaA.joinToString("") { String.format("%02x", it.toInt() and 0xFF) },
-            afterSha256 = r.shaB.joinToString("") { String.format("%02x", it.toInt() and 0xFF) },
+            beforeSha256 = HashUtil.toHex(r.shaA),
+            afterSha256 = HashUtil.toHex(r.shaB),
             writeCalls = r.extra1,
             writeBytes = r.extra2,
             rollback = r.rollback,

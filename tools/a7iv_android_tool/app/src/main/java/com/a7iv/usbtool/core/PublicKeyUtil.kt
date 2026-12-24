@@ -1,7 +1,5 @@
 package com.a7iv.usbtool.core
 
-import com.a7iv.usbtool.usb.SenserCrypto
-import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.interfaces.RSAPublicKey
@@ -15,11 +13,29 @@ data class NormalizedRsaPublicKey(
     val derSha256: String,
     val pemSha256: String,
     val bitLength: Int,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is NormalizedRsaPublicKey) return false
+        return normalizedPem.contentEquals(other.normalizedPem) &&
+            derBytes.contentEquals(other.derBytes) &&
+            derSha256 == other.derSha256 &&
+            pemSha256 == other.pemSha256 &&
+            bitLength == other.bitLength
+    }
+
+    override fun hashCode(): Int {
+        var r = normalizedPem.contentHashCode()
+        r = 31 * r + derBytes.contentHashCode()
+        r = 31 * r + derSha256.hashCode()
+        r = 31 * r + pemSha256.hashCode()
+        r = 31 * r + bitLength
+        return r
+    }
+}
 
 /**
  * Parses and normalizes RSA-2048 PEM public keys (supports X.509 SPKI PUBLIC KEY and PKCS#1 RSA PUBLIC KEY).
- * Matches a7iv/patching.py DER SHA-256 fingerprint calculation exactly.
  */
 object PublicKeyUtil {
     const val OFFICIAL_SONY_DER_SHA256 = "be79b3323d7d92dff52175fc6d12825d73cfc68c32e4fcbca5c7d36fc04bdf10"
@@ -27,6 +43,9 @@ object PublicKeyUtil {
 
     fun parseRsa2048Pem(pemBytes: ByteArray): NormalizedRsaPublicKey {
         val text = pemBytes.toString(Charsets.UTF_8).trim()
+        require(!text.contains("PRIVATE KEY")) {
+            "检测到私钥 PEM，严禁导入私钥！请仅提供 RSA-2048 公钥文件"
+        }
         val isSpki = text.contains("-----BEGIN PUBLIC KEY-----") && text.contains("-----END PUBLIC KEY-----")
         val isPkcs1 = text.contains("-----BEGIN RSA PUBLIC KEY-----") && text.contains("-----END RSA PUBLIC KEY-----")
         require(isSpki || isPkcs1) {
@@ -50,6 +69,9 @@ object PublicKeyUtil {
 
         val bitLen = rsaKey.modulus.bitLength()
         require(bitLen == 2048) { "仅支持 RSA-2048 公钥，当前密钥位数: $bitLen" }
+        require(rsaKey.publicExponent == BigInteger.valueOf(65537)) {
+            "仅支持标准公钥指数 e=65537，当前指数: ${rsaKey.publicExponent}"
+        }
 
         val canonicalDer = rsaKey.encoded
         val b64Out = Base64.getEncoder().encodeToString(canonicalDer)
@@ -67,32 +89,39 @@ object PublicKeyUtil {
         return NormalizedRsaPublicKey(
             normalizedPem = normPem,
             derBytes = canonicalDer,
-            derSha256 = SenserCrypto.sha256Hex(canonicalDer),
-            pemSha256 = SenserCrypto.sha256Hex(normPem),
+            derSha256 = HashUtil.sha256Hex(canonicalDer),
+            pemSha256 = HashUtil.sha256Hex(normPem),
             bitLength = bitLen,
         )
     }
 
     private fun parsePkcs1RsaPublicKey(der: ByteArray): RSAPublicKey {
         var pos = 0
+        fun readByte(): Int {
+            require(pos < der.size) { "PKCS#1 DER 数据意外截断" }
+            return der[pos++].toInt() and 0xFF
+        }
         fun readLen(): Int {
-            val b = der[pos++].toInt() and 0xFF
+            val b = readByte()
             if (b < 0x80) return b
             val count = b and 0x7F
-            require(count in 1..4) { "非法 DER 长度编码" }
+            require(count in 1..4 && pos + count <= der.size) { "非法 DER 长度编码" }
             var len = 0
-            repeat(count) { len = (len shl 8) or (der[pos++].toInt() and 0xFF) }
+            repeat(count) { len = (len shl 8) or readByte() }
+            require(len >= 0 && pos + len <= der.size) { "DER 长度越界" }
             return len
         }
-        require(der.isNotEmpty() && der[pos++].toInt() == 0x30) { "PKCS#1 公钥缺少 SEQUENCE 头" }
+        require(readByte() == 0x30) { "PKCS#1 公钥缺少 SEQUENCE 头" }
         val seqLen = readLen()
         require(pos + seqLen == der.size) { "PKCS#1 公钥长度不匹配" }
-        require(der[pos++].toInt() == 0x02) { "PKCS#1 公钥缺少 modulus INTEGER" }
+        require(readByte() == 0x02) { "PKCS#1 公钥缺少 modulus INTEGER" }
         val modLen = readLen()
+        require(modLen > 0 && pos + modLen <= der.size) { "PKCS#1 modulus 长度无效" }
         val modulus = BigInteger(1, der.copyOfRange(pos, pos + modLen))
         pos += modLen
-        require(der[pos++].toInt() == 0x02) { "PKCS#1 公钥缺少 exponent INTEGER" }
+        require(readByte() == 0x02) { "PKCS#1 公钥缺少 exponent INTEGER" }
         val expLen = readLen()
+        require(expLen > 0 && pos + expLen <= der.size) { "PKCS#1 exponent 长度无效" }
         val exponent = BigInteger(1, der.copyOfRange(pos, pos + expLen))
         pos += expLen
         require(pos == der.size) { "PKCS#1 公钥尾部多余字节" }

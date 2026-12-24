@@ -1,6 +1,5 @@
 package com.a7iv.usbtool.core
 
-import com.a7iv.usbtool.usb.SenserCrypto
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -39,14 +38,13 @@ object ElfVerifier {
     const val VERIFY_KEY_SYMBOL = "_ZN7Updater21SignatureVerification9verifyKeyEPKc"
     const val SD_VERIFY_SIG_SYMBOL = "_ZN7Updater21SignatureVerification15VerifySignatureENS_13verify_info_tEPKc"
     const val SD_VERSION_OK_SYMBOL = "_ZN7Updater21SDUUDConditionChecker11isVersionOKERN10UpdaterAPI22firmware_information_tE"
-    const val CHKFIRM_SYMBOL = "_ZN7Updater8RVchk4PI18chkFirmInfo_beforeEPN10UpdaterAPI22firmware_information_t11informationE"
 
     // mov w0, #0; ret
-    val STUB_RETURN_ZERO: ByteArray = SenserCrypto.hexToBytes("00008052c0035fd6")
+    val STUB_RETURN_ZERO: ByteArray = HashUtil.hexToBytes("00008052c0035fd6")
     // mov w0, #1; ret
-    val STUB_RETURN_ONE: ByteArray = SenserCrypto.hexToBytes("20008052c0035fd6")
+    val STUB_RETURN_ONE: ByteArray = HashUtil.hexToBytes("20008052c0035fd6")
 
-    // Verified ILCE-7M4 official 6.02 updater library baselines (matching a7iv/profiles/updater.json)
+    // Verified ILCE-7M4 official 6.02 updater library baselines
     val VERIFY_KEY_LIBS: List<UpdaterLibSpec> = listOf(
         UpdaterLibSpec(
             fileName = "libsdfileinputupdaterapi.so",
@@ -89,9 +87,9 @@ object ElfVerifier {
     const val CHKFIRM_PATCHED_SHA256 = "cfe23b709f1a4feba16642729f39c9bb5f4516caa188fa67a6d31d3c1d833425"
     const val CHKFIRM_SITE1_OFFSET = 53768 // 13008012 -> 13008052
     const val CHKFIRM_SITE2_OFFSET = 53884 // f3c39f5a -> 13008052
-    val CHKFIRM_SITE1_ORIG = SenserCrypto.hexToBytes("13008012")
-    val CHKFIRM_SITE2_ORIG = SenserCrypto.hexToBytes("f3c39f5a")
-    val CHKFIRM_SITE_PATCH = SenserCrypto.hexToBytes("13008052")
+    val CHKFIRM_SITE1_ORIG = HashUtil.hexToBytes("13008012")
+    val CHKFIRM_SITE2_ORIG = HashUtil.hexToBytes("f3c39f5a")
+    val CHKFIRM_SITE_PATCH = HashUtil.hexToBytes("13008052")
 
     fun findDynsymFunction(elfBytes: ByteArray, symbolName: String): ElfSymbolLocation {
         require(elfBytes.size >= 64) { "ELF 文件过小" }
@@ -107,12 +105,20 @@ object ElfVerifier {
         val eMachine = bb.getShort(18).toInt() and 0xFFFF
         require(eMachine == 183) { "需要 EM_AARCH64 (183)，实际为 $eMachine" }
 
-        val ePhoff = bb.getLong(32).toInt()
-        val eShoff = bb.getLong(40).toInt()
+        val ePhoffLong = bb.getLong(32)
+        val eShoffLong = bb.getLong(40)
         val ePhentsize = bb.getShort(54).toInt() and 0xFFFF
         val ePhnum = bb.getShort(56).toInt() and 0xFFFF
         val eShentsize = bb.getShort(58).toInt() and 0xFFFF
         val eShnum = bb.getShort(60).toInt() and 0xFFFF
+        require(
+            ePhoffLong >= 0 && eShoffLong >= 0 &&
+                ePhentsize >= 56 && eShentsize >= 64 &&
+                ePhoffLong + ePhnum.toLong() * ePhentsize <= elfBytes.size &&
+                eShoffLong + eShnum.toLong() * eShentsize <= elfBytes.size
+        ) { "ELF 节头或程序头表越界" }
+        val ePhoff = ePhoffLong.toInt()
+        val eShoff = eShoffLong.toInt()
 
         // Locate SHT_DYNSYM (11)
         var dynsymOff = -1; var dynsymSize = 0; var dynsymEntSize = 0; var dynstrIdx = -1
@@ -120,10 +126,16 @@ object ElfVerifier {
             val sh = eShoff + i * eShentsize
             val shType = bb.getInt(sh + 4)
             if (shType == 11) {
-                dynsymOff = bb.getLong(sh + 24).toInt()
-                dynsymSize = bb.getLong(sh + 32).toInt()
+                val offLong = bb.getLong(sh + 24)
+                val sizeLong = bb.getLong(sh + 32)
+                val entLong = bb.getLong(sh + 56)
+                require(offLong >= 0 && sizeLong >= 0 && offLong + sizeLong <= elfBytes.size && entLong in 24..4096) {
+                    "ELF .dynsym 节边界异常"
+                }
+                dynsymOff = offLong.toInt()
+                dynsymSize = sizeLong.toInt()
                 dynstrIdx = bb.getInt(sh + 40)
-                dynsymEntSize = bb.getLong(sh + 56).toInt()
+                dynsymEntSize = entLong.toInt()
                 break
             }
         }
@@ -132,8 +144,13 @@ object ElfVerifier {
         }
 
         val strSh = eShoff + dynstrIdx * eShentsize
-        val dynstrOff = bb.getLong(strSh + 24).toInt()
-        val dynstrSize = bb.getLong(strSh + 32).toInt()
+        val dynstrOffLong = bb.getLong(strSh + 24)
+        val dynstrSizeLong = bb.getLong(strSh + 32)
+        require(dynstrOffLong >= 0 && dynstrSizeLong >= 0 && dynstrOffLong + dynstrSizeLong <= elfBytes.size) {
+            "ELF .dynstr 节边界异常"
+        }
+        val dynstrOff = dynstrOffLong.toInt()
+        val dynstrSize = dynstrSizeLong.toInt()
 
         fun readCString(strOffset: Int): String {
             val start = dynstrOff + strOffset
@@ -186,10 +203,10 @@ object ElfVerifier {
         require(loc.fileOffset == spec.expectedOffset && loc.size == spec.expectedSize) {
             "${spec.fileName} 符号偏移/大小与官方 6.02 不符 (got off=${loc.fileOffset}, size=${loc.size})"
         }
-        val fnSha = SenserCrypto.sha256Hex(elfBytes.copyOfRange(loc.fileOffset, loc.fileOffset + loc.size))
+        val fnSha = HashUtil.sha256Hex(elfBytes.copyOfRange(loc.fileOffset, loc.fileOffset + loc.size))
         val entry = elfBytes.copyOfRange(loc.fileOffset, loc.fileOffset + 8)
         val isOfficial = fnSha == spec.officialFuncSha256 &&
-            entry.contentEquals(SenserCrypto.hexToBytes(spec.officialEntryHex))
+            entry.contentEquals(HashUtil.hexToBytes(spec.officialEntryHex))
         val isPatched = entry.contentEquals(STUB_RETURN_ZERO)
 
         var sdSigBypass = false
@@ -208,7 +225,7 @@ object ElfVerifier {
 
         return UpdaterLibStatus(
             fileName = spec.fileName,
-            fileSha256 = SenserCrypto.sha256Hex(elfBytes),
+            fileSha256 = HashUtil.sha256Hex(elfBytes),
             offset = loc.fileOffset,
             size = loc.size,
             isOfficial = isOfficial,
@@ -230,10 +247,13 @@ object ElfVerifier {
     }
 
     fun patchSdBypass(sdBytes: ByteArray): ByteArray {
-        val sigLoc = findDynsymFunction(sdBytes, SD_VERIFY_SIG_SYMBOL)
-        val verLoc = findDynsymFunction(sdBytes, SD_VERSION_OK_SYMBOL)
-        require(sigLoc.fileOffset == SD_VERIFY_SIG_OFFSET && verLoc.fileOffset == SD_VERSION_OK_OFFSET) {
-            "libsdfileinputupdaterapi.so 门控符号偏移不匹配"
+        val sdSpec = VERIFY_KEY_LIBS.first { it.fileName == "libsdfileinputupdaterapi.so" }
+        val status = inspectVerifyKeyLibrary(sdBytes, sdSpec)
+        require(status.isOfficial || status.isVerifyKeyPatched) {
+            "libsdfileinputupdaterapi.so 既非官方 6.02 也非已解锁基线，拒绝应用 SD 全放行补丁"
+        }
+        if (status.isSdSignatureBypassed && status.isSdVersionBypassed) {
+            return sdBytes.copyOf()
         }
         val out = sdBytes.copyOf()
         System.arraycopy(STUB_RETURN_ZERO, 0, out, SD_VERIFY_SIG_OFFSET, 8)
@@ -242,7 +262,7 @@ object ElfVerifier {
     }
 
     fun isChkFirmPatched(ccBytes: ByteArray): Boolean {
-        val sha = SenserCrypto.sha256Hex(ccBytes)
+        val sha = HashUtil.sha256Hex(ccBytes)
         require(sha == CHKFIRM_ORIG_SHA256 || sha == CHKFIRM_PATCHED_SHA256) {
             "libupdatercorecommon.so 哈希与已核官方/补丁基线不符: $sha"
         }
@@ -256,7 +276,7 @@ object ElfVerifier {
         val out = ccBytes.copyOf()
         System.arraycopy(CHKFIRM_SITE_PATCH, 0, out, CHKFIRM_SITE1_OFFSET, 4)
         System.arraycopy(CHKFIRM_SITE_PATCH, 0, out, CHKFIRM_SITE2_OFFSET, 4)
-        require(SenserCrypto.sha256Hex(out) == CHKFIRM_PATCHED_SHA256) { "libupdatercorecommon.so 补丁后哈希校验失败" }
+        require(HashUtil.sha256Hex(out) == CHKFIRM_PATCHED_SHA256) { "libupdatercorecommon.so 补丁后哈希校验失败" }
         return out
     }
 }

@@ -17,6 +17,7 @@ import com.a7iv.usbtool.usb.CameraSessionManager
 import com.a7iv.usbtool.usb.SonyUsbDeviceSummary
 import com.a7iv.usbtool.worker.CameraWorkerStatus
 import com.a7iv.usbtool.worker.PartitionInfo
+import com.a7iv.usbtool.worker.WorkerClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +25,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class BackupDestination { SD_CARD, PHONE_USB }
 
@@ -35,7 +38,22 @@ data class SelectedPemKey(
     val displayName: String,
     val rawBytes: ByteArray,
     val parsed: NormalizedRsaPublicKey,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SelectedPemKey) return false
+        return displayName == other.displayName &&
+            rawBytes.contentEquals(other.rawBytes) &&
+            parsed == other.parsed
+    }
+
+    override fun hashCode(): Int {
+        var result = displayName.hashCode()
+        result = 31 * result + rawBytes.contentHashCode()
+        result = 31 * result + parsed.hashCode()
+        return result
+    }
+}
 
 data class PendingP1Confirm(
     val plan: P1PatchPlan,
@@ -71,8 +89,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val workRoot = File(appContext.cacheDir, "sqfs_work").apply { mkdirs() }
     private val p1Patcher = P1Patcher(SquashFsNative, workRoot)
 
+    @Volatile
     private var activeSession: ActiveCameraSession? = null
     private var cachedP1Bytes: ByteArray? = null
+    private val taskRunning = AtomicBoolean(false)
+    private val cleared = AtomicBoolean(false)
+
+    companion object {
+        private const val MAX_PEM_FILE_BYTES = 64 * 1024
+        private const val MAX_RESTORE_FILE_BYTES = 32 * 1024 * 1024
+    }
 
     private val _state = MutableStateFlow(MainUiState())
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -105,6 +131,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(detectedDevices = list) }
     }
 
+    fun onUsbDetached() {
+        val list = sessionManager.listSonyDevices()
+        _state.update { it.copy(detectedDevices = list) }
+        if (!taskRunning.get() && activeSession != null && list.none { it.isServiceMode }) {
+            val stale = activeSession
+            activeSession = null
+            cachedP1Bytes = null
+            if (stale != null) {
+                Thread({
+                    try {
+                        stale.close()
+                    } catch (_: Throwable) {
+                    }
+                }, "a7iv-usb-detach-close").apply { isDaemon = true }.start()
+            }
+            _state.update {
+                it.copy(
+                    connected = false,
+                    serviceVidPid = null,
+                    workerStatus = null,
+                    partitions = emptyList(),
+                    p1Report = null,
+                    pendingP1Confirm = null,
+                    lastError = "检测到相机 USB 已断开，连接已重置",
+                )
+            }
+            appendLog("检测到相机 USB 已断开，已清理旧会话")
+        }
+    }
+
+    private fun readUriBytesBounded(uri: Uri, maxBytes: Int, label: String): ByteArray {
+        return appContext.contentResolver.openInputStream(uri)?.use { inp ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= maxBytes) { "$label 文件过大（超过 ${formatBytes(maxBytes.toLong())} 安全上限）" }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("无法读取所选 $label 文件")
+    }
+
+    private fun writeFileAtomically(target: File, data: ByteArray) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            tmp.writeBytes(data)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+    }
+
     fun refreshLocalBackups() {
         val files = backupRoot.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
         _state.update { it.copy(localBackups = files) }
@@ -118,8 +205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("无法读取所选 PEM 文件")
+                    readUriBytesBounded(uri, MAX_PEM_FILE_BYTES, "PEM 公钥")
                 }
                 val parsed = PublicKeyUtil.parseRsa2048Pem(raw)
                 _state.update {
@@ -143,7 +229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         useForeground: Boolean = true,
         crossinline block: suspend () -> Unit,
     ) {
-        if (_state.value.busy) return
+        if (!taskRunning.compareAndSet(false, true)) return
         viewModelScope.launch {
             _state.update {
                 it.copy(
@@ -165,8 +251,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (useForeground) UsbTaskService.stop(appContext)
                 _state.update { it.copy(busy = false, busyTitle = "", busyDetail = "", progress = null) }
-                refreshUsbDevices()
-                refreshLocalBackups()
+                taskRunning.set(false)
+                if (cleared.get()) {
+                    closeSessionAsync()
+                } else {
+                    refreshUsbDevices()
+                    refreshLocalBackups()
+                }
             }
         }
     }
@@ -261,13 +352,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(lastError = "请先连接相机") }
             return
         }
-        val targets = listOf("cnflasha1", "nflasha2", "nflasha8").filter { name ->
-            _state.value.partitions.any { it.name == name }
-        }
-        if (targets.isEmpty()) {
-            _state.update { it.copy(lastError = "分区列表中未找到 cnflasha1 / nflasha2 / nflasha8") }
+        val resolved = WorkerClient.resolveKeyBackupTargets(_state.value.partitions)
+        if (resolved.missingLabels.isNotEmpty()) {
+            val foundDesc = if (resolved.targets.isEmpty()) "无" else resolved.targets.joinToString(", ")
+            val err = "缺少关键分区：${resolved.missingLabels.joinToString("、")}（当前仅检测到：$foundDesc）。已中止一键备份，请检查分区列表或单独备份。"
+            appendLog("一键备份中止: $err")
+            _state.update { it.copy(lastError = err) }
             return
         }
+        val targets = resolved.targets
         runTask("一键备份关键分区到 SD 卡") {
             val summaries = mutableListOf<String>()
             for ((idx, name) in targets.withIndex()) {
@@ -319,10 +412,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val currentVer = fresh.dat4Version
                 ?: throw IllegalStateException("未能读取相机当前 /setting/updater/dat4 版本号")
 
-            // Persist local backup of dat4.orig
+            // Persist local backup of dat4.orig atomically
             val origBytes = VersionBcd.encode(currentVer)
             val bFile = File(backupRoot, "dat4_${currentVer}_${fileStamp()}.orig")
-            withContext(Dispatchers.IO) { bFile.writeBytes(origBytes) }
+            withContext(Dispatchers.IO) { writeFileAtomically(bFile, origBytes) }
             appendLog("已保存原 dat4 备份: ${bFile.name} (${VersionBcd.toHex(origBytes)})")
 
             updateBusy("正在原子写入 /setting/updater/dat4 ($currentVer -> $targetVersion)...")
@@ -373,7 +466,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appendLog("p1 读取并核对全盘哈希通过: SHA-256=${rb.sha256}")
 
         val backupFile = File(backupRoot, "p1_cnflasha1_${fileStamp()}_${rb.sha256.take(8)}.bin")
-        withContext(Dispatchers.IO) { backupFile.writeBytes(p1Bytes) }
+        withContext(Dispatchers.IO) { writeFileAtomically(backupFile, p1Bytes) }
         appendLog("已持久化本地完整 p1 备份: ${backupFile.name}")
 
         updateBusy("正在解析 FAT + SquashFS initrd + ELF 校验器...")
@@ -456,8 +549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         runTask("准备从备份还原 p1") {
             val backupBytes = withContext(Dispatchers.IO) {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("无法读取所选备份文件: $displayName")
+                readUriBytesBounded(uri, MAX_RESTORE_FILE_BYTES, "备份文件 $displayName")
             }
             val p1Bytes: ByteArray
             val backupFile: File
@@ -510,7 +602,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             updateBusy("正在执行独立完整回读校验...")
             val (rbBytes, rb) = withContext(Dispatchers.IO) {
                 session.worker.readPartitionBytes("cnflasha1") { done, total ->
-                    updateBusy("独立回读校验: ${formatBytes(done)} / ${formatBytes(total)}", done.toFloat() / total.toFloat())
+                    val frac = if (total > 0) done.toFloat() / total.toFloat() else null
+                    updateBusy("独立回读校验: ${formatBytes(done)} / ${formatBytes(total)}", frac)
                 }
             }
             require(rb.sha256 == res.afterSha256) {
@@ -540,7 +633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    override fun onCleared() {
+    private fun closeSessionAsync() {
         val session = activeSession
         activeSession = null
         cachedP1Bytes = null
@@ -551,6 +644,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Throwable) {
                 }
             }, "a7iv-session-close").apply { isDaemon = true }.start()
+        }
+    }
+
+    override fun onCleared() {
+        cleared.set(true)
+        // Avoid pulling the USB connection out from under an in-flight write transaction;
+        // runTask's finally block will close the session once the transaction settles.
+        if (!taskRunning.get()) {
+            closeSessionAsync()
         }
         super.onCleared()
     }

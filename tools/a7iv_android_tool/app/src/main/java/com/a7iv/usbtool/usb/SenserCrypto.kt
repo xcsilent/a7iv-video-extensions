@@ -1,6 +1,6 @@
 package com.a7iv.usbtool.usb
 
-import java.security.MessageDigest
+import com.a7iv.usbtool.core.HashUtil
 
 /**
  * Sony Senser authentication cryptography (constants & sha1Faulty from MIT-licensed Sony-PMCA-RE).
@@ -120,12 +120,11 @@ object SenserCrypto {
         ),
     )
 
-    fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
+    fun sha256(data: ByteArray): ByteArray = HashUtil.sha256(data)
 
-    fun sha256Hex(data: ByteArray): String = sha256(data).joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+    fun sha256Hex(data: ByteArray): String = HashUtil.sha256Hex(data)
 
-    fun md5Hex(data: ByteArray): String =
-        MessageDigest.getInstance("MD5").digest(data).joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
+    fun md5Hex(data: ByteArray): String = HashUtil.md5Hex(data)
 
     /**
      * Replicates Sony Senser component's buggy SHA-1 length encoding (length & 0x1F).
@@ -191,13 +190,5 @@ object SenserCrypto {
         return out
     }
 
-    fun hexToBytes(hex: String): ByteArray {
-        val clean = hex.trim()
-        require(clean.length % 2 == 0) { "十六进制长度必须为偶数" }
-        val out = ByteArray(clean.length / 2)
-        for (i in out.indices) {
-            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-        return out
-    }
+    fun hexToBytes(hex: String): ByteArray = HashUtil.hexToBytes(hex)
 }

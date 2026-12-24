@@ -28,6 +28,7 @@ enum {
 
 #define AT_FDCWD (-100)
 #define BLKRRPART    0x125FUL
+#define BLKFLSBUF    0x1261UL
 #define BLKGETSIZE64 0x80081272UL
 
 /* AArch64 Linux struct statfs (120 bytes) */

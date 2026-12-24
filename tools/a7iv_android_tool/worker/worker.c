@@ -132,7 +132,7 @@ static i64 check_p1_unmounted(void) {
     return 0;
 }
 
-/* Check /proc/self/mounts confirms /dev/nflasha2 is mounted rw on /setting. */
+/* Check /proc/self/mounts confirms /dev/nflasha2 or /dev/cnflasha2 is mounted rw on /setting. */
 static i64 check_setting_mounted_rw(void) {
     char mp_buf[256];
     i64 n = read_file_all(PATH_MAP("/proc/self/mounts", mp_buf), g_mounts_buf, sizeof(g_mounts_buf));
@@ -152,7 +152,9 @@ static i64 check_setting_mounted_rw(void) {
             f_len[k] = p - f_start[k];
             if (f_len[k] == 0) { ok = 0; break; }
         }
-        if (ok && f_len[0] == 13 && mem_eq(g_mounts_buf + f_start[0], "/dev/nflasha2", 13) &&
+        int is_p2_dev = (f_len[0] == 13 && mem_eq(g_mounts_buf + f_start[0], "/dev/nflasha2", 13)) ||
+                        (f_len[0] == 14 && mem_eq(g_mounts_buf + f_start[0], "/dev/cnflasha2", 14));
+        if (ok && is_p2_dev &&
             f_len[1] == 8 && mem_eq(g_mounts_buf + f_start[1], "/setting", 8)) {
             /* Check opts contains "rw" token */
             u64 o = f_start[3], oe = f_start[3] + f_len[3];
@@ -220,7 +222,7 @@ static i64 publish_out(const void *data, u64 len, struct rpc_resp *resp) {
 static void handle_ping(struct rpc_resp *resp) {
     char pbuf[256];
     struct a64_statfs fs;
-    if (!sys_statfs(PATH_MAP("/tmp_wbshd", pbuf), &fs)) {
+    if (!sys_statfs(PATH_MAP("/tmp_wbshd", pbuf), &fs) && fs.f_bsize > 0 && fs.f_bavail > 0) {
         resp->extra1 = (i64)((u64)fs.f_bsize * (u64)fs.f_bavail);
     }
     u8 d4[4];
@@ -418,17 +420,18 @@ static void handle_p1_commit(const struct rpc_req *req, struct rpc_resp *resp) {
     char tpath[160];
     if (join_path(tpath, sizeof(tpath), g_job_dir, "p1_table")) { resp->error = -36; return; }
     i64 r = read_regular_exact(tpath, (u8 *)g_rows, nrows * sizeof(struct p1_window_row));
-    if (r) { resp->error = r; return; }
+    if (r) { cleanup_p1_staged((u32)nrows); resp->error = r; return; }
 
     u8 digest[32];
     sha256_bytes(g_rows, nrows * sizeof(struct p1_window_row), digest);
-    if (!mem_eq(digest, req->sha_a, 32)) { resp->error = -84; return; }
+    if (!mem_eq(digest, req->sha_a, 32)) { cleanup_p1_staged((u32)nrows); resp->error = -84; return; }
 
     u64 cursor = 0, used = 0;
     for (u32 i = 0; i < (u32)nrows; i++) {
         struct p1_window_row *row = &g_rows[i];
         if (row->offset < cursor || row->length == 0 || row->length > P1_MAX_WINDOW_BYTES ||
             row->offset > P1_PARTITION_BYTES - row->length || used + 2 * row->length > stage_bytes) {
+            cleanup_p1_staged((u32)nrows);
             resp->error = -22;
             return;
         }
@@ -437,30 +440,31 @@ static void handle_p1_commit(const struct rpc_req *req, struct rpc_resp *resp) {
         char wp[160];
         fmt_win_name(wp, sizeof(wp), i);
         r = read_regular_exact(wp, g_stage_buf + used, 2 * row->length);
-        if (r) { resp->error = r; return; }
+        if (r) { cleanup_p1_staged((u32)nrows); resp->error = r; return; }
         sha256_bytes(g_stage_buf + used, row->length, digest);
-        if (!mem_eq(digest, row->before_sha, 32)) { resp->error = -84; return; }
+        if (!mem_eq(digest, row->before_sha, 32)) { cleanup_p1_staged((u32)nrows); resp->error = -84; return; }
         sha256_bytes(g_stage_buf + used + row->length, row->length, digest);
-        if (!mem_eq(digest, row->after_sha, 32)) { resp->error = -84; return; }
+        if (!mem_eq(digest, row->after_sha, 32)) { cleanup_p1_staged((u32)nrows); resp->error = -84; return; }
         used += 2 * row->length;
     }
-    if (used != stage_bytes) { resp->error = -22; return; }
+    if (used != stage_bytes) { cleanup_p1_staged((u32)nrows); resp->error = -22; return; }
     resp->flags |= 1; /* staged ok */
 
     /* 2. Verify p1 unmounted & open /dev/cnflasha1 O_RDWR|O_EXCL */
     r = check_p1_unmounted();
-    if (r) { resp->error = r; return; }
+    if (r) { cleanup_p1_staged((u32)nrows); resp->error = r; return; }
 
     char pbuf[256];
     i64 dev = sys_open(PATH_MAP("/dev/cnflasha1", pbuf),
                        A64_O_CLOEXEC | A64_O_NOFOLLOW | A64_O_RDWR | A64_O_EXCL, 0);
-    if (dev < 0) { resp->error = dev; return; }
+    if (dev < 0) { cleanup_p1_staged((u32)nrows); resp->error = dev; return; }
     resp->flags |= 2; /* open exclusive */
 
     u64 total = 0;
     r = get_block_size(dev, &total, 1);
     if (r || total != P1_PARTITION_BYTES) {
         sys_close(dev);
+        cleanup_p1_staged((u32)nrows);
         resp->error = r ? r : -22;
         return;
     }
@@ -470,13 +474,14 @@ static void handle_p1_commit(const struct rpc_req *req, struct rpc_resp *resp) {
     r = sha256_fd(dev, P1_PARTITION_BYTES, resp->sha_a);
     if (r || !mem_eq(resp->sha_a, req->sha_b, 32)) {
         sys_close(dev);
+        cleanup_p1_staged((u32)nrows);
         resp->error = r ? r : -84;
         return;
     }
     resp->flags |= 4; /* pre-hash ok */
 
     r = check_p1_unmounted();
-    if (r) { sys_close(dev); resp->error = r; return; }
+    if (r) { sys_close(dev); cleanup_p1_staged((u32)nrows); resp->error = r; return; }
 
     /* 4. Apply diff windows with per-window before/after checks */
     u32 attempted = 0;
@@ -498,6 +503,10 @@ static void handle_p1_commit(const struct rpc_req *req, struct rpc_resp *resp) {
     r = sys_fsync(dev);
     if (r) goto fail_rollback;
     sys_sync();
+#ifndef A7IV_TEST_MODE
+    /* Flush kernel block page cache so post-write SHA-256 verifies physical flash bytes */
+    (void)sys_ioctl(dev, BLKFLSBUF, 0);
+#endif
 
     /* 5. Verify full post-write SHA-256 */
     r = sha256_fd(dev, P1_PARTITION_BYTES, resp->sha_b);
@@ -521,6 +530,10 @@ fail_rollback:
         }
         i64 fsr = sys_fsync(dev);
         if (fsr && !rb_err) rb_err = fsr;
+        sys_sync();
+#ifndef A7IV_TEST_MODE
+        (void)sys_ioctl(dev, BLKFLSBUF, 0);
+#endif
         i64 hr = sha256_fd(dev, P1_PARTITION_BYTES, resp->sha_b);
         if (hr && !rb_err) rb_err = hr;
         if (!rb_err && !mem_eq(resp->sha_b, req->sha_b, 32)) rb_err = -84;
@@ -558,7 +571,7 @@ A64_NOINLINE void diag_append_i64(i64 v) {
     char tmp[28];
     u32 off = 0;
     u64 uv;
-    if (v < 0) { tmp[off++] = '-'; uv = (u64)(-v); }
+    if (v < 0) { tmp[off++] = '-'; uv = (u64)(-(v + 1)) + 1UL; }
     else uv = (u64)v;
     fmt_u64_dec(tmp + off, uv);
     diag_append_str(tmp);
@@ -579,7 +592,7 @@ A64_NOINLINE i64 verify_sd_target(const char *sd_base, u64 need_bytes) {
     struct a64_statfs sfs;
     i64 r = sys_statfs(sd_base, &sfs);
     if (r) return r;
-    if (sfs.f_bsize <= 0 || sfs.f_blocks <= 0) return -19;
+    if (sfs.f_bsize <= 0 || sfs.f_blocks <= 0 || sfs.f_bavail <= 0) return -28;
 #ifndef A7IV_TEST_MODE
     /* Reject stale mountpoints that fell back onto tmpfs or ramfs */
     if (sfs.f_type == 0x01021994L || sfs.f_type == 0x858458f6L) return -19;
@@ -678,11 +691,15 @@ static int classify_ext_dev(const char *nm, u8 *kind_out, u8 *rank_out) {
     if (str_starts_with(nm, "mmcblk")) {
         if (len < 7 || nm[6] < '0' || nm[6] > '9') return 0;
         *rank_out = (u8)(nm[6] - '0');
-        int is_part = 0;
-        for (u64 i = 7; i + 1 < len; i++) {
-            if (nm[i] == 'p' && nm[i + 1] >= '0' && nm[i + 1] <= '9') { is_part = 1; break; }
+        /* Accept only mmcblk<d> (whole card) or mmcblk<d>p<digits> (partition); reject boot0/boot1/rpmb. */
+        u64 i = 7;
+        while (i < len && nm[i] >= '0' && nm[i] <= '9') i++;
+        if (i == len) { *kind_out = 1; return 1; }
+        if (nm[i] != 'p' || i + 1 >= len) return 0;
+        for (u64 j = i + 1; j < len; j++) {
+            if (nm[j] < '0' || nm[j] > '9') return 0;
         }
-        *kind_out = is_part ? 3 : 1;
+        *kind_out = 3;
         return 1;
     }
     if (str_starts_with(nm, "mmc")) {
@@ -1082,7 +1099,9 @@ cleanup_sd:
     sys_close(src_fd);
     if (we_mounted) {
         sys_sync();
-        sys_umount2(sd_root, 0);
+        if (sys_umount2(sd_root, 0) != 0) {
+            (void)sys_umount2(sd_root, 2); /* MNT_DETACH fallback if briefly busy */
+        }
         sys_rmdir(sd_root);
     }
     if (r) publish_progress(req->seq, 90, 0, total, r);
@@ -1090,14 +1109,27 @@ cleanup_sd:
 }
 
 static void cleanup_job_dir(void) {
-    static const char *const names[] = {
-        "worker", "launch", "ready", "ready.tmp", "exec_failure",
-        "req", "resp", "resp.tmp", "out.bin", "out.tmp",
-        "progress", "progress.tmp", "p1_table"
-    };
     char p[160];
-    for (u32 i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        if (!join_path(p, sizeof(p), g_job_dir, names[i])) sys_unlink(p);
+    /* Unlink every leftover regular file in g_job_dir (including any staged w0000..wNNNN) */
+    i64 dfd = sys_open(g_job_dir, A64_OPEN_DIR, 0);
+    if (dfd >= 0) {
+        for (;;) {
+            i64 dn = sys_getdents64(dfd, g_dents_buf, sizeof(g_dents_buf));
+            if (dn <= 0) break;
+            u64 pos = 0;
+            while (pos + 20 <= (u64)dn) {
+                u16 reclen = (u16)g_dents_buf[pos + 16] | ((u16)g_dents_buf[pos + 17] << 8);
+                if (reclen < 20 || pos + reclen > (u64)dn) break;
+                const char *nm = (const char *)(g_dents_buf + pos + 19);
+                if (!(nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0)))) {
+                    if (!join_path(p, sizeof(p), g_job_dir, nm)) {
+                        if (sys_unlink(p) != 0) sys_rmdir(p);
+                    }
+                }
+                pos += reclen;
+            }
+        }
+        sys_close(dfd);
     }
     sys_rmdir(g_job_dir);
 }
@@ -1151,7 +1183,9 @@ void worker_main(u64 *sp) {
     char pbuf[256];
     struct a64_statfs fs;
     i64 fsr = sys_statfs(PATH_MAP("/tmp_wbshd", pbuf), &fs);
-    if (!fsr) ready.fs_avail = (i64)((u64)fs.f_bsize * (u64)fs.f_bavail);
+    if (!fsr && fs.f_bsize > 0 && fs.f_bavail > 0) {
+        ready.fs_avail = (i64)((u64)fs.f_bsize * (u64)fs.f_bavail);
+    }
 
     u8 d4[4];
     i64 dn = read_file_all(PATH_MAP("/setting/updater/dat4", pbuf), d4, sizeof(d4));
@@ -1255,6 +1289,8 @@ void worker_main(u64 *sp) {
         }
 
         write_file_atomic(resp_tmp, resp_dst, &resp, sizeof(resp), 0600, 0);
+        /* Refresh idle timer AFTER RPC completes so long OP_DUMP_TO_SD runs never self-timeout */
+        last_active = sys_clock_mono_sec();
         if (exit_now) {
             /* Give host brief time to read final resp before cleanup */
             sys_nanosleep(0, 200000000);

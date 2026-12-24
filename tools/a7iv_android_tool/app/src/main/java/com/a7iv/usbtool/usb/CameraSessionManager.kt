@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import com.a7iv.usbtool.core.HashUtil
 import com.a7iv.usbtool.worker.WorkerClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +63,13 @@ class CameraSessionManager(private val context: Context) {
 
     fun listSonyDevices(): List<SonyUsbDeviceSummary> {
         return usbManager.deviceList.values
-            .filter { it.vendorId == AndroidUsbTransport.SONY_VID }
+            .filter { dev ->
+                dev.vendorId == AndroidUsbTransport.SONY_VID && (
+                    dev.productId == AndroidUsbTransport.MSC_PID_M4 ||
+                        dev.productId == AndroidUsbTransport.SERVICE_PID_M4 ||
+                        dev.productId == AndroidUsbTransport.SERVICE_PID_LEGACY
+                    )
+            }
             .map { dev ->
                 val isSvc = dev.productId == AndroidUsbTransport.SERVICE_PID_M4 ||
                     dev.productId == AndroidUsbTransport.SERVICE_PID_LEGACY
@@ -83,6 +90,13 @@ class CameraSessionManager(private val context: Context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action != ACTION_USB_PERMISSION) return
+                @Suppress("DEPRECATION")
+                val extraDev: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                }
+                if (extraDev != null && extraDev.deviceId != device.deviceId) return
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                 if (!deferred.isCompleted) deferred.complete(granted)
             }
@@ -170,6 +184,7 @@ class CameraSessionManager(private val context: Context) {
 
         val transport = AndroidUsbTransport.open(usbManager, svcDev)
         var authenticated = false
+        var wire: SenserWire? = null
         try {
             val auth = SenserAuth(transport)
             onLog("正在执行服务模式 Senser 认证...")
@@ -177,16 +192,22 @@ class CameraSessionManager(private val context: Context) {
             authenticated = true
             onLog("服务模式认证成功 (mode=$usedMode)")
 
-            val wire = SenserWire(transport)
-            val jiritsu = JiritsuClient(wire)
+            val activeWire = SenserWire(transport)
+            wire = activeWire
+            val jiritsu = JiritsuClient(activeWire)
             val hasp = jiritsu.readProductInfoHasp()
-            onLog("已校验 A7IV ProductInfo HASP (${hasp.size} B, sha256=${SenserCrypto.sha256Hex(hasp).take(12)}...)")
+            require(hasp.size >= 64) { "相机 ProductInfo HASP 响应异常 (${hasp.size} B)，拒绝加载 A7IV 工作器" }
+            val haspAscii = hasp.toString(Charsets.ISO_8859_1)
+            if (haspAscii.contains("ILCE-") && !haspAscii.contains("ILCE-7M4")) {
+                throw IllegalStateException("检测到非 ILCE-7M4 机型，已拒绝注入工作器")
+            }
+            onLog("已校验 A7IV ProductInfo HASP (${hasp.size} B, sha256=${HashUtil.sha256Hex(hasp).take(12)}...)")
 
             val template = context.assets.open("libJit_template.so").use { it.readBytes() }
             val worker = WorkerClient.bootstrap(jiritsu, template, onLog)
-            ActiveCameraSession(transport, auth, wire, jiritsu, worker, vidPid)
+            ActiveCameraSession(transport, auth, activeWire, jiritsu, worker, vidPid)
         } catch (e: Throwable) {
-            if (authenticated) {
+            if (authenticated && wire?.healthy != false) {
                 try {
                     SenserAuth(transport).stop()
                 } catch (_: Throwable) {
