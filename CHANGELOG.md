@@ -6,6 +6,18 @@
 
 ---
 
+## SRAW Studio v0.11 与 Android USB 工具箱 v0.21（2026-12-27）
+
+同步桌面工作站 **SRAW Studio `v0.11`** 与原生 **Android USB-C OTG 工具箱 `v0.21`** 的最新源码、安全加固与版本升级：
+
+1. **SRAW Studio 升级至 `v0.11`（`0.11.0`）**：
+   - **S-Gamut3 广色域调色管线、局部色调映射（Local Tone）与高光削波重建（Highlight Recovery）**：重构 GPU 着色器与色彩数学，在传感器 RAW 域平滑重建单通道饱和高光，新增局部色调强度与高光重建控制并持久化至 `.sraw.json` 侧车文件；优化 Adobe `.dcp`/`.xmp` 管线预处理旁路。
+   - **Windows 原生系统托盘后台挂载（`src/tray.rs`）**：支持挂载 CinemaDNG 虚拟盘时一键最小化至系统托盘或关闭窗口自动隐藏到托盘（保持 `srawfs` 后台挂载不占任务栏），支持托盘菜单恢复窗口、卸载虚拟盘与安全退出，并完成 Win32 托盘句柄与后台轮询加固。
+2. **Android USB-C OTG 工具箱升级至 `v0.21`（`versionCode = 3`）**：
+   - 整合 `cnflasha*` 关键分区备份与说明、`/setting` 挂载状态预检，以及相机端 Worker / SquashFS / FAT / ELF / USB / UI 全链路安全加固，更新应用版本号、界面标题与构建脚本输出为 `A7IV-USB-Tool-v0.21-release.apk`。
+
+---
+
 ## 回放内嵌 LUT 对齐原厂开关、`0x0822` 升级至 5.0K（1.395×）与 `0x0823` 3.5K S35 切换（2026-12-22）
 
 同步主分支最新两项核心功能更新及 SRAW Studio 色彩修复：

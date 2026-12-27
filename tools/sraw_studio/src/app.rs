@@ -12,6 +12,7 @@ use crate::sraw::{
     estimate_auto_exposure, parse_sraw, sanitize_companion_filename, FrameEntry, FrameShootingMeta,
     SrawMetadata, SrawPrefetchReader,
 };
+use crate::tray::{TrayController, TrayEvent};
 use crate::trim::{format_bytes_human, start_trim_job, TrimJob, TrimOutcome, TrimSaveMode};
 use crate::vfs_mount::{open_in_file_manager, scan_clip_library, ClipLibraryItem, VfsMountController};
 use eframe::egui;
@@ -261,6 +262,8 @@ pub struct SrawPlayerApp {
     pub(crate) show_library: bool,
     pub(crate) clip_library: Vec<ClipLibraryItem>,
     pub(crate) vfs_mount: VfsMountController,
+    pub(crate) tray: TrayController,
+    pub(crate) minimize_to_tray_on_close: bool,
 
     pub(crate) show_inspector: bool,
     pub(crate) show_scopes: bool,
@@ -403,6 +406,8 @@ impl SrawPlayerApp {
             show_library: true,
             clip_library: Vec::new(),
             vfs_mount: VfsMountController::new(),
+            tray: TrayController::new(cc.egui_ctx.clone()),
+            minimize_to_tray_on_close: true,
             show_inspector: true,
             show_scopes: true,
             scope_mode: ScopeMode::Waveform,
@@ -832,6 +837,7 @@ impl SrawPlayerApp {
                 self.params.color_mode = self.builtin_color_mode;
                 self.params.lut_strength = 0.0;
                 self.params.soft_rolloff = true;
+                self.params.bypass_dcp_preprocessing = false;
             }
             ColorPipelineMode::CubeLut => {
                 self.params.color_mode = match self.cube_input_space {
@@ -841,6 +847,7 @@ impl SrawPlayerApp {
                     CubeInputSpace::Rec709 => ColorMode::Rec709Standard,
                 };
                 self.params.soft_rolloff = false;
+                self.params.bypass_dcp_preprocessing = false;
                 if let Some(ref lut) = self.cube_lut {
                     self.gpu.set_lut(Some(lut.clone()));
                     self.last_rendered_frame = None;
@@ -852,6 +859,7 @@ impl SrawPlayerApp {
             ColorPipelineMode::AdobeProfile => {
                 self.params.color_mode = ColorMode::DisplaySrgb;
                 self.params.soft_rolloff = false;
+                self.params.bypass_dcp_preprocessing = true;
                 if let Some(ref lut) = self.adobe_baked_lut {
                     self.gpu.set_lut(Some(lut.clone()));
                     self.last_rendered_frame = None;
@@ -2453,6 +2461,8 @@ impl SrawPlayerApp {
         } else {
             let mut d = GradingParams::default();
             d.lut_strength = 0.0;
+            d.highlight_recovery = false;
+            d.local_tone_strength = 0.0;
             d
         };
         clean_params.overlay_mode = OverlayMode::Off;
@@ -2661,6 +2671,16 @@ impl SrawPlayerApp {
         }
     }
 
+    pub(crate) fn hide_to_tray(&mut self, ctx: &egui::Context, show_hint_balloon: bool) {
+        if !self.tray.is_active() {
+            self.set_status("当前环境不支持系统托盘", true);
+            return;
+        }
+        if self.playing {
+            self.set_playing(false);
+        }
+        self.tray.hide_main_window(ctx, show_hint_balloon);
+    }
 }
 
 impl eframe::App for SrawPlayerApp {
@@ -2677,12 +2697,51 @@ impl eframe::App for SrawPlayerApp {
         if self.vfs_mount.is_mounted() {
             let _ = self.vfs_mount.unmount();
         }
+        self.tray.shutdown();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tray.capture_main_hwnd_if_needed();
         self.vfs_mount.poll();
         if let Some((msg, is_err)) = self.vfs_mount.last_message.take() {
             self.set_status(msg, is_err);
+        }
+        let active_mount = if self.vfs_mount.is_mounted() {
+            self.vfs_mount
+                .mounted_point
+                .as_deref()
+                .or(Some(self.vfs_mount.mount_point.as_str()))
+        } else {
+            None
+        };
+        self.tray.sync_mount_status(active_mount);
+
+        while let Some(ev) = self.tray.poll_event() {
+            match ev {
+                TrayEvent::Show => {}
+                TrayEvent::Hide => {
+                    self.hide_to_tray(ctx, true);
+                }
+                TrayEvent::Unmount => {
+                    if self.vfs_mount.is_mounted() {
+                        let msg = self.vfs_mount.unmount();
+                        self.set_status(msg, false);
+                        self.tray.sync_mount_status(None);
+                    }
+                }
+                TrayEvent::Exit => {}
+            }
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.tray.is_force_exit()
+                && self.minimize_to_tray_on_close
+                && self.vfs_mount.is_mounted()
+                && self.tray.is_active()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_to_tray(ctx, true);
+            }
         }
         self.poll_trim_job();
         self.poll_ai_preview();
@@ -2776,7 +2835,7 @@ impl eframe::App for SrawPlayerApp {
                         .inner_margin(egui::Margin::symmetric(6.0, 2.0))
                         .show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new("SRAW Studio v0.1")
+                                egui::RichText::new("SRAW Studio v0.11")
                                     .strong()
                                     .size(11.0)
                                     .color(ACCENT_CYAN),
@@ -3001,6 +3060,13 @@ impl eframe::App for SrawPlayerApp {
                         }
 
                         if self.vfs_mount.is_mounted() {
+                            if self.tray.is_active()
+                                && pill_button(ui, "托盘", false)
+                                    .on_hover_text("隐藏主窗口到系统托盘（不占任务栏，保持虚拟盘后台挂载）")
+                                    .clicked()
+                            {
+                                self.hide_to_tray(ctx, true);
+                            }
                             let mp = self
                                 .vfs_mount
                                 .mounted_point
@@ -3676,7 +3742,7 @@ impl eframe::App for SrawPlayerApp {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    egui::RichText::new("SRAW Studio v0.1 — Sony A7 IV RAW Player")
+                                    egui::RichText::new("SRAW Studio v0.11 — Sony A7 IV RAW Player")
                                         .size(20.0)
                                         .strong()
                                         .color(TEXT_PRIMARY),
@@ -3750,7 +3816,20 @@ impl eframe::App for SrawPlayerApp {
                 || self.params != self.last_rendered_params
                 || self.scope_mode != self.last_rendered_scope_mode);
 
-        if self.playing
+        if self.tray.is_hidden() {
+            if export_needs_pump || live_needs_pump {
+                ctx.request_repaint();
+            } else if self.export_job.is_some()
+                || self.live_job.is_some()
+                || self.trim_job.is_some()
+                || self.ai_preview_job.is_some()
+                || self.vfs_mount.benchmark_running.load(Ordering::Relaxed)
+            {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            } else if self.vfs_mount.is_mounted() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        } else if self.playing
             || export_needs_pump
             || live_needs_pump
             || render_dirty

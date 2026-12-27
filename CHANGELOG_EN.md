@@ -6,6 +6,18 @@
 
 ---
 
+## SRAW Studio v0.11 & Android USB Toolbox v0.21 (2026-12-27)
+
+Synced the latest source updates, safety hardening, and version bumps for **SRAW Studio `v0.11`** and **Android USB-C OTG Toolbox `v0.21`**:
+
+1. **SRAW Studio `v0.11` (`0.11.0`)**:
+   - **S-Gamut3 Grading Pipeline, Local Tone Mapping (LTM) & Highlight Recovery**: Upgraded GPU shader color math with smooth sensor-domain clipped highlight reconstruction, Local Tone strength and Highlight Recovery controls persisted to `.sraw.json` sidecars, and clean preprocessing bypass for Adobe `.dcp`/`.xmp` profiles.
+   - **Native Windows System Tray Background Mount (`src/tray.rs`)**: Minimize to or close-to system tray while keeping `srawfs` CinemaDNG virtual mounts active in the background, with tray context menu actions (show, unmount, exit) and Win32 tray handle/polling hardening.
+2. **Android USB-C OTG Toolbox `v0.21` (`versionCode = 3`)**:
+   - Consolidates `cnflasha*` key partition backup & descriptions, `/setting` mount verification, and Worker / SquashFS / FAT / ELF / USB / UI safety hardening; bumps app version metadata, UI title, and release build output to `A7IV-USB-Tool-v0.21-release.apk`.
+
+---
+
 ## Playback Embedded LUT Alignment, `0x0822` 5.0K (1.395×) Upgrade & `0x0823` 3.5K S35 Toggle (2026-12-22)
 
 Synced two core firmware upgrades and SRAW Studio color fixes from `main`:

@@ -67,7 +67,7 @@ if [ "$MODE" = "release" ]; then
     "$GRADLE_DIR/bin/gradle" --no-daemon testReleaseUnitTest assembleRelease
 
     OUT_DIR="$PROJ_DIR/build/outputs/apk/release"
-    OUT_APK="$OUT_DIR/A7IV-USB-Tool-v0.2-release.apk"
+    OUT_APK="$OUT_DIR/A7IV-USB-Tool-v0.21-release.apk"
     mkdir -p "$OUT_DIR"
     cp -f "$BUILD_MIRROR/app/build/outputs/apk/release/app-release.apk" "${OUT_APK}.new"
     mv -f "${OUT_APK}.new" "$OUT_APK"

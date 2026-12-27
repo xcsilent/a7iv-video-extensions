@@ -130,6 +130,11 @@ struct GradeUniforms {
     vignette: f32,
     aspect_mask: i32,
     peaking_strength: f32,
+
+    local_tone_strength: f32,
+    ltm_texel_x: f32,
+    ltm_texel_y: f32,
+    highlight_recovery: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +197,11 @@ pub struct GradingParams {
     pub contrast: f32,
     pub highlights: f32,
     pub shadows: f32,
+    pub local_tone_strength: f32,
+    pub highlight_recovery: bool,
+    /// Runtime-only flag set when `AdobeProfile` (DCP) is active so shader bypasses
+    /// gamut compression & sensor highlight recovery, preserving exact `INV_SHADER_CAM_TO_REC709`.
+    pub bypass_dcp_preprocessing: bool,
     pub temp: f32,
     pub tint: f32,
     pub saturation: f32,
@@ -223,6 +233,9 @@ impl Default for GradingParams {
             contrast: 0.0,
             highlights: 0.0,
             shadows: 0.0,
+            local_tone_strength: 0.65,
+            highlight_recovery: true,
+            bypass_dcp_preprocessing: false,
             temp: 0.0,
             tint: 0.0,
             saturation: 1.0,
@@ -282,6 +295,9 @@ struct ClipResources {
     // Saves ~265 MB VRAM at 4K and ~1.05 GB VRAM at 7K (33MP) when off.
     ref_pool: Option<([wgpu::Texture; 4], [wgpu::TextureView; 4])>,
 
+    // Lazily allocated 1/4-res R16Float ping-pong pair for Phase 2 Local Tone Mapping (~2 MB at 4K / ~7.8 MB at 7K).
+    ltm_pool: Option<LtmResources>,
+
     // Lazily allocated persistent staging buffer reused across batch video / Live exports
     export_readback: Option<(wgpu::Buffer, u32)>,
 
@@ -298,6 +314,18 @@ struct ClipResources {
     overlay_bg_disp: wgpu::BindGroup,
 }
 
+struct LtmResources {
+    width: u32,
+    height: u32,
+    _luma_a_tex: wgpu::Texture,
+    luma_a_view: wgpu::TextureView,
+    _luma_b_tex: wgpu::Texture,
+    luma_b_view: wgpu::TextureView,
+    ds_bg: wgpu::BindGroup,
+    bf_h_bg: wgpu::BindGroup,
+    bf_v_bg: wgpu::BindGroup,
+}
+
 pub struct GpuPipeline {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
@@ -308,6 +336,12 @@ pub struct GpuPipeline {
     rdc6_pipeline: wgpu::ComputePipeline,
     raw16_pipeline: wgpu::ComputePipeline,
     decode_bgl: wgpu::BindGroupLayout,
+
+    ltm_ds_pipeline: wgpu::RenderPipeline,
+    ltm_ds_bgl: wgpu::BindGroupLayout,
+    ltm_bf_h_pipeline: wgpu::RenderPipeline,
+    ltm_bf_v_pipeline: wgpu::RenderPipeline,
+    ltm_bf_bgl: wgpu::BindGroupLayout,
 
     grade_pipeline: wgpu::RenderPipeline,
     grade_bgl: wgpu::BindGroupLayout,
@@ -478,6 +512,16 @@ impl GpuPipeline {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let grade_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -516,6 +560,129 @@ impl GpuPipeline {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        // --- Pass 0.5: 1/4-Res Edge-Preserving Local Tone Mapping (R16Float) ---
+        let ltm_ds_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ltm_ds_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let ltm_ds_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ltm_ds_pl"),
+            bind_group_layouts: &[&ltm_ds_bgl],
+            push_constant_ranges: &[],
+        });
+        let ltm_ds_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ltm_ds_pipeline"),
+            layout: Some(&ltm_ds_pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "fs_quad_vert",
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "luma_downsample_frag",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let ltm_bf_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ltm_bf_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let ltm_bf_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ltm_bf_pl"),
+            bind_group_layouts: &[&ltm_bf_bgl],
+            push_constant_ranges: &[],
+        });
+        let make_ltm_bf = |label: &str, entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&ltm_bf_pl),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: "fs_quad_vert",
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: entry,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R16Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let ltm_bf_h_pipeline = make_ltm_bf("ltm_bf_h_pipeline", "bilateral_h_frag");
+        let ltm_bf_v_pipeline = make_ltm_bf("ltm_bf_v_pipeline", "bilateral_v_frag");
 
         // --- Pass 2: 3-Layer MRT Denoise -> Rgba16Float ---
         let denoise_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -942,6 +1109,11 @@ impl GpuPipeline {
             rdc6_pipeline,
             raw16_pipeline,
             decode_bgl,
+            ltm_ds_pipeline,
+            ltm_ds_bgl,
+            ltm_bf_h_pipeline,
+            ltm_bf_v_pipeline,
+            ltm_bf_bgl,
             grade_pipeline,
             grade_bgl,
             grade_uniform_buf,
@@ -1041,28 +1213,20 @@ impl GpuPipeline {
             }
         }
         if let Some(clip) = &mut self.clip {
-            clip.grade_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("grade_bg"),
-                layout: &self.grade_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&clip.bayer_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: self.grade_uniform_buf.as_entire_binding(),
-                    },
-                ],
-            });
+            let base_luma_view = clip
+                .ltm_pool
+                .as_ref()
+                .map(|p| &p.luma_a_view)
+                .unwrap_or(&self.dummy_ref_view);
+            clip.grade_bind_group = Self::build_grade_bind_group(
+                &self.device,
+                &self.grade_bgl,
+                &clip.bayer_view,
+                &self.lut_view,
+                &self.linear_sampler,
+                &self.grade_uniform_buf,
+                base_luma_view,
+            );
         }
     }
 
@@ -1248,28 +1412,15 @@ impl GpuPipeline {
         };
         let dec_bind_groups = [make_dec_bg(0), make_dec_bg(1), make_dec_bg(2)];
 
-        let grade_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("grade_bg"),
-            layout: &self.grade_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&bayer_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.grade_uniform_buf.as_entire_binding(),
-                },
-            ],
-        });
+        let grade_bind_group = Self::build_grade_bind_group(
+            &self.device,
+            &self.grade_bgl,
+            &bayer_view,
+            &self.lut_view,
+            &self.linear_sampler,
+            &self.grade_uniform_buf,
+            &self.dummy_ref_view,
+        );
 
         let denoise_bind_groups = Self::build_denoise_bind_groups(
             &self.device,
@@ -1356,6 +1507,7 @@ impl GpuPipeline {
             has_prev: false,
             last_decoded_frame: None,
             ref_pool: None,
+            ltm_pool: None,
             export_readback: None,
             ai_tex,
             ai_egui_id,
@@ -1485,6 +1637,210 @@ impl GpuPipeline {
         }
     }
 
+    fn build_grade_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        bayer_view: &wgpu::TextureView,
+        lut_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        uniform_buf: &wgpu::Buffer,
+        base_luma_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grade_bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(bayer_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(base_luma_view),
+                },
+            ],
+        })
+    }
+
+    fn ensure_ltm_pool(&mut self, needed: bool) {
+        let Some(clip) = &mut self.clip else {
+            return;
+        };
+        if needed && clip.ltm_pool.is_none() {
+            let lw = (clip.active_w / 4).max(2);
+            let lh = (clip.active_h / 4).max(2);
+            let make_ltm = |label: &str| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: lw,
+                        height: lh,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R16Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            let luma_a_tex = make_ltm("ltm_luma_a");
+            let luma_a_view = luma_a_tex.create_view(&Default::default());
+            let luma_b_tex = make_ltm("ltm_luma_b");
+            let luma_b_view = luma_b_tex.create_view(&Default::default());
+            let ds_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ltm_ds_bg"),
+                layout: &self.ltm_ds_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&clip.bayer_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.grade_uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            let make_bf_bg = |label: &str, src_view: &wgpu::TextureView| {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.ltm_bf_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: self.grade_uniform_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(src_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                        },
+                    ],
+                })
+            };
+            let bf_h_bg = make_bf_bg("ltm_bf_h_bg", &luma_a_view);
+            let bf_v_bg = make_bf_bg("ltm_bf_v_bg", &luma_b_view);
+            clip.grade_bind_group = Self::build_grade_bind_group(
+                &self.device,
+                &self.grade_bgl,
+                &clip.bayer_view,
+                &self.lut_view,
+                &self.linear_sampler,
+                &self.grade_uniform_buf,
+                &luma_a_view,
+            );
+            clip.ltm_pool = Some(LtmResources {
+                width: lw,
+                height: lh,
+                _luma_a_tex: luma_a_tex,
+                luma_a_view,
+                _luma_b_tex: luma_b_tex,
+                luma_b_view,
+                ds_bg,
+                bf_h_bg,
+                bf_v_bg,
+            });
+        } else if !needed && clip.ltm_pool.is_some() {
+            clip.grade_bind_group = Self::build_grade_bind_group(
+                &self.device,
+                &self.grade_bgl,
+                &clip.bayer_view,
+                &self.lut_view,
+                &self.linear_sampler,
+                &self.grade_uniform_buf,
+                &self.dummy_ref_view,
+            );
+            clip.ltm_pool = None;
+        }
+    }
+
+    fn encode_ltm_passes(
+        ltm_ds_pipeline: &wgpu::RenderPipeline,
+        ltm_bf_h_pipeline: &wgpu::RenderPipeline,
+        ltm_bf_v_pipeline: &wgpu::RenderPipeline,
+        encoder: &mut wgpu::CommandEncoder,
+        ltm: &LtmResources,
+    ) {
+        // Pass 0.5a: 1/4-res EV log-luma downsample -> luma_a
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ltm_ds_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ltm.luma_a_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(ltm_ds_pipeline);
+            rpass.set_bind_group(0, &ltm.ds_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+        // Pass 0.5b: Horizontal 9-tap edge-preserving bilateral filter (luma_a -> luma_b)
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ltm_bf_h_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ltm.luma_b_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(ltm_bf_h_pipeline);
+            rpass.set_bind_group(0, &ltm.bf_h_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+        // Pass 0.5c: Vertical 9-tap edge-preserving bilateral filter (luma_b -> luma_a)
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ltm_bf_v_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ltm.luma_a_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(ltm_bf_v_pipeline);
+            rpass.set_bind_group(0, &ltm.bf_v_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+    }
+
     pub fn invalidate_temporal(&mut self) {
         if let Some(clip) = &mut self.clip {
             clip.has_prev = false;
@@ -1574,6 +1930,13 @@ impl GpuPipeline {
     ) {
         let use_multi_temporal = params.nr_enabled && params.denoise_mode.uses_temporal();
         self.ensure_temporal_refs(use_multi_temporal);
+        let use_ltm = (params.highlights.abs() > 0.001 || params.shadows.abs() > 0.001)
+            && params.local_tone_strength > 0.001;
+        // Keep LTM textures allocated once activated while local_tone_strength > 0 to avoid
+        // reallocating GPU textures & bind groups when dragging highlights/shadows across 0.
+        let keep_ltm_pool = params.local_tone_strength > 0.001
+            && (use_ltm || self.clip.as_ref().is_some_and(|c| c.ltm_pool.is_some()));
+        self.ensure_ltm_pool(keep_ltm_pool);
 
         let Some(clip) = &mut self.clip else {
             return;
@@ -1589,12 +1952,21 @@ impl GpuPipeline {
             clip.has_prev = false;
         }
 
+        let bypass_gamut_and_hl =
+            params.bypass_dcp_preprocessing || params.color_mode == ColorMode::LinearRaw;
+        let eff_hl_recovery = if params.highlight_recovery && !bypass_gamut_and_hl {
+            1
+        } else {
+            0
+        };
+        let bypass_gamut_bit = if bypass_gamut_and_hl { 4 } else { 0 };
+
         // Neighbor reference frames are always graded cleanly without overlays, A/B split, or 8-bit IGN dither
         let gu_common = GradeUniforms {
             active_w: clip.active_w as i32,
             active_h: clip.active_h as i32,
             quality: if params.full_res_demosaic { 1 } else { 0 },
-            rolloff: (if params.soft_rolloff { 1 } else { 0 }) | 2,
+            rolloff: (if params.soft_rolloff { 1 } else { 0 }) | 2 | bypass_gamut_bit,
             black: clip.black,
             inv_hi: clip.inv_hi,
             exposure: params.exposure,
@@ -1623,6 +1995,10 @@ impl GpuPipeline {
             vignette: params.vignette,
             aspect_mask: 0,
             peaking_strength: 0.0,
+            local_tone_strength: if use_ltm { params.local_tone_strength.clamp(0.0, 1.0) } else { 0.0 },
+            ltm_texel_x: clip.ltm_pool.as_ref().map(|p| 1.0 / p.width.max(1) as f32).unwrap_or(0.0),
+            ltm_texel_y: clip.ltm_pool.as_ref().map(|p| 1.0 / p.height.max(1) as f32).unwrap_or(0.0),
+            highlight_recovery: eff_hl_recovery,
         };
         self.queue
             .write_buffer(&self.grade_uniform_buf, 0, bytemuck::bytes_of(&gu_common));
@@ -1665,6 +2041,17 @@ impl GpuPipeline {
                         let cols_tile = (clip.width + 63) / 64;
                         let rows_half = (clip.height + 1) / 2;
                         cpass.dispatch_workgroups((cols_tile * 2).max(1), rows_half.max(1), 1);
+                    }
+                }
+                if use_ltm {
+                    if let Some(ltm) = &clip.ltm_pool {
+                        Self::encode_ltm_passes(
+                            &self.ltm_ds_pipeline,
+                            &self.ltm_bf_h_pipeline,
+                            &self.ltm_bf_v_pipeline,
+                            &mut nb_enc,
+                            ltm,
+                        );
                     }
                 }
                 {
@@ -1739,7 +2126,8 @@ impl GpuPipeline {
             -1.0
         };
         let rolloff_flags = (if params.soft_rolloff { 1 } else { 0 })
-            | (if disable_dither { 2 } else { 0 });
+            | (if disable_dither { 2 } else { 0 })
+            | bypass_gamut_bit;
         let gu = GradeUniforms {
             active_w: clip.active_w as i32,
             active_h: clip.active_h as i32,
@@ -1773,9 +2161,25 @@ impl GpuPipeline {
             vignette: params.vignette,
             aspect_mask: params.aspect_mask as i32,
             peaking_strength: params.focus_peaking,
+            local_tone_strength: if use_ltm { params.local_tone_strength.clamp(0.0, 1.0) } else { 0.0 },
+            ltm_texel_x: clip.ltm_pool.as_ref().map(|p| 1.0 / p.width.max(1) as f32).unwrap_or(0.0),
+            ltm_texel_y: clip.ltm_pool.as_ref().map(|p| 1.0 / p.height.max(1) as f32).unwrap_or(0.0),
+            highlight_recovery: eff_hl_recovery,
         };
         self.queue
             .write_buffer(&self.grade_uniform_buf, 0, bytemuck::bytes_of(&gu));
+
+        if use_ltm {
+            if let Some(ltm) = &clip.ltm_pool {
+                Self::encode_ltm_passes(
+                    &self.ltm_ds_pipeline,
+                    &self.ltm_bf_h_pipeline,
+                    &self.ltm_bf_v_pipeline,
+                    &mut encoder,
+                    ltm,
+                );
+            }
+        }
 
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2215,5 +2619,116 @@ mod tests {
         let full = compose_ai_preview_rgba8(4, 1, Some(&orig), Some(&inp), &ai, 1.0, None)
             .expect("compose full");
         assert_eq!([full[0], full[4], full[8], full[12]], [240, 240, 240, 240]);
+    }
+
+    #[test]
+    fn test_shader_color_math_invariants() {
+        // Mirror exact constants & formulas from shaders.wgsl to guard against regressions.
+        let cam_to_sg3 = |c: [f32; 3]| -> [f32; 3] {
+            [
+                0.908624 * c[0] + 0.191552 * c[1] - 0.100176 * c[2],
+                -0.016350 * c[0] + 1.186089 * c[1] - 0.169739 * c[2],
+                0.018750 * c[0] - 0.237136 * c[1] + 1.218386 * c[2],
+            ]
+        };
+        let safe_luma = |rgb: [f32; 3]| -> f32 {
+            let cie_y = 0.270980 * rgb[0] + 0.786606 * rgb[1] - 0.057586 * rgb[2];
+            let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+            cie_y.max(0.06 * peak.max(0.0))
+        };
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let reconstruct_hl = |cam_raw: [f32; 3], wb: [f32; 3]| -> [f32; 3] {
+            let cam_wb = [cam_raw[0] * wb[0], cam_raw[1] * wb[1], cam_raw[2] * wb[2]];
+            let max_raw = cam_raw[0].max(cam_raw[1]).max(cam_raw[2]);
+            if max_raw <= 0.94 {
+                return cam_wb;
+            }
+            let min_raw = cam_raw[0].min(cam_raw[1]).min(cam_raw[2]);
+            let mid_raw = cam_raw[0] + cam_raw[1] + cam_raw[2] - max_raw - min_raw;
+            let t_clip = smoothstep(0.94, 0.995, max_raw) * smoothstep(0.55, 0.90, mid_raw);
+            if t_clip <= 1e-6 {
+                return cam_wb;
+            }
+            let hi_luma = safe_luma(cam_to_sg3(cam_wb));
+            [
+                cam_wb[0] + (hi_luma - cam_wb[0]) * t_clip,
+                cam_wb[1] + (hi_luma - cam_wb[1]) * t_clip,
+                cam_wb[2] + (hi_luma - cam_wb[2]) * t_clip,
+            ]
+        };
+        let compress_gamut = |rgb: [f32; 3]| -> [f32; 3] {
+            let ach = rgb[0].max(rgb[1]).max(rgb[2]);
+            if ach <= 1e-6 {
+                return [0.0; 3];
+            }
+            let th = 0.95f32;
+            let inv_s = 19.632841f32;
+            let mut out = [0.0f32; 3];
+            for i in 0..3 {
+                let d = (ach - rgb[i]) / ach;
+                let d_out = if d > th {
+                    let over = d - th;
+                    let u = over * inv_s;
+                    let u_p = u * u.sqrt();
+                    let denom = (1.0 + u_p).powf(1.0 / 1.5);
+                    (th + over / denom).min(1.0)
+                } else {
+                    d
+                };
+                out[i] = (ach * (1.0 - d_out)).max(0.0);
+            }
+            out
+        };
+
+        // 1. Safe luma keeps positive energy floor for short-wave 450nm blue LEDs (no zero-luma collapse)
+        let blue_led_sg3 = cam_to_sg3([0.05, 0.12, 0.995]);
+        assert!(safe_luma(blue_led_sg3) > 0.06);
+
+        // 2. Single-channel saturated blue LED & red taillight are not collapsed to black/gray
+        let blue_rec = reconstruct_hl([0.02, 0.05, 0.995], [1.0, 1.0, 1.0]);
+        assert!((blue_rec[2] - 0.995).abs() < 1e-6);
+        let red_rec = reconstruct_hl([0.995, 0.05, 0.02], [1.0, 1.0, 1.0]);
+        assert!((red_rec[0] - 0.995).abs() < 1e-6);
+
+        // 3. Multi-channel clipped magenta highlight recovers to neutral at preserved safe luma
+        let mag_wb = [1.6, 1.0, 1.4];
+        let mag_raw = [0.95, 1.0, 0.90];
+        let mag_rec = reconstruct_hl(mag_raw, mag_wb);
+        assert!((mag_rec[0] - mag_rec[1]).abs() < 1e-5 && (mag_rec[1] - mag_rec[2]).abs() < 1e-5);
+        assert!(mag_rec[0] > 0.9);
+
+        // 4. Finite-limit gamut compression keeps core Rec.709 exact and preserves >98% linear purity on primaries
+        let core = compress_gamut([1.0, 0.10, 0.06]);
+        assert!((core[0] - 1.0).abs() < 1e-6 && (core[1] - 0.10).abs() < 1e-6 && (core[2] - 0.06).abs() < 1e-6);
+        let pure_red = compress_gamut([1.0, 0.0, 0.0]);
+        assert!((pure_red[0] - 1.0).abs() < 1e-6 && pure_red[1] < 0.02 && pure_red[2] < 0.02);
+        let oog = compress_gamut([-0.50, -0.20, 1.0]);
+        assert!(oog[0] >= 0.0 && oog[1] >= 0.0 && (oog[2] - 1.0).abs() < 1e-6);
+
+        // 5. Contrast curve is strictly monotonic on [0, 0.01] for both negative and positive signs
+        for &contrast in &[-1.0f32, -0.5, 0.5, 1.0] {
+            let c_pow = 2.0f32.powf(contrast * 0.85);
+            let mut prev = -1.0f32;
+            for step in 0..=2000 {
+                let x = (step as f32) * 1e-6;
+                let pow_x = 0.18 * (x.max(1e-7) / 0.18).powf(c_pow);
+                let y = if x <= 0.0 {
+                    0.0
+                } else if contrast < 0.0 {
+                    let t = smoothstep(0.0, 1e-4, x);
+                    x + (pow_x - x) * t
+                } else {
+                    pow_x
+                };
+                assert!(
+                    y >= prev,
+                    "contrast={contrast} non-monotonic at x={x}: {y} < {prev}"
+                );
+                prev = y;
+            }
+        }
     }
 }

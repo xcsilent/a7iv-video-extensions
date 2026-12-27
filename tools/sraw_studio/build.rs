@@ -58,8 +58,8 @@ fn main() {
         r#"1 ICON "{ico}"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,11,0,0
+PRODUCTVERSION 0,11,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -71,11 +71,11 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "SRAW Studio - Sony A7 IV RAW Video Workstation\0"
-      VALUE "FileVersion", "0.1.0\0"
+      VALUE "FileVersion", "0.11.0\0"
       VALUE "InternalName", "sraw_studio\0"
       VALUE "OriginalFilename", "sraw_studio.exe\0"
       VALUE "ProductName", "SRAW Studio\0"
-      VALUE "ProductVersion", "v0.1\0"
+      VALUE "ProductVersion", "v0.11\0"
     END
   END
   BLOCK "VarFileInfo"

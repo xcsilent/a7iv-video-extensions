@@ -1254,19 +1254,16 @@ fn apply_basic_params(mut lin: [f32; 3], b: &AdobeBasicParams) -> [f32; 3] {
         lin[2] *= b_g;
     }
 
-    // Shadows & Highlights
-    let luma = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]).max(1e-6);
-    let sh_mask = (1.0 - (luma / 0.28).clamp(0.0, 1.0)).powi(2);
-    let hi_mask = ((luma - 0.35) / 0.65).clamp(0.0, 1.0).powi(2);
-    let gain = 2.0f32.powf(
-        b.shadows * 0.85 * sh_mask
-            + b.highlights * 0.75 * hi_mask
-            + b.whites * 0.45 * hi_mask
-            + b.blacks * 0.45 * sh_mask,
-    );
-    lin[0] = (lin[0] * gain).max(0.0);
-    lin[1] = (lin[1] * gain).max(0.0);
-    lin[2] = (lin[2] * gain).max(0.0);
+    // Shadows & Highlights (unbounded EV-domain strictly monotonic curve, matching shaders.wgsl)
+    let luma = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]).max(0.0);
+    let hi_eff = (b.highlights + b.whites * 0.45).clamp(-1.0, 1.0);
+    let sh_eff = (b.shadows + b.blacks * 0.45).clamp(-1.0, 1.0);
+    if hi_eff.abs() > 0.001 || sh_eff.abs() > 0.001 {
+        let gain = 2.0f32.powf(ev_highlights_shadows_delta(luma, hi_eff, sh_eff));
+        lin[0] = (lin[0] * gain).max(0.0);
+        lin[1] = (lin[1] * gain).max(0.0);
+        lin[2] = (lin[2] * gain).max(0.0);
+    }
 
     // Contrast around 18% middle gray
     if b.contrast.abs() > 0.001 {
@@ -1290,6 +1287,30 @@ fn apply_basic_params(mut lin: [f32; 3], b: &AdobeBasicParams) -> [f32; 3] {
         *ch = (l2 + (*ch - l2) * sat_mult).max(0.0);
     }
     lin
+}
+
+fn softplus_k(x: f32, k: f32) -> f32 {
+    let kx = k * x;
+    if kx > 20.0 {
+        x
+    } else if kx < -20.0 {
+        0.0
+    } else {
+        (1.0 + kx.exp()).ln() / k
+    }
+}
+
+/// Unbounded EV-domain strictly monotonic Highlights/Shadows delta (in stops).
+/// Mirrors `ev_highlights_shadows_delta` in `src/shaders.wgsl`.
+pub(crate) fn ev_highlights_shadows_delta(luma: f32, highlights: f32, shadows: f32) -> f32 {
+    let eps = 1e-4_f32;
+    let e = ((luma.max(0.0) + eps) / (0.18 + eps)).log2();
+    let k = 1.4_f32;
+    let u = softplus_k(e - 0.5, k);
+    let v = softplus_k(-e - 0.5, k);
+    let f_hi = u / (1.0 + 0.22 * u);
+    let f_sh = v / (1.0 + 0.24 * v);
+    shadows * 0.72 * f_sh + highlights * 0.72 * f_hi
 }
 
 fn apply_hsl8(rgb: [f32; 3], hsl: &AdobeHsl8) -> [f32; 3] {
@@ -1369,6 +1390,31 @@ fn sample_rgb_table(tbl: &EmbeddedRgbTable, rgb: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ev_highlights_shadows_strictly_monotonic() {
+        let levels = [-1.0_f32, -0.5, 0.0, 0.5, 1.0];
+        let n = 2000usize;
+        let log_min = 1e-5_f32.log2();
+        let log_max = 32.0_f32.log2();
+        for &hi in &levels {
+            for &sh in &levels {
+                let mut prev = -1.0_f32;
+                for i in 0..n {
+                    let t = i as f32 / (n - 1) as f32;
+                    let l = 2.0_f32.powf(log_min + t * (log_max - log_min));
+                    let de = ev_highlights_shadows_delta(l, hi, sh);
+                    let l_out = l * 2.0_f32.powf(de);
+                    assert!(l_out.is_finite() && l_out > 0.0);
+                    assert!(
+                        l_out > prev,
+                        "monotonicity violated at hi={hi}, sh={sh}, l={l}: {l_out} <= {prev}"
+                    );
+                    prev = l_out;
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_parse_xmp_and_bake_lut() {

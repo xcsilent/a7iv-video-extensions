@@ -1,4 +1,4 @@
-# SRAW Studio (`tools/sraw_studio`, v0.1)
+# SRAW Studio (`tools/sraw_studio`, v0.11)
 
 [简体中文](README.md) | English | [Back to Project Home](../../README_EN.md)
 
@@ -32,7 +32,7 @@ The screenshot above shows **SRAW Studio v0.1** playing a `3504×2336 50.00p RDC
    - Sample-accurate companion `.WAV` A/V sync using the DAC audio master clock (`sync_adjust_frames` already applied in-camera).
 2. **Clip Library & CinemaDNG + Gyroflow Virtual Mount (`srawfs`)**
    - 4 KiB O(1) header scan across entire `.SRAW` clip folders;
-   - Automatically detects WinFsp (Windows), FUSE-T / macFUSE (macOS), or libfuse2 (Linux) to mount clips as standard **CinemaDNG 1.4** sequences + companion **`.WAV`** + **Gyroflow `.gcsv`** directly into DaVinci Resolve, Premiere Pro, Lightroom, and Gyroflow, with watchdog cleanup on exit.
+   - Automatically detects WinFsp (Windows), FUSE-T / macFUSE (macOS), or libfuse2 (Linux) to mount clips as standard **CinemaDNG 1.4** sequences + companion **`.WAV`** + **Gyroflow `.gcsv`** directly into DaVinci Resolve, Premiere Pro, Lightroom, and Gyroflow, with watchdog cleanup on exit and native Windows system tray minimization to keep virtual mounts active in the background.
 3. **Hybrid Temporal + AI Denoising (Real-Time GPU Temporal + Local ONNX AI)**
    - Real-time GPU 3/5-frame motion-adaptive temporal denoising with lazy VRAM allocation (freed immediately when disabled);
    - Optional local ONNX SCUNet AI denoising (Windows DirectML / macOS CoreML / multi-threaded CPU fallback) for stills, async batch video export, and Live Photo export with live progress and cancellation.
@@ -44,7 +44,7 @@ The screenshot above shows **SRAW Studio v0.1** playing a `3504×2336 50.00p RDC
    - Drag the gold cover-frame handle to slide the 3 s (`2s` / `3s` / `5s`) Live window together, preview live, and choose 3-way AI denoise (`Off` / `CoverOnly` / `AllFrames`);
    - Exports both **Apple Live Photo** (pure-Rust Apple MakerNote `ContentIdentifier` UUID `.JPG` + paired `.MOV`) and **Android Motion Photo** (single-file `GCamera:MotionPhoto` XMP + `.MP4`).
 6. **Mutually Exclusive 3-Way Color Pipeline (Built-in 709 / 3D LUT / Adobe XMP·DCP)**
-   - Segmented selector (`Built-in 709` | `3D LUT` | `Adobe XMP/DCP`) eliminates double-applied curves/matrices while keeping independent caches for instant A/B comparison;
+   - Segmented selector (`Built-in 709` | `3D LUT` | `Adobe XMP/DCP`) eliminates double-applied curves/matrices while keeping independent caches for instant A/B comparison, backed by an **S-Gamut3 grading pipeline with Local Tone Mapping (LTM) and Highlight Recovery**;
    - Pure-Rust parser for Adobe Camera Raw / Lightroom `.xmp` / `.xml` (Basic, ToneCurve, 8-Band HSL, ASCII85+zlib `RGBTable`) and binary `.dcp` camera profiles (`ColorMatrix`, `HueSatMap`, `LookTable`, `ToneCurve`), baking to a `33³ RGBA16F` GPU 3D LUT in milliseconds.
 
 ---

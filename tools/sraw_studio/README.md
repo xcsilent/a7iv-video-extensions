@@ -1,4 +1,4 @@
-# SRAW Studio (`tools/sraw_studio`, v0.1)
+# SRAW Studio (`tools/sraw_studio`, v0.11)
 
 简体中文 | [English](README_EN.md) | [返回项目首页](../../README.md)
 
@@ -32,7 +32,7 @@
    - 伴随 `.WAV` 音画同步（机内录制已完成 `sync_adjust_frames` 对齐，播放器与裁切采用精确有理数采样映射与音频主时钟）。
 2. **一体化素材库与 CinemaDNG + Gyroflow 虚拟挂载（`srawfs`）**
    - 4 KiB O(1) 文件头极速扫描目录内全部 `.SRAW` 素材；
-   - 自动检测 WinFsp（Windows）/ FUSE-T / macFUSE（macOS）/ libfuse2（Linux），一键挂载为标准 **CinemaDNG 1.4** 序列 + 伴随 **`.WAV`** + **Gyroflow `.gcsv`**，供 DaVinci Resolve / Premiere / Lightroom / Gyroflow 直接剪辑与防抖，内置进程看门狗并在退出时自动安全卸载。
+   - 自动检测 WinFsp（Windows）/ FUSE-T / macFUSE（macOS）/ libfuse2（Linux），一键挂载为标准 **CinemaDNG 1.4** 序列 + 伴随 **`.WAV`** + **Gyroflow `.gcsv`**，供 DaVinci Resolve / Premiere / Lightroom / Gyroflow 直接剪辑与防抖，内置进程看门狗并在退出时自动安全卸载；Windows 端支持原生系统托盘最小化，后台保持虚拟盘持续挂载。
 3. **时域 + AI 混合降噪（实时 GPU 时域 + 本地 ONNX AI）**
    - 回放时运行纯 GPU 3/5 帧运动自适应时域降噪（显存按需懒加载，关闭即释放）；
    - 定格预览、批量导出与实况图导出可叠加本地 ONNX SCUNet AI 降噪（Windows DirectML / macOS CoreML / 多线程 CPU 自动回退），支持后台异步导出、实时进度与取消。
@@ -44,7 +44,7 @@
    - 参考 iPhone 选新瞬间体验：**拖动金色封面帧手柄时，3 秒实况窗口随封面帧整体平移**，支持 `3s` / `2s` / `5s` 预设、`▶ 试看实况` 与三档 AI 降噪（关闭 / 仅封面帧 / 全帧）；
    - 支持 **Apple Live Photo**（纯 Rust 注入 Apple MakerNote `ContentIdentifier` UUID 的 `.JPG` + 配对 `.MOV`）与 **Android Motion Photo**（单文件 `GCamera:MotionPhoto` XMP + `.MP4`）。
 6. **三选一互斥色彩管线（内置 709 / 3D LUT / Adobe XMP·DCP）**
-   - 右侧面板分段单选 `内置 709` | `3D LUT` | `Adobe XMP/DCP`，严格互斥杜绝重复叠加，支持各模式独立缓存与瞬时 A/B 切换；
+   - 右侧面板分段单选 `内置 709` | `3D LUT` | `Adobe XMP/DCP`，严格互斥杜绝重复叠加，支持各模式独立缓存与瞬时 A/B 切换；内置 **S-Gamut3 广色域调色管线、局部色调映射（Local Tone）与高光削波重建（Highlight Recovery）**；
    - 纯 Rust 解析 Adobe Camera Raw / Lightroom `.xmp` / `.xml`（Basic、ToneCurve、8-Band HSL、ASCII85+zlib `RGBTable`）与二进制 `.dcp` 相机配置文件（`ColorMatrix`、`HueSatMap`、`LookTable`、`ToneCurve`），毫秒级烘焙为 `33³ RGBA16F` GPU 3D LUT。
 
 ---

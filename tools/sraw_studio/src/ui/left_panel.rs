@@ -13,6 +13,7 @@ impl SrawPlayerApp {
         }
         let mut clip_to_open: Option<PathBuf> = None;
         let mut status_update: Option<(String, bool)> = None;
+        let mut hide_to_tray_requested = false;
         let current_path = self.meta.as_ref().map(|m| m.path.clone());
 
         egui::SidePanel::left("studio_left_panel")
@@ -393,6 +394,37 @@ impl SrawPlayerApp {
                     }
                 });
 
+                if self.tray.is_active() {
+                    if mounted {
+                        ui.add_space(4.0);
+                        if ui
+                            .add_sized(
+                                egui::vec2(ui.available_width(), 24.0),
+                                egui::Button::new(
+                                    egui::RichText::new("隐藏到托盘（保持后台挂载）")
+                                        .size(11.0)
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .fill(BG_ELEVATED)
+                                .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .rounding(egui::Rounding::same(5.0)),
+                            )
+                            .on_hover_text("隐藏主窗口以释放任务栏，虚拟 DNG 盘继续后台运行；点击系统托盘图标可随时恢复")
+                            .clicked()
+                        {
+                            hide_to_tray_requested = true;
+                        }
+                    }
+                    ui.add_space(3.0);
+                    ui.checkbox(
+                        &mut self.minimize_to_tray_on_close,
+                        egui::RichText::new("已挂载时点关闭最小化到托盘")
+                            .size(10.5)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text("开启后，已挂载虚拟盘时点击窗口关闭按钮将自动隐藏到托盘而不卸载");
+                }
+
                 ui.add_space(5.0);
 
                 // Compact params + collapsible advanced controls
@@ -473,6 +505,9 @@ impl SrawPlayerApp {
         }
         if let Some((msg, is_err)) = status_update {
             self.set_status(msg, is_err);
+        }
+        if hide_to_tray_requested {
+            self.hide_to_tray(ctx, true);
         }
     }
 }

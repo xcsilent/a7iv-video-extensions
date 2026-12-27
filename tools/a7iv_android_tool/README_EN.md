@@ -9,7 +9,7 @@ A native Android USB-C OTG toolbox for **Sony ILCE-7M4 (official Ver. 6.02 basel
 ## Core Features
 
 1. **Partition Backup**
-   - **High-Speed Camera SD Backup (recommended)**: Sends a single RPC command so the camera-side worker copies `/dev/cnflasha1`, `nflasha2`, `nflasha15`, etc. directly to `A7IV_BACKUP/<partition>.bin` on the camera SD card with streaming `<partition>.bin.sha256` generation; starting in `v0.2`, supports SD hotplug A→B→C rollover mount detection and detailed diagnostics.
+   - **High-Speed Camera SD Backup (recommended)**: Sends a single RPC command so the camera-side worker copies `/dev/cnflasha1`, `nflasha2`, `nflasha15`, etc. directly to `A7IV_BACKUP/<partition>.bin` on the camera SD card with streaming `<partition>.bin.sha256` generation; `v0.2` added SD hotplug A→B→C rollover mount detection and diagnostics, and `v0.21` adds `cnflasha*` key partition backup & descriptions, `/setting` mount verification, and safety hardening.
    - **USB Streaming Backup to Phone**: Streams any partition over USB via Android SAF with SHA-256 verification.
 2. **Firmware Report Version Editor (`/setting/updater/dat4`)**
    - Reads the 2-byte BCD version (`6.02` → `02 06`), auto-saves an immutable `dat4.orig` backup on the phone, and writes presets (`6.01` / `6.02` / `0.00`) or custom `X.YY` atomically (`temp → fsync → rename → readback verify`) on the mounted VFAT filesystem.
@@ -27,7 +27,7 @@ bash tools/a7iv_android_tool/scripts/setup_wsl_env.sh
 # 2. Build Debug APK (AArch64 worker + QEMU tests + dual-ABI NDK + JVM unit tests)
 bash tools/a7iv_android_tool/scripts/build_apk_wsl.sh
 
-# 3. Build signed R8-shrunk Release APK (v0.2)
+# 3. Build signed R8-shrunk Release APK (v0.21)
 bash tools/a7iv_android_tool/scripts/build_apk_wsl.sh --release
 ```
 

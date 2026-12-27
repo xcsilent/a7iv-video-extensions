@@ -15,6 +15,7 @@ mod lut;
 mod sidecar;
 mod sraw;
 mod theme;
+mod tray;
 mod trim;
 mod ui;
 mod vfs_mount;
@@ -99,7 +100,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("SRAW Studio v0.1 — Sony A7 IV RAW Player & DNG Mounter")
+        .with_title("SRAW Studio v0.11 — Sony A7 IV RAW Player & DNG Mounter")
         .with_inner_size([1560.0, 900.0])
         .with_min_inner_size([1060.0, 640.0])
         .with_drag_and_drop(true);

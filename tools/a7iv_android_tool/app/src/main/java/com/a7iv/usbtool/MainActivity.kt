@@ -152,7 +152,7 @@ fun A7IVToolApp(vm: MainViewModel) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("A7IV USB 维护工具 v0.2", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("A7IV USB 维护工具 v0.21", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
                             "ILCE-7M4 6.02 基线 · 分区备份 / 版本 / 校验器",
                             fontSize = 11.sp,

@@ -11,7 +11,7 @@
 
 1. **固件视频与 RAW 扩展补丁**：为 α7 IV 解锁 **5.8K 超采样 4K/HD 50p（约 1.22× 裁切）**、**全画幅无裁切 4K 50p/60p**、**3.5K 3:2 Open Gate**、**S35 4K 3:2（50p）**、**外接 USB-C SSD 视频 sRAW（SRAW v3）**、**全扩展格式坏点校正**、**原生自定义 3D-LUT** 与**副厂 E 卡口镜头协议限制解除**。
 2. **跨平台原生桌面工作站 — [SRAW Studio](tools/sraw_studio/README.md)**（Windows / macOS / Linux，Rust + `wgpu`/`egui`）：面向 `.SRAW`（SRAW v3）视频的全 GPU 零拷贝实时回放、CinemaDNG 1.4 + Gyroflow `.gcsv` 虚拟挂载（`srawfs`）、混合时域/AI 降噪、Adobe `.xmp`/`.dcp` 色彩管线、无损头尾裁切与一键实况图导出。
-3. **原生 Android USB-C OTG 工具箱（`v0.2`，推荐机身端刷入工具）**：免电脑环境、免手机 Root、免相机进 Fastboot，一根 USB-C 数据线直连安卓手机与相机，即可一站式完成**分区高速备份、更新器校验器与签名公钥刷入/还原、机身版本号修改**。
+3. **原生 Android USB-C OTG 工具箱（`v0.21`，推荐机身端刷入工具）**：免电脑环境、免手机 Root、免相机进 Fastboot，一根 USB-C 数据线直连安卓手机与相机，即可一站式完成**分区高速备份、更新器校验器与签名公钥刷入/还原、机身版本号修改**。
 
 > **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、完整 AP/CP 主分支源码、SRAW Studio 桌面端源码、Android 工具箱源码/预编译 APK 与技术文档。用户需自备官方 Ver. 6.02 原件，在本地离线重建并封装。
 
@@ -66,7 +66,7 @@
 
 <img src="assets/sraw-studio-icon.png" alt="SRAW Studio Icon" width="72" align="right" />
 
-配合机内 **USB-C SSD 视频 sRAW（SRAW v3）** 录制，本仓库内置了跨平台原生桌面工作站 **[SRAW Studio（`v0.1`，`tools/sraw_studio/`，Rust + `wgpu` + `egui`）](tools/sraw_studio/README.md)**，打通从机身直录到主流 NLE 剪辑、防抖与社交实况图分享的完整闭环（[查看界面分区详解与使用指南](tools/sraw_studio/README.md#界面导览与功能详解)）：
+配合机内 **USB-C SSD 视频 sRAW（SRAW v3）** 录制，本仓库内置了跨平台原生桌面工作站 **[SRAW Studio（`v0.11`，`tools/sraw_studio/`，Rust + `wgpu` + `egui`）](tools/sraw_studio/README.md)**，打通从机身直录到主流 NLE 剪辑、防抖与社交实况图分享的完整闭环（[查看界面分区详解与使用指南](tools/sraw_studio/README.md#界面导览与功能详解)）：
 
 ![SRAW Studio v0.1 实机运行界面：3504×2336 50p RDC6 实时回放、DirectML GPU AI 降噪 A/B 分屏对比、帧级 EXIF HUD、WinFsp CinemaDNG 挂载与 GPU 波形示波器](assets/sraw-studio-ui-demo.jpg)
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ## 推荐刷入工具：Android USB-C OTG 工具箱
 
-相比在电脑上配置 USB 驱动或反复接线进 Fastboot，本仓库内置的原生 Android 应用 **[A7IV USB 工具箱（`v0.2`）](tools/a7iv_android_tool/README.md)** 是**推荐的机身端刷入与维护工具**——无需手机 Root、无需相机进 Fastboot，一根可靠的双头 USB-C 数据线即可接管所有机身端准备工作：
+相比在电脑上配置 USB 驱动或反复接线进 Fastboot，本仓库内置的原生 Android 应用 **[A7IV USB 工具箱（`v0.21`）](tools/a7iv_android_tool/README.md)** 是**推荐的机身端刷入与维护工具**——无需手机 Root、无需相机进 Fastboot，一根可靠的双头 USB-C 数据线即可接管所有机身端准备工作：
 
 - **获取方式**：
   - **直接安装（推荐）**：前往本仓库 **[GitHub Releases](https://github.com/xcsilent/a7iv-video-extensions/releases)** 下载预编译测试版 APK。

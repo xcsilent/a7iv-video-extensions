@@ -1,6 +1,6 @@
 [package]
 name = "sraw_studio"
-version = "0.1.0"
+version = "0.11.0"
 edition = "2021"
 description = "SRAW Studio — Sony A7 IV SRAW v3 GPU Player, Clip Library & DNG Virtual Mounter"
 

@@ -43,9 +43,9 @@ cat > "${APP_DIR}/Contents/Info.plist" << 'EOF'
   <key>CFBundleIdentifier</key>
   <string>com.a7iv.srawstudio</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>0.11.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>0.11.0</string>
   <key>CFBundleExecutable</key>
   <string>sraw_studio</string>
   <key>CFBundlePackageType</key>

@@ -204,7 +204,7 @@ struct GradeUniforms {
     active_w: i32,
     active_h: i32,
     quality: i32,       // 0 = Half-Res, 1 = Edge-Aware Full-Res
-    rolloff: i32,       // bit 0: soft shoulder rolloff; bit 1 (0x2): disable 8-bit IGN dither (for export/AI readback)
+    rolloff: i32,       // bit 0: soft shoulder rolloff; bit 1 (0x2): disable 8-bit IGN dither; bit 2 (0x4): bypass Rec.709 gamut compression (DCP / Linear)
 
     black: f32,
     inv_hi: f32,
@@ -235,12 +235,18 @@ struct GradeUniforms {
     vignette: f32,         // Radial vignette compensation (-0.6..1.5)
     aspect_mask: i32,      // 0=Off, 1=2.39:1, 2=1.85:1, 3=4:3, 4=9:16, 5=90% Safe
     peaking_strength: f32, // 0.0 = Off, >0 = Focus Peaking overlay
+
+    local_tone_strength: f32, // 0.0 = global EV curve only; >0 = blend 1/4-res edge-preserving base
+    ltm_texel_x: f32,         // 1.0 / ltm_w
+    ltm_texel_y: f32,         // 1.0 / ltm_h
+    highlight_recovery: i32,  // 1 = sensor-domain soft highlight reconstruction, 0 = off
 };
 
 @group(0) @binding(0) var t_bayer: texture_2d<u32>;
 @group(0) @binding(1) var t_lut: texture_3d<f32>;
 @group(0) @binding(2) var s_lut: sampler;
 @group(0) @binding(3) var<uniform> u_g: GradeUniforms;
+@group(0) @binding(4) var t_base_luma: texture_2d<f32>;
 
 // Sony ILCE-7M4 Camera RGB -> Linear Rec.709 / sRGB primaries (D65, column-major, row sums = 1.0)
 // Derived directly from `CM1_ILCE7M4` (dng.rs) for bit-consistent CinemaDNG <-> GPU color science.
@@ -266,6 +272,32 @@ const CAM_TO_SGAMUT3 = mat3x3<f32>(
     vec3<f32>( 0.191552,  1.186089, -0.237136),
     vec3<f32>(-0.100176, -0.169739,  1.218386),
 );
+
+// Linear S-Gamut3 -> Linear Rec.709 / sRGB (exact CAM_TO_REC709 * inv(CAM_TO_SGAMUT3), row sums = 1.0)
+const SGAMUT3_TO_REC709 = mat3x3<f32>(
+    vec3<f32>( 1.877915, -0.176807, -0.026201),
+    vec3<f32>(-0.794169,  1.350999, -0.148422),
+    vec3<f32>(-0.083746, -0.174192,  1.174624),
+);
+
+// Linear S-Gamut3 -> Linear S-Gamut3.Cine (exact CAM_TO_SGAMUT3_CINE * inv(CAM_TO_SGAMUT3), row sums = 1.0)
+const SGAMUT3_TO_SGAMUT3_CINE = mat3x3<f32>(
+    vec3<f32>( 1.164223,  0.026051,  0.024700),
+    vec3<f32>(-0.176846,  0.934165,  0.021559),
+    vec3<f32>( 0.012622,  0.039784,  0.953741),
+);
+
+// CIE Y linear luminance weights in S-Gamut3 working space
+const SGAMUT3_LUMA_W = vec3<f32>(0.270980, 0.786606, -0.057586);
+
+// Safe CIE Y luminance in S-Gamut3 working space: bit-exact CIE Y for all colors inside the
+// Rec.709/positive-Y gamut, while enforcing a positive energy floor (0.06 * peak) for extreme
+// short-wave blue LEDs whose negative S-Gamut3 B weight (-0.057586) would otherwise clamp luma to 0.
+fn sgamut3_safe_luma(rgb: vec3<f32>) -> f32 {
+    let cie_y = dot(rgb, SGAMUT3_LUMA_W);
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    return max(cie_y, 0.06 * max(peak, 0.0));
+}
 
 fn fetch_lin_raw(p_in: vec2<i32>) -> f32 {
     // Parity-preserving Bayer border reflection: 2*(active-1) - c always keeps (c & 1) identical
@@ -437,60 +469,231 @@ fn ign_dither(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// Numerically stable softplus(x, k) = ln(1 + exp(k * x)) / k
+fn softplus_k(x: f32, k: f32) -> f32 {
+    let kx = k * x;
+    if (kx > 20.0) {
+        return x;
+    }
+    if (kx < -20.0) {
+        return 0.0;
+    }
+    return log(1.0 + exp(kx)) / k;
+}
+
+// Unbounded EV-domain strictly monotonic Highlights/Shadows delta (in stops) from EV input.
+// Anchored around 18% middle gray with offset softplus knees (+-0.5 EV).
+// Guaranteed d(log2 L_out)/d(log2 L_in) >= 0.57 across all (highlights, shadows) in [-1, 1]^2.
+fn ev_highlights_shadows_delta_ev(e: f32, highlights: f32, shadows: f32) -> f32 {
+    let k = 1.4;
+    let u = softplus_k(e - 0.5, k);
+    let v = softplus_k(-e - 0.5, k);
+    let f_hi = u / (1.0 + 0.22 * u);
+    let f_sh = v / (1.0 + 0.24 * v);
+    return shadows * 0.72 * f_sh + highlights * 0.72 * f_hi;
+}
+
+// ============================================================================
+// Pass 0.5: 1/4-Res Edge-Preserving Local Tone Mapping Base Layer (R16Float)
+// ============================================================================
+
+@group(0) @binding(10) var t_ltm_src: texture_2d<f32>;
+@group(0) @binding(11) var s_ltm: sampler;
+
+fn sample_superpixel_cam(base: vec2<i32>) -> vec3<f32> {
+    let r  = fetch_lin(base);
+    let g1 = fetch_lin(base + vec2<i32>(1, 0));
+    let g2 = fetch_lin(base + vec2<i32>(0, 1));
+    let b  = fetch_lin(base + vec2<i32>(1, 1));
+    return vec3<f32>(r, 0.5 * (g1 + g2), b);
+}
+
+@fragment
+fn luma_downsample_frag(in: VsOut) -> @location(0) vec4<f32> {
+    let fpos = in.uv * vec2<f32>(f32(u_g.active_w), f32(u_g.active_h));
+    // Align to RGGB 2x2 Bayer parity and cover full frame including non-4-multiple edges
+    let b0 = clamp(
+        vec2<i32>(floor(fpos - vec2<f32>(1.0, 1.0))) & vec2<i32>(~1, ~1),
+        vec2<i32>(0, 0),
+        vec2<i32>(max(0, u_g.active_w - 4), max(0, u_g.active_h - 4)),
+    );
+    // Average 2x2 RGGB superpixels across the 4x4 full-res footprint to prevent aliasing
+    let cam_raw = 0.25 * (
+        sample_superpixel_cam(b0)
+        + sample_superpixel_cam(b0 + vec2<i32>(2, 0))
+        + sample_superpixel_cam(b0 + vec2<i32>(0, 2))
+        + sample_superpixel_cam(b0 + vec2<i32>(2, 2))
+    );
+    let wb = vec3<f32>(exp2(u_g.temp * 0.45), exp2(-u_g.tint * 0.35), exp2(-u_g.temp * 0.45));
+    let cam = select(cam_raw * wb, reconstruct_raw_highlights(cam_raw, wb), u_g.highlight_recovery != 0);
+    var rgb = CAM_TO_SGAMUT3 * cam;
+    if (abs(u_g.vignette) > 0.001) {
+        let d = in.uv - vec2<f32>(0.5, 0.5);
+        let r2 = dot(d, d) * 2.0;
+        rgb = rgb * max(0.2, 1.0 + u_g.vignette * r2);
+    }
+    rgb = rgb * exp2(u_g.exposure);
+    let luma = sgamut3_safe_luma(rgb);
+    let eps = 1e-4;
+    let e = log2((luma + eps) / (0.18 + eps));
+    return vec4<f32>(e, 0.0, 0.0, 1.0);
+}
+
+// 9-tap separable edge-preserving bilateral filter (sigma_s = 3.2, sigma_r = 1.25 EV)
+// Offsets +-1, +-2, +-4, +-6 in 1/4-res texels = 49x49 full-res smooth receptive field.
+fn bilateral_1d(uv: vec2<f32>, axis_step: vec2<f32>) -> f32 {
+    let center = textureSampleLevel(t_ltm_src, s_ltm, uv, 0.0).r;
+    let inv_2sr2 = 0.32; // 1 / (2 * 1.25^2)
+    var sum = center;
+    var wsum = 1.0;
+
+    var offsets = array<f32, 4>(1.0, 2.0, 4.0, 6.0);
+    var sw = array<f32, 4>(0.952, 0.823, 0.458, 0.172);
+    for (var i = 0; i < 4; i = i + 1) {
+        let delta = axis_step * offsets[i];
+        let sp = textureSampleLevel(t_ltm_src, s_ltm, uv + delta, 0.0).r;
+        let sm = textureSampleLevel(t_ltm_src, s_ltm, uv - delta, 0.0).r;
+        let dp = sp - center;
+        let dm = sm - center;
+        let wp = sw[i] * exp(-dp * dp * inv_2sr2);
+        let wm = sw[i] * exp(-dm * dm * inv_2sr2);
+        sum = sum + sp * wp + sm * wm;
+        wsum = wsum + wp + wm;
+    }
+    return sum / wsum;
+}
+
+@fragment
+fn bilateral_h_frag(in: VsOut) -> @location(0) vec4<f32> {
+    let v = bilateral_1d(in.uv, vec2<f32>(u_g.ltm_texel_x, 0.0));
+    return vec4<f32>(v, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn bilateral_v_frag(in: VsOut) -> @location(0) vec4<f32> {
+    let v = bilateral_1d(in.uv, vec2<f32>(0.0, u_g.ltm_texel_y));
+    return vec4<f32>(v, 0.0, 0.0, 1.0);
+}
+
+// Sensor-domain luminance-preserving soft highlight reconstruction: smoothly
+// desaturates multi-channel clipped sensor highlights toward neutral gray/white at
+// identical safe CIE Y luminance. Gated by the second-brightest sensor channel (`mid_raw`)
+// so single-channel saturated light sources (blue LEDs, red taillights, lasers) are never
+// collapsed into black/gray cores.
+fn reconstruct_raw_highlights(cam_raw: vec3<f32>, wb: vec3<f32>) -> vec3<f32> {
+    let cam_wb = cam_raw * wb;
+    let max_raw = max(cam_raw.r, max(cam_raw.g, cam_raw.b));
+    if (max_raw <= 0.94) {
+        return cam_wb;
+    }
+    let min_raw = min(cam_raw.r, min(cam_raw.g, cam_raw.b));
+    let mid_raw = cam_raw.r + cam_raw.g + cam_raw.b - max_raw - min_raw;
+    let t_clip = smoothstep(0.94, 0.995, max_raw) * smoothstep(0.55, 0.90, mid_raw);
+    if (t_clip <= 1e-6) {
+        return cam_wb;
+    }
+    let hi_luma = sgamut3_safe_luma(CAM_TO_SGAMUT3 * cam_wb);
+    return mix(cam_wb, vec3<f32>(hi_luma), t_clip);
+}
+
+// ACES RGC-style finite-limit smooth gamut compression (C1-continuous at th = 0.95, maps
+// lim = 1.50 -> 1.0 with power p = 1.5). Keeps core Rec.709 gamut (dist <= 0.95) bit-identical
+// and preserves ~98.2% linear purity on Rec.709 primaries while smoothly rolling out-of-gamut
+// negative tails to 0 without hard clipping bands.
+fn compress_gamut_smooth(rgb: vec3<f32>) -> vec3<f32> {
+    let ach = max(rgb.r, max(rgb.g, rgb.b));
+    if (ach <= 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    let dist = (vec3<f32>(ach) - rgb) / ach;
+    let th = 0.95;
+    // Exact inverse scale for (th = 0.95, lim = 1.50, p = 1.5): 1 / 0.05093506
+    let inv_s = 19.632841;
+    let over = max(dist - vec3<f32>(th), vec3<f32>(0.0));
+    let u = over * inv_s;
+    let u_p = u * sqrt(u);
+    let denom = pow(vec3<f32>(1.0) + u_p, vec3<f32>(1.0 / 1.5));
+    let compressed = min(vec3<f32>(th) + over / denom, vec3<f32>(1.0));
+    let d_out = select(dist, compressed, dist > vec3<f32>(th));
+    return max(vec3<f32>(0.0), vec3<f32>(ach) * (vec3<f32>(1.0) - d_out));
+}
+
 @fragment
 fn grade_frag(in: VsOut) -> @location(0) vec4<f32> {
     let cam_raw = demosaic_rggb(in.uv);
     let is_before = (u_g.ab_split_x >= 0.0) && (in.uv.x < u_g.ab_split_x);
 
-    var cam = cam_raw;
-    if (!is_before) {
-        let wb = vec3<f32>(exp2(u_g.temp * 0.45), exp2(-u_g.tint * 0.35), exp2(-u_g.temp * 0.45));
-        cam = cam * wb;
-    }
-
     var rgb: vec3<f32>;
-    if (!is_before && u_g.color_mode == 3) {
-        rgb = max(vec3<f32>(0.0), CAM_TO_SGAMUT3_CINE * cam);
-    } else if (!is_before && u_g.color_mode == 5) {
-        rgb = max(vec3<f32>(0.0), CAM_TO_SGAMUT3 * cam);
+    if (is_before) {
+        rgb = max(vec3<f32>(0.0), CAM_TO_REC709 * cam_raw);
     } else {
-        rgb = max(vec3<f32>(0.0), CAM_TO_REC709 * cam);
-    }
+        // 1. White balance + optional sensor-domain soft highlight reconstruction
+        let wb = vec3<f32>(exp2(u_g.temp * 0.45), exp2(-u_g.tint * 0.35), exp2(-u_g.temp * 0.45));
+        let cam = select(cam_raw * wb, reconstruct_raw_highlights(cam_raw, wb), u_g.highlight_recovery != 0);
 
-    if (!is_before) {
-        // Radial lens vignette compensation in linear light
+        // 2. Enter wide-gamut Linear S-Gamut3 working space without premature Rec.709 clipping
+        rgb = CAM_TO_SGAMUT3 * cam;
+
+        // 3. Radial lens vignette compensation in linear light
         if (abs(u_g.vignette) > 0.001) {
             let d = in.uv - vec2<f32>(0.5, 0.5);
             let r2 = dot(d, d) * 2.0;
             rgb = rgb * max(0.2, 1.0 + u_g.vignette * r2);
         }
 
+        // 4. Linear exposure
         rgb = rgb * exp2(u_g.exposure);
 
-        // Exact CIE Y (linear luminance) weights for active working primaries:
-        //   Rec.709 / sRGB : (0.212639, 0.715169,  0.072192)
-        //   S-Gamut3.Cine  : (0.215076, 0.885069, -0.100144)  [B primary y = -0.087]
-        //   S-Gamut3       : (0.270980, 0.786606, -0.057586)  [B primary y = -0.050]
-        var luma_w = vec3<f32>(0.212639, 0.715169, 0.072192);
-        if (u_g.color_mode == 3) {
-            luma_w = vec3<f32>(0.215076, 0.885069, -0.100144);
-        } else if (u_g.color_mode == 5) {
-            luma_w = vec3<f32>(0.270980, 0.786606, -0.057586);
+        // 5. Unbounded EV-domain strictly monotonic Highlights / Shadows (+ Phase 2 Local Tone Mapping)
+        if (abs(u_g.highlights) > 0.001 || abs(u_g.shadows) > 0.001) {
+            let luma = sgamut3_safe_luma(rgb);
+            let eps = 1e-4;
+            let e_pix = log2((luma + eps) / (0.18 + eps));
+            var e_eff = e_pix;
+            if (u_g.local_tone_strength > 0.001) {
+                let e_base = textureSampleLevel(t_base_luma, s_lut, in.uv, 0.0).r;
+                // Anti-halo soft clamp keeps micro-contrast crisp without ringing on hard backlit edges
+                let diff = clamp(e_pix - e_base, -1.5, 1.5);
+                let e_base_safe = e_pix - diff;
+                e_eff = mix(e_pix, e_base_safe, clamp(u_g.local_tone_strength, 0.0, 1.0));
+            }
+            let de = ev_highlights_shadows_delta_ev(e_eff, u_g.highlights, u_g.shadows);
+            rgb = rgb * exp2(de);
         }
-        let luma = max(0.0, dot(rgb, luma_w));
-        let l_perc = clamp(pow(max(luma / (1.0 + luma * 0.25), 1e-7), 0.45), 0.0, 1.0);
-        let w_sh = pow(max(1.0 - smoothstep(0.0, 0.55, l_perc), 1e-7), 1.6);
-        let w_hi = pow(max(smoothstep(0.35, 1.0, l_perc), 1e-7), 1.5);
-        rgb = rgb * exp2(u_g.shadows * 1.6 * w_sh + u_g.highlights * 1.6 * w_hi);
 
+        // 6. Contrast around 18% middle gray (strictly monotonic & C1-continuous for both signs)
         if (abs(u_g.contrast) > 0.001) {
             let c_pow = exp2(u_g.contrast * 0.85);
-            let contrasted = 0.18 * pow(max(rgb, vec3<f32>(1e-6)) / 0.18, vec3<f32>(c_pow));
-            rgb = select(vec3<f32>(0.0), contrasted, rgb > vec3<f32>(1e-7));
+            let pos_rgb = max(rgb, vec3<f32>(0.0));
+            let pow_rgb = 0.18 * pow(max(pos_rgb, vec3<f32>(1e-7)) / 0.18, vec3<f32>(c_pow));
+            var contrasted = pow_rgb;
+            if (u_g.contrast < 0.0) {
+                // Only negative contrast (c_pow < 1) has unbounded slope at 0; smoothstep into linear
+                // is strictly monotonic because pow_rgb > pos_rgb on (0, 0.18).
+                let t_zero = smoothstep(vec3<f32>(0.0), vec3<f32>(1e-4), pos_rgb);
+                contrasted = mix(pos_rgb, pow_rgb, t_zero);
+            }
+            rgb = select(rgb, contrasted, rgb > vec3<f32>(0.0));
         }
 
-        let luma2 = max(0.0, dot(rgb, luma_w));
-        rgb = max(vec3<f32>(0.0), mix(vec3<f32>(luma2), rgb, u_g.saturation));
+        // 7. Wide-gamut saturation
+        let luma2 = sgamut3_safe_luma(rgb);
+        rgb = mix(vec3<f32>(luma2), rgb, u_g.saturation);
+
+        // 8. Convert S-Gamut3 -> target output primaries:
+        // - S-Log3 / S-Gamut3[.Cine]: preserve full wide-gamut saturation
+        // - LinearRaw or Adobe DCP (rolloff bit 2): preserve exact CAM_TO_REC709 matrix passthrough
+        // - Builtin Rec.709 / sRGB: apply ACES RGC-style finite-limit smooth gamut compression
+        let bypass_gamut = (u_g.rolloff & 4) != 0;
+        if (u_g.color_mode == 3) {
+            rgb = max(vec3<f32>(0.0), SGAMUT3_TO_SGAMUT3_CINE * rgb);
+        } else if (u_g.color_mode == 5) {
+            rgb = max(vec3<f32>(0.0), rgb);
+        } else if (u_g.color_mode == 4 || bypass_gamut) {
+            rgb = max(vec3<f32>(0.0), SGAMUT3_TO_REC709 * rgb);
+        } else {
+            rgb = compress_gamut_smooth(SGAMUT3_TO_REC709 * rgb);
+        }
     }
 
     let soft_rolloff = (u_g.rolloff & 1) != 0;

@@ -11,7 +11,7 @@
 
 1. **Firmware Video & RAW Extensions**: Unlocks **5.8K oversampled 4K/HD 50p (~1.22× crop)**, **uncropped full-frame 4K 50p/60p**, **3.5K 3:2 Open Gate**, **S35 4K 3:2 (50p)**, **external USB-C SSD video sRAW (SRAW v3)**, **bad-pixel mapping across all extended formats**, **native custom 3D-LUTs**, and **third-party E-mount lens protocol filter bypass**.
 2. **Cross-Platform Native Desktop Workstation — [SRAW Studio](tools/sraw_studio/README_EN.md)** (Windows / macOS / Linux, Rust + `wgpu`/`egui`): Zero-copy GPU `.SRAW` (SRAW v3) playback, CinemaDNG 1.4 + Gyroflow `.gcsv` virtual mounting (`srawfs`), hybrid temporal/AI denoising, Adobe `.xmp`/`.dcp` color pipeline, lossless trimming, and one-click Live Photo export.
-3. **Native Android USB-C OTG Toolbox (`v0.2`, Recommended On-Camera Tool)**: No PC USB driver setup, no phone root, and no camera Fastboot required. Connect an Android phone directly to the camera with a USB-C cable to handle **high-speed partition backups, updater verifier & signing public-key flashing/restoration, and report version editing** in one app.
+3. **Native Android USB-C OTG Toolbox (`v0.21`, Recommended On-Camera Tool)**: No PC USB driver setup, no phone root, and no camera Fastboot required. Connect an Android phone directly to the camera with a USB-C cable to handle **high-speed partition backups, updater verifier & signing public-key flashing/restoration, and report version editing** in one app.
 
 > **Transparency & Compliance**: This repository **does not distribute** any prebuilt `BODYDATA.DAT` containing Sony proprietary binaries. It publishes only classified JSON patch diffs, full AP/CP main-branch source code, SRAW Studio desktop source code, Android toolbox source/prebuilt APKs, and technical documentation. Users extract their own official Ver. 6.02 firmware and rebuild/package locally offline.
 
@@ -66,7 +66,7 @@ The table below compares theoretical sensor readout times derived from full acti
 
 <img src="assets/sraw-studio-icon.png" alt="SRAW Studio Icon" width="72" align="right" />
 
-Paired with on-camera **USB-C SSD Video sRAW (SRAW v3)** recording, this repository includes the cross-platform native desktop workstation **[SRAW Studio (`v0.1`, `tools/sraw_studio/`, Rust + `wgpu` + `egui`)](tools/sraw_studio/README_EN.md)**, completing the workflow from direct camera capture to NLE editing, gyro stabilization, and Live Photo sharing ([see full UI walkthrough & guide](tools/sraw_studio/README_EN.md#ui-walkthrough)):
+Paired with on-camera **USB-C SSD Video sRAW (SRAW v3)** recording, this repository includes the cross-platform native desktop workstation **[SRAW Studio (`v0.11`, `tools/sraw_studio/`, Rust + `wgpu` + `egui`)](tools/sraw_studio/README_EN.md)**, completing the workflow from direct camera capture to NLE editing, gyro stabilization, and Live Photo sharing ([see full UI walkthrough & guide](tools/sraw_studio/README_EN.md#ui-walkthrough)):
 
 ![SRAW Studio v0.1 live interface: 3504×2336 50p RDC6 playback, DirectML GPU AI denoise A/B split compare, per-frame EXIF HUD, WinFsp CinemaDNG mount, and GPU waveform scope](assets/sraw-studio-ui-demo.jpg)
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ## Recommended Flashing Tool: Android USB-C OTG Toolbox
 
-Instead of configuring PC USB drivers or repeatedly entering Fastboot, this repository's native Android app **[A7IV USB Toolbox (`v0.2`)](tools/a7iv_android_tool/README_EN.md)** is the **recommended on-camera flashing and maintenance tool**—no phone root and no camera Fastboot required. A single reliable USB-C to USB-C cable handles all on-camera preparation:
+Instead of configuring PC USB drivers or repeatedly entering Fastboot, this repository's native Android app **[A7IV USB Toolbox (`v0.21`)](tools/a7iv_android_tool/README_EN.md)** is the **recommended on-camera flashing and maintenance tool**—no phone root and no camera Fastboot required. A single reliable USB-C to USB-C cable handles all on-camera preparation:
 
 - **How to Get It**:
   - **Direct Install (Recommended)**: Download the prebuilt test APK from **[GitHub Releases](https://github.com/xcsilent/a7iv-video-extensions/releases)**.

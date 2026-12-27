@@ -485,6 +485,8 @@ impl SrawPlayerApp {
                                         self.params.contrast = 0.0;
                                         self.params.highlights = 0.0;
                                         self.params.shadows = 0.0;
+                                        self.params.local_tone_strength = 0.65;
+                                        self.params.highlight_recovery = true;
                                         self.params.temp = 0.0;
                                         self.params.tint = 0.0;
                                         self.params.saturation = 1.0;
@@ -531,6 +533,15 @@ impl SrawPlayerApp {
                                 );
                                 pro_slider(
                                     ui,
+                                    "局部色调 (Local Tone)",
+                                    &mut self.params.local_tone_strength,
+                                    0.0..=1.0,
+                                    0.65,
+                                    "",
+                                    true,
+                                );
+                                pro_slider(
+                                    ui,
                                     "色温 (Temp)",
                                     &mut self.params.temp,
                                     -2.0..=2.0,
@@ -556,6 +567,14 @@ impl SrawPlayerApp {
                                     "",
                                     true,
                                 );
+                                ui.add_space(2.0);
+                                ui.checkbox(
+                                    &mut self.params.highlight_recovery,
+                                    egui::RichText::new("高光削波重建 (Highlight Recovery)")
+                                        .size(11.0)
+                                        .color(TEXT_SECONDARY),
+                                )
+                                .on_hover_text("在传感器 RAW 域平滑重建单通道饱和高光，避免拉低高光时出现品红/死灰块");
                             });
 
                             ui.add_space(8.0);

@@ -153,6 +153,8 @@ impl ClipSidecar {
   \"contrast\": {:.4},\n\
   \"highlights\": {:.4},\n\
   \"shadows\": {:.4},\n\
+  \"local_tone_strength\": {:.4},\n\
+  \"highlight_recovery\": {},\n\
   \"temp\": {:.4},\n\
   \"tint\": {:.4},\n\
   \"saturation\": {:.4},\n\
@@ -189,6 +191,8 @@ impl ClipSidecar {
             finite(g.contrast, 0.0),
             finite(g.highlights, 0.0),
             finite(g.shadows, 0.0),
+            finite(g.local_tone_strength, 0.65),
+            g.highlight_recovery,
             finite(g.temp, 0.0),
             finite(g.tint, 0.0),
             finite(g.saturation, 1.0),
@@ -297,6 +301,12 @@ impl ClipSidecar {
                         sc.grading.shadows = x;
                     }
                 }
+                "local_tone_strength" => {
+                    if let Some(x) = parse_finite_clamped(v, 0.0, 1.0) {
+                        sc.grading.local_tone_strength = x;
+                    }
+                }
+                "highlight_recovery" => sc.grading.highlight_recovery = v == "true",
                 "temp" => {
                     if let Some(x) = parse_finite_clamped(v, -2.0, 2.0) {
                         sc.grading.temp = x;
