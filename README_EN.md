@@ -21,7 +21,7 @@
 
 ## Unlocked Features & Mode Selection
 
-Compare unlocked recording modes by **TV standard requirement, crop factor, and theoretical rolling shutter (readout time)** alongside stock and open-source baselines:
+Below is a quick picker of unlocked recording modes by **TV standard requirement, crop factor, and theoretical rolling shutter (readout time)**, together with stock and community open-source references:
 
 | Recording Mode | Standard & Frame Rate | Crop & Output Spec | Theoretical Readout | Best For & Guide |
 | --- | --- | --- | ---: | --- |
