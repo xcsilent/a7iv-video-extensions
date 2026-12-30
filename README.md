@@ -60,13 +60,16 @@
 
 </details>
 
-**同步解锁的六项机身基础增强：**
-- **7 档扩展格式菜单、坏点校正与退档防跳变**：覆盖全部 **7 档扩展格式**（含 5.8K `0x0882` 1:1 裁剪、`0x5002` / `0x5220` 2×2 保相位投影及 `0x0822`/`0x0823` S35 3:2 静态坏点表），自动映射本机出厂与用户坏点表消除暗部亮点，并修复退出扩展格式切回 HD / 24p–30p 时的瞬态 `1.5×` 视野跳变（[扩展格式总览](features/extended-format.md) · [坏点实测与映射](features/bad-pixels.md)）。
-- **Cine EI / Cine EI Quick（双原生 ISO 800 / 3200）**：解锁「Log 拍摄」完整菜单（`关 / 灵活 ISO / Cine EI Quick / Cine EI`），支持手动或按阈值自动切换 `800 / 3200` 基础 ISO，通过硬件 `VFX MLUT EIGAIN` 实现 `< 1 ms` 实时监看补偿而不改变录制 MP4 的物理基础 ISO 噪点与宽容度，退出与 MP4 回放自动恢复 `1.0×` 中性增益；已完成 4K60 / 5.8K / 3.2K 100p 冷启动与 WBI 热唤醒实机验证。
-- **创意外观+（Creative Look+，`.clk` v1）**：支持照片与视频通用的自定义 `.clk` 风格文件，放入 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描这两条路径）即可在快捷入口、Main1 与 Fn 菜单（照片/视频双用图标 `U+E662`）直接调用，可与 **[A7 IV Color & AF Lab](site/README.md)** 配套使用。
-- **自定义对焦识别模型（Custom AF，`.afm` / `AFM1 v1`）**：基于 SA07 片上神经网络硬件的插件化识别模型框架，支持 **`AED2`（四文件双字典 + 双 `s2f` 主力宿主）**与 **`BED`（双文件单字典轻量宿主）**共存及无撕裂热重载；将单文件 `*.afm`（上限 `1.5 MiB`，内置权重、`70×60` 图标与多语言说明）拷入 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`** 导入机身持久库（上限 **16 套**）后，直接融入原厂「脸/眼摄体检测」、Fn 菜单与自定义键列表，拔卡冷重启自动恢复。已完成 `SA_AED2 v3` 双字典与 `SA_BED` 轻量汽车识别模型的全量 `int64` 零饱和门禁与 α7 IV 实机锁框验真。
-- **原生自定义 3D-LUT**：支持导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、回放内嵌 LUT 与原厂「显示 LUT」开关对齐、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐（[LUT 导入与直出指南](features/custom-lut.md)）。
-- **副厂镜头对焦协议解限**：默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤（[离线回归验证](src/cp/tests/test_cp_lens_unfiltered.py)）。
+**同步解锁的机身扩展功能：**
+
+| 新增功能 | 核心能力与支持规格 | 详细说明 |
+| --- | --- | --- |
+| **Cine EI / Cine EI Quick** | 解锁完整「Log 拍摄」菜单（`关 / 灵活 ISO / Cine EI Quick / Cine EI`），支持 `800 / 3200` 双原生基础 ISO 与 `< 1 ms` 硬件 `VFX MLUT EIGAIN` 实时监看补偿，不改变录制 MP4 物理基础 ISO 噪点与宽容度 | — |
+| **创意外观+（`.clk` v1）** | 照片与视频通用的自定义 `.clk` 风格，融入快捷入口、Main1 与 Fn 菜单（图标 `U+E662`）；支持 SD 卡 `/PRIVATE/SONY/PRO/CLK/` 与 CFA 卡 `/SONY/PRO/CLK/` | [A7 IV Color & AF Lab](site/README.md) |
+| **自定义对焦模型（`.afm`）** | 基于 SA07 片上神经网络的 `AED2`（四文件双字典）/ `BED`（双文件轻量）双宿主插件，支持上限 16 套机身持久库并直接融入原厂「脸/眼摄体检测」列表（SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`） | [A7 IV Color & AF Lab](site/README.md) |
+| **原生自定义 3D-LUT** | 导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，支持 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐 | [LUT 指南](features/custom-lut.md) |
+| **副厂镜头对焦协议解限** | 解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线验证](src/cp/tests/test_cp_lens_unfiltered.py) |
+| **副厂电池认证解限** | 解除机身单电池与竖拍手柄双槽位的副厂电池软认证弹窗与电量隐藏限制，完整保留内核 `upm.ko` 底层硬件安全保护 | — |
 
 ---
 

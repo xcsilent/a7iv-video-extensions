@@ -60,13 +60,16 @@ Compare unlocked recording modes by **TV standard requirement, crop factor, and 
 
 </details>
 
-**Six Additional Camera-Wide Enhancements:**
-- **7-Format Extended Menu, Bad-Pixel Mapping & Exit FOV Guard**: Covers all **7 extended formats** (including 5.8K `0x0882` 1:1 crop, `0x5002` / `0x5220` 2×2 phase-preserving projection, and S35 3:2 `0x0822`/`0x0823` static defect tables), automatically mapping per-body factory and user defect tables to eliminate dark-frame hot pixels and preventing the transient `1.5×` FOV jump when exiting back to HD / 24p–30p ([Extended Format Overview](features/en/extended-format.md) · [Dark-Frame Tests & Mapping](features/en/bad-pixels.md)).
-- **Cine EI / Cine EI Quick (Dual Base ISO 800 / 3200)**: Unlocks the full `Log Shooting` menu (`Off / Flexible ISO / Cine EI Quick / Cine EI`) with manual or threshold-switched `800 / 3200` Base ISO and `< 1 ms` live hardware `VFX MLUT EIGAIN` monitoring compensation without altering recorded MP4 physical base-ISO noise or dynamic range; automatically restores neutral `1.0×` gain on exit and MP4 playback. Real-device verified across 4K60, 5.8K, and 3.2K 100p across cold boot and WBI warm resume.
-- **Creative Look+ (`.clk` v1)**: Adds still + movie custom `.clk` look support from **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFexpress Type A (CFA) `/SONY/PRO/CLK/`** (ASCII filenames recommended; both slots scan both paths automatically), integrated into quick-access, Main1, and Fn menus (Still+Movie icon `U+E662`) and paired with **[A7 IV Color & AF Lab](site/README.md)**.
-- **Custom AF Subject Models (`.afm` / `AFM1 v1`)**: Plugin-based subject-recognition framework running on the α7 IV's on-chip SA07 neural hardware, supporting **`AED2` (4-file dual-dictionary + dual `s2f` primary host)** and **`BED` (2-file single-dictionary lightweight host)** coexistence with tear-free hot reload. Copy single-file `*.afm` containers (up to `1.5 MiB`, bundling weights, `70×60` icons, and multilingual labels) to **SD `/PRIVATE/SONY/PRO/AF/`** or **CFA `/SONY/PRO/AF/`** and import into the camera's persistent library (up to **16 slots**)—models merge directly into the native Subject Detection list, Fn menu, and custom keys, surviving card removal and cold reboots. Both `SA_AED2 v3` dual-dictionary and `SA_BED` lightweight Car AF models passed bit-exact `int64` zero-saturation verification and on-camera tracking validation.
-- **Native Custom 3D-LUTs**: Imports `.cube` files (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring split, MP4 embedded LUTs, playback embedded LUT aligned with the stock Display LUT toggle, PPLUT baked output, custom-key switching, and Base ISO 800 alignment ([Custom LUT Guide](features/en/custom-lut.md)).
-- **Third-Party E-Mount Lens Protocol Bypass**: Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) by default ([Offline Regression Test](src/cp/tests/test_cp_lens_unfiltered.py)).
+**Additional Unlocked Camera Features:**
+
+| Feature | Capabilities & Specs | Reference |
+| --- | --- | --- |
+| **Cine EI / Cine EI Quick** | Unlocks the full `Log Shooting` menu (`Off / Flexible ISO / Cine EI Quick / Cine EI`) with Dual Base ISO `800 / 3200` and `< 1 ms` live hardware `VFX MLUT EIGAIN` monitoring compensation without altering recorded MP4 physical base-ISO noise or dynamic range | — |
+| **Creative Look+ (`.clk` v1)** | Still + movie custom `.clk` looks integrated into quick-access, Main1, and Fn menus (icon `U+E662`); supports SD `/PRIVATE/SONY/PRO/CLK/` and CFA `/SONY/PRO/CLK/` | [A7 IV Color & AF Lab](site/README.md) |
+| **Custom AF Models (`.afm`)** | On-chip SA07 neural AF plugin supporting `AED2` (4-file dual-dictionary) & `BED` (2-file lightweight) dual hosts, up to 16 persistent slots merged directly into Sony's native Subject Detection list (SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`) | [A7 IV Color & AF Lab](site/README.md) |
+| **Native Custom 3D-LUTs** | Imports `.cube` (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring, MP4 embedded LUTs, baked PPLUT output, custom-key toggling, and Base ISO 800 alignment | [LUT Guide](features/en/custom-lut.md) |
+| **Third-Party Lens AF Bypass** | Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) | [Offline Test](src/cp/tests/test_cp_lens_unfiltered.py) |
+| **Third-Party Battery Bypass** | Removes soft-certification warnings and battery-percentage hiding for single-body and vertical-grip dual-battery slots while keeping all kernel `upm.ko` hardware safety protections intact | — |
 
 ---
 
