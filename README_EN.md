@@ -137,7 +137,7 @@ Paired with on-camera **USB-C SSD Video sRAW (SRAW v3)** recording, **[SRAW Stud
 
 ## Online Look & Model Library: A7 IV Color & AF Lab
 
-Paired with on-camera **Creative Look+ (`.clk`)** and **Custom 3D-LUTs (`.cube`)**, this repository includes the pure-static GitHub Pages web app **[A7 IV Color & AF Lab](site/README.md)** under `site/` (auto-deployed via `.github/workflows/deploy-pages.yml`):
+Paired with on-camera **Creative Look+ (`.clk`)** and **Custom 3D-LUTs (`.cube`)**, this project provides the live **[A7 IV Color & AF Lab](site/README.md)** web app (pure static site with 100% client-side local conversion):
 
 - **Curated Creative Look+ (`.clk`) Gallery**: Includes **10 author-converted official Fujifilm F-Log2 film simulations**, **166 looks by Hearts-Ace (`#m4`)**, and **32 looks by Erlla (M4 Color Lab)**. Copy downloaded `.clk` files to **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFexpress Type A (CFA) `/SONY/PRO/CLK/`** for still and movie use.
 - **1:1 Paired Video `.cube` LUTs**: Ships matching 17³ `S-Log3 / S-Gamut3.Cine → Rec.709` video LUTs (**SD `/PRIVATE/SONY/PRO/LUT/`** or **CFA `/SONY/PRO/LUT/`**) so your S-Log3 monitoring and baked video output stay color-matched with your still `.clk` looks.

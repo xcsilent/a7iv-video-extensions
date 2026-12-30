@@ -36,12 +36,6 @@ python -m http.server 8080 -d a7iv-video-extensions/site
 
 随后在浏览器打开 `http://localhost:8080/`。
 
-## GitHub Pages 部署
-
-仓库已内置 `.github/workflows/deploy-pages.yml`：
-1. 在 GitHub 仓库进入 **Settings → Pages → Build and deployment**，将 **Source** 设为 **GitHub Actions**。
-2. 推送 `site/` 目录变更至 `main` 分支后自动部署。
-
 ## 上游色彩来源与致谢
 
 > **说明**：本项目的 `.clk` 插件与转换器与 Hearts-Ace、Erlla 仓库采用不同的架构与实现，转换器结合公开仓库的色彩配方格式提供兼容转换。感谢两位作者公开分享色彩格式资料与社区滤镜。

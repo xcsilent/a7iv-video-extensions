@@ -137,7 +137,7 @@
 
 ## 在线滤镜模型库：A7 IV Color & AF Lab
 
-配合机内 **创意外观+（`.clk`）** 与 **自定义 3D-LUT（`.cube`）**，本仓库在 `site/` 目录内置纯静态 GitHub Pages Web 应用 **[A7 IV Color & AF Lab](site/README.md)**（由 `.github/workflows/deploy-pages.yml` 自动部署，支持浏览器本地离线运行）：
+配合机内 **创意外观+（`.clk`）** 与 **自定义 3D-LUT（`.cube`）**，本项目提供可直接在线访问的 **[A7 IV Color & AF Lab](site/README.md)**（纯静态页面，转换全程在浏览器本地离线运行）：
 
 - **创意外观+（`.clk`）精选滤镜库**：收录 **10 套作者转换的官方富士 F-Log2 胶片模拟**、**Hearts-Ace（`#m4`）166 套**与 **Erlla（M4 Color Lab）32 套**创意外观；拷入 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`** 即可机内照片/视频通用加载。
 - **1:1 配套视频 `.cube` LUT**：为滤镜库同步提供 17³ `S-Log3 / S-Gamut3.Cine → Rec.709` 视频监看与直出 LUT；拷入 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡 `/SONY/PRO/LUT/`** 即可在「管理用户 LUT」导入，打通静态照片 `.clk` 与 S-Log3 视频色彩统一。
