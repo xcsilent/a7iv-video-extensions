@@ -17,12 +17,6 @@
 > - **自定义对焦识别模型库（`.afm` / `AFM1 v1`）**：支持 `AED2`（四文件双字典主力）与 `BED`（双文件轻量）双宿主共存、机身持久库上限 16 套，导入后直接融入原厂「脸/眼摄体检测」列表（含汽车/火车、飞机、昆虫等方向）。
 > - **存储卡导入路径速查**：`.clk` 放 **SD `/PRIVATE/SONY/PRO/CLK/`** · **CFA `/SONY/PRO/CLK/`**；`.cube` LUT 放 **SD `/PRIVATE/SONY/PRO/LUT/`** · **CFA `/SONY/PRO/LUT/`**；`.afm` 对焦模型放 **SD `/PRIVATE/SONY/PRO/AF/`** · **CFA `/SONY/PRO/AF/`**。
 
-| 视野对比：3.5K 全画幅 vs 5.8K 超采样（1.22× 裁切） | 锐度细节对比：3.5K 全画幅 vs 5.8K 超采样 50p |
-| :---: | :---: |
-| ![3.5K 全画幅与 5.8K 1.22x 视野对比](assets/3k5-vs-5k8-fov-comparison.jpg) | ![3.5K 与 5.8K 超采样细节锐度对比](assets/3k5-vs-5k8-detail-comparison.png) |
-
-*以上为实机拍摄对比，更多画质与噪点测试见 [5.8K 超采样指南](features/5k8-oversampled.md)。*
-
 ---
 
 ## 解锁功能与模式选型

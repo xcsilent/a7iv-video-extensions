@@ -17,12 +17,6 @@
 > - **Custom AF Subject Model Library (`.afm` / `AFM1 v1`)**: Supports `AED2` (4-file dual-dictionary primary) and `BED` (2-file lightweight) dual-host coexistence with up to 16 persistent slots in camera, merging directly into Sony's native Subject Detection list (cars/trains, airplanes, insects, and custom targets).
 > - **Card Import Path Quick Reference**: `.clk` → **SD `/PRIVATE/SONY/PRO/CLK/`** · **CFA `/SONY/PRO/CLK/`**; `.cube` LUT → **SD `/PRIVATE/SONY/PRO/LUT/`** · **CFA `/SONY/PRO/LUT/`**; `.afm` AF models → **SD `/PRIVATE/SONY/PRO/AF/`** · **CFA `/SONY/PRO/AF/`**.
 
-| Field of View: 3.5K Full-Frame vs 5.8K Oversampled (1.22× Crop) | Detail & Sharpness: 3.5K Full-Frame vs 5.8K Oversampled 50p |
-| :---: | :---: |
-| ![3.5K Full-Frame vs 5.8K 1.22x FOV comparison](assets/3k5-vs-5k8-fov-comparison.jpg) | ![3.5K vs 5.8K oversampled detail comparison](assets/3k5-vs-5k8-detail-comparison.png) |
-
-*Real-camera comparison frames above; see the [5.8K Oversampled Guide](features/en/5k8-oversampled.md) for full sharpness and noise tests.*
-
 ---
 
 ## Unlocked Features & Mode Selection
