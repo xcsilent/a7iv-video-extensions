@@ -56,7 +56,7 @@ k60_full_format_copy:
     movne r5,#0
     and r6,r5,#15
     sub r6,r6,#2
-    cmp r6,#6
+    cmp r6,#7
     it hi
     movhi r5,#0
     dmb ish
@@ -113,7 +113,7 @@ profile_wh k60_profile_prepared_wh,r11,0x80
 profile_wh k60_profile_rc_wh,r6,0x88
 
 /* 0x631A90 (BL 0x63214E): pure-CP LCD 3:2 / 16:9 auto-aspect for 3.5K OG LV & PB.
- * Live across 0x63214E: R4..R8, R10, R11, SP0%8==0, H=u32[SP0+0x70], D=R8, Sub=R10. */
+ * Live across 0x63214E: R4..R8, R10, R11, SP0%8==0, H=u32[SP0+0x70], dev=u32[SP0+0x60], Sub=R10. */
 .global k60_lcd_aspect_hook
 .type k60_lcd_aspect_hook,%function
 .thumb_func
@@ -123,7 +123,7 @@ k60_lcd_aspect_hook:
     ldr r12,=0x63214f
     blx r12
     mov r0,r4
-    mov r1,r8
+    ldr r1,[sp,#0x68]
     mov r2,r10
     bl k60_lcd_aspect_update
     pop {r4,pc}

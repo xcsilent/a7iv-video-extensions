@@ -78,35 +78,15 @@ static void store_resolve_apis(void) {
     pthread_mutex_unlock(&g_int_mu);
 }
 
-static void store_load_host_state(const rawrec_host_ctx_t *host) {
-    if (!host) return;
+static void store_init_state(void) {
     pthread_mutex_lock(&g_int_mu);
     for (int s = 0; s < 2; ++s) {
-        g_slot_measured_mbs[s] = host->slot_measured_mbs[s];
-        g_slot_mounted[s]      = host->slot_mounted[s];
-        g_slot_mount_ns[s]     = host->slot_mount_ns[s];
-        g_last_raw_num[s]      = host->last_raw_num[s];
+        g_slot_measured_mbs[s] = -1.0;
+        g_slot_mounted[s]      = 0;
+        g_slot_mount_ns[s]     = 0ULL;
+        g_last_raw_num[s]      = 0U;
     }
-    g_cached_drives_mask = host->cached_drives_mask;
-    pthread_mutex_unlock(&g_int_mu);
-}
-
-static void store_save_host_state(rawrec_host_ctx_t *host) {
-    if (!host) return;
-    pthread_mutex_lock(&g_int_mu);
-    for (int s = 0; s < 2; ++s) {
-        host->slot_measured_mbs[s] = g_slot_measured_mbs[s];
-        host->slot_mounted[s]      = g_slot_mounted[s];
-        host->slot_mount_ns[s]     = g_slot_mount_ns[s];
-        host->last_raw_num[s]      = g_last_raw_num[s];
-    }
-    host->cached_drives_mask = g_cached_drives_mask;
-    pthread_mutex_unlock(&g_int_mu);
-}
-
-static void store_shutdown(void) {
-    pthread_mutex_lock(&g_int_mu);
-    if (g_api.dl_fsys) { dlclose(g_api.dl_fsys); g_api.dl_fsys = NULL; }
+    g_cached_drives_mask = 0U;
     pthread_mutex_unlock(&g_int_mu);
 }
 

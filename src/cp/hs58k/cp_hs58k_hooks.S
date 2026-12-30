@@ -19,6 +19,10 @@ k58_main_descriptor_bridge:
     cmp r2,#1
     it ls
     movls.w r1,#0x821
+    movw r2,#0x5220
+    cmp r1,r2
+    it eq
+    moveq.w r1,#0x5002
     movw r2,#0x5020
     ldr pc,=0x25598f
 .size k58_main_descriptor_bridge,.-k58_main_descriptor_bridge
@@ -36,6 +40,10 @@ k58_defaults_bridge:
     cmp r1,#1
     it ls
     movls.w r0,#0x821
+    movw r1,#0x5220
+    cmp r0,r1
+    it eq
+    moveq.w r0,#0x5002
     movw r1,#0x5020
     ldr pc,=0x2562e9
 .size k58_defaults_bridge,.-k58_defaults_bridge
@@ -53,6 +61,9 @@ k58_log_index_bridge:
     cmp r1,#1
     it ls
     movls r0,#23
+    cmp r0,#33
+    it eq
+    moveq r0,#5
     ldr r1,=0x104c6b0
     ldr pc,=0x89b9f3
 .size k58_log_index_bridge,.-k58_log_index_bridge
@@ -71,6 +82,9 @@ k58_zaf_table_bridge:
     subs r2,r1,r2
     cmp r2,#1
     bls 1f
+    movw r2,#0x5220
+    cmp r1,r2
+    beq 1f
     movw r2,#0x501f
     ldr pc,=0x255feb
 1:  ldrb r2,[r0,#8]
@@ -98,6 +112,10 @@ k58_zaf_table_bridge:
     cmp.w r12,#1
     it ls
     movls.w r0,#0x821
+    movw r12,#0x5220
+    cmp r0,r12
+    it eq
+    moveq.w r0,#0x5002
     push {r4-r7,lr}
     add r7,sp,#12
     ldr pc,=\continuation
@@ -219,6 +237,32 @@ k58_zpd_scale_bridge:
     pop {r4,r5,r7,pc}
 1:  b.w k58_zpd_scale_cont
 .size k58_zpd_scale_bridge,.-k58_zpd_scale_bridge
+
+/* ImagerCtrl vtable[+0xFC] (0xC9831C -> stock 0x89ACCC): prevent OOB reads on
+ * 30-entry ROM seamless-group table 0xFB401C for custom indices 30..33
+ * (idx 31 0x0822 & idx 33 0x5220 both read OOB 0 -> false seamless switch -> freeze). */
+.global k58_seamless_group_bridge
+.type k58_seamless_group_bridge,%function
+.thumb_func
+k58_seamless_group_bridge:
+    ldrb r1,[r1]
+    ldrb r2,[r2]
+    cmp r1,r2
+    beq 1f
+    cmp r1,#30
+    bhs 2f
+    cmp r2,#30
+    bhs 2f
+    ldr r0,=0x00fb401c
+    ldr r1,[r0,r1,lsl #2]
+    ldr r2,[r0,r2,lsl #2]
+    cmp r1,r2
+    beq 1f
+2:  movs r0,#1
+    bx lr
+1:  movs r0,#0
+    bx lr
+.size k58_seamless_group_bridge,.-k58_seamless_group_bridge
 .ltorg
 
 .section .text.k58_hooks,"ax",%progbits
@@ -240,4 +284,26 @@ k58_slvsec_policy_bridge:
     ldr pc,=0x3459c1
 1:  ldr pc,=0x3459e9
 .size k58_slvsec_policy_bridge,.-k58_slvsec_policy_bridge
+
+/* 0x5220 (3.2K 100p) LMB/CutOut metadata enable at cp_UpdateLmbEnableFlags+0x8A (0x476066).
+ * Stock firmware sets a6[1]=1 for internal_frequency 5/6 (100p/200p), disabling
+ * tc_collo_notify_lmb, CutOut valid bits, distortion mesh and MDT_OPEN.
+ * Clear a6[1]=0 strictly when active1_mode (0x011D0D28) == 0x5220; all other modes
+ * (including stock FHD 100p 0x0AE0) stay untouched. Uses non-linking B because LR holds v7. */
+.global k58_lmb_100p_bridge
+.type k58_lmb_100p_bridge,%function
+.thumb_func
+k58_lmb_100p_bridge:
+    cbz r1,1f
+    push {r2,r4}
+    ldr r4,=0x011d0d28
+    ldr r4,[r4]
+    movw r2,#0x5220
+    cmp r4,r2
+    it eq
+    moveq r1,#0
+    pop {r2,r4}
+1:  strb.w r1,[r12,#1]
+    ldr pc,=0x47606b
+.size k58_lmb_100p_bridge,.-k58_lmb_100p_bridge
 .ltorg

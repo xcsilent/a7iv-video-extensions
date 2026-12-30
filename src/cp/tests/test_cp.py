@@ -54,6 +54,7 @@ def load_cp_uc(cp_dir: Path):
     mu.mem_map(0x01FF0000, 0x00010000)  # MLUT_LOOKS_TBL 0x01FFCC28
     mu.mem_map(0x02000000, 0x00080000)  # Heap + Stack + UIPC fixtures
     mu.mem_map(0xF4000000, 0x00700000)  # VFX/MLUT MMIO
+    mu.mem_map(0xF5410000, 0x00010000)  # CRG VFX clock/reset enable register (0xF5410828)
 
     stream_va = int(meta['stream_va'], 16)
     stream_st = int(meta['stream_storage'], 16)
@@ -89,6 +90,7 @@ def verify_hs4k_core(cp_dir: Path) -> dict:
 
     args = [C, 11, 22, 0, 0, 0, 0, 0, 0, 0, MODE_PLAN]
     stock_calls, accepted, copy_changed = [], [], [False]
+    dmm_stream = {'buf': None}
     trace_checks = meta.get('cp_event_trace')
     trace_clock = [0]
     trace_calls = []
@@ -132,7 +134,14 @@ def verify_hs4k_core(cp_dir: Path) -> dict:
             if copy_changed[0]:
                 put32(desired, get32(desired) + 4)
             ret(dst)
-        elif addr == 0xAFC57E:  # native PFR row reader stub
+        elif addr == 0xAFC57E:  # native PFR/DMM row reader stub (supports file-backed DMMCFG stream)
+            assert (uc.reg_read(UC_ARM_REG_SP) & 7) == 0, f'P1-1: SP must be 8-byte aligned at 0xAFC57E, got {uc.reg_read(UC_ARM_REG_SP):#x}'
+            if dmm_stream['buf'] is not None:
+                off = get32(0x1472ADC)
+                n = uc.reg_read(UC_ARM_REG_R1)
+                dst = uc.reg_read(UC_ARM_REG_R0)
+                uc.mem_write(dst, dmm_stream['buf'][off:off + n])
+                put32(0x1472ADC, off + n)
             ret(0)
         elif trace_checks and addr == 0xACDFEE:  # substitute only the counter source
             trace_clock[0] += 1
@@ -296,6 +305,36 @@ def verify_hs4k_core(cp_dir: Path) -> dict:
     mu.mem_write(pfr_tbl, struct.pack('<10I', 0, 7, 1578, 0x25B480, 271, 0, 7, 1578, 0x25B480, 271))
     assert call(syms['k60_pfr_read_group_row'], [pfr_tbl + 20]) == 0
     assert get32(pfr_tbl + 12) == 0x303600 and get32(pfr_tbl + 32) == 0x303600
+    # Verify Group 0x2e (unit 1274 / ext 0x689) resize: 22 x 0x32A000 -> 14 x 0x700000 + exact stream sync
+    dmm_path = ROOT / 'build/official/extracted/nflasha8/DMMCFG.BIN'
+    if dmm_path.exists():
+        dmm_stream['buf'] = dmm_path.read_bytes()
+        # Seed Group 0x2e header in RAM so mode[0] 1 -> 2 bump is also verified
+        put32(0x01D9C428 + 12, 0x2E)
+        mu.mem_write(0x01D9C428 + 16, b'\x01')
+        put32(0x1472ADC, 0x431C)
+        rows_out = []
+        dst_cur = pfr_tbl
+        while True:
+            assert call(syms['k60_pfr_read_group_row'], [dst_cur, 20]) == 0
+            row = struct.unpack('<5I', mu.mem_read(dst_cur, 20))
+            rows_out.append(row)
+            dst_cur += 20
+            if row[2] == 0xFFFFFFFF:
+                break
+            assert len(rows_out) <= 24
+        assert len(rows_out) == 15, len(rows_out)  # 14 entries + 1 terminator
+        assert all(r == (0, 7, 0x689, 0x700000, 0x10F) for r in rows_out[:14]), rows_out[:14]
+        assert rows_out[14] == (0, 4, 0xFFFFFFFF, 0xFFFFFFFF, 0x10F), rows_out[14]
+        assert get32(0x1472ADC) == 0x44E8, hex(get32(0x1472ADC))  # exact start of Group 0x2f
+        assert mu.mem_read(0x01D9C428 + 16, 1)[0] == 2  # Group 0x2e bumped to 2 slabs (28 slots)
+        # Verify Group 0x32 (0x46DC) 3.16 MiB ext 0x689 fallback is skipped to terminator (0x4704)
+        put32(0x1472ADC, 0x46DC)
+        assert call(syms['k60_pfr_read_group_row'], [pfr_tbl, 20]) == 0
+        row32 = struct.unpack('<5I', mu.mem_read(pfr_tbl, 20))
+        assert row32 == (0, 4, 0xFFFFFFFF, 0xFFFFFFFF, 0x10F), row32
+        assert get32(0x1472ADC) == 0x4704, hex(get32(0x1472ADC))
+        dmm_stream['buf'] = None
     cases.append('pfr_extent_sizing_verified')
 
     # Verify k60_calcrc_aspect_r3 (0x445DE6) & k60_calcrc_aspect_r0 (0x445E72)
@@ -600,9 +639,11 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
         0x004CBCE0: 'uipc_send', 0x004CC4A8: 'uipc_free', 0x00549F50: 'lock_mtx',
         0x00549908: 'unlock_mtx', 0x00A64B04: 'sub_A64B04', 0x00458D68: 'get_lookname',
         0x00A93DEE: 'sub_A93DEE', 0x00A929FE: 'sub_A929FE', 0x00A939E0: 'sub_A939E0',
+        0x00A97D2C: 'sub_A97D2C', 0x00A93996: 'sub_A93996',
         0x0049BE94: 'build_config_chain', 0x00A64CA8: 'run_config_chain', 0x00458CFC: 'lut_callback',
         0x0064A3F6: 'vef_lut_callback', 0x0056DED8: 'cache_clean',
     }
+    sub_a939e0_bits = []
 
     def hook(uc, addr, size, _):
         nm = INTERCEPTS.get(addr)
@@ -654,6 +695,10 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
             ret = 0 if r1 == 11 else (1 if r1 == 0 else (6 if (r1 == 10 and r0 == 1) else 8))
         elif nm == 'lock_mtx':
             ret = lock_result & 0xFFFFFFFF
+        elif nm == 'sub_A939E0':
+            b21 = struct.unpack('<I', uc.mem_read(r0 + 0x54, 4))[0]
+            b28 = struct.unpack('<I', uc.mem_read(r0 + 0x68, 4))[0]
+            sub_a939e0_bits.append((r1, b21, b28))
         uc.reg_write(UC_ARM_REG_R0, ret)
         uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
@@ -713,8 +758,9 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
     assert run_t(0xA94A7E, r0=LUT_INFO, r1=8, r2=0x00458CFD, r3=H_PTR) != 0
     assert not uipc_msgs
 
-    # 4. EI Gain (including ISO 102400 regression and +0x31C upper clip 0x7FFF per MLUT_EIGAIN_REG_THRU 0xFD849C)
+    # 4. EI Gain (including ISO 102400 regression, nearest rounding 320/800->205, and +0x31C=0x7FFF)
     for ei, base, exp_g, exp_s in (
+        (320, 800, 205, 3),
         (800, 800, 0x200, 3),
         (3200, 800, 0x800, 3),
         (12800, 800, 0x1000, 4),
@@ -737,6 +783,11 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
     run_t(syms['k60_mlut_preserve_e8e_bridge'], r0=S612, r1=0)
     assert struct.unpack('<I', mu.mem_read(S612 + 0x54, 4))[0] == 1
     assert struct.unpack('<I', mu.mem_read(S612 + 0x68, 4))[0] == 1
+    # 5b. 0x4B604E VEF warm-off hook preserves active bit21/bit28 on ch=0 without touching cold ch=2
+    sub_a939e0_bits.clear()
+    run_t(syms['k60_mlut_vef_off_bridge'], r0=0)
+    run_t(syms['k60_mlut_vef_off_bridge'], r0=2)
+    assert sub_a939e0_bits == [(0, 1, 1), (2, 0, 0)], f'unexpected VEF warm-off bits: {sub_a939e0_bits}'
 
     # 6. AP->CP 'LUT1' UIPC receiver + VSYNC-synchronized k60_mlut_frame_apply gating!
     G = 0x010FE5D0
@@ -985,9 +1036,194 @@ def verify_mlut_unicorn(cp_dir: Path) -> list[str]:
     assert struct.unpack('<I', mu.mem_read(VEF_MASK_VA, 4))[0] == 0
     assert len(uipc_msgs) == 1 and uipc_msgs[0][:4] == (0, 3, 5, 0x00458CFD)
 
+    # 6f. Per-channel MLUT tile (W, H) MMIO write cache at 0x01567FB0..0x01567FBF:
+    # steady-state frames with unchanged (W, H) must skip 2x per-frame MMIO write + readback + dsb sy.
+    WH_CACHE_VA = 0x01567FB0
+    mu.mem_write(WH_CACHE_VA, bytes(16))
+    mu.mem_write(0x01451B0C, struct.pack('<I', 2))      # MLUT_FW_STATE = 2 (ready)
+    mu.mem_write(0x01451B10, struct.pack('<I', 8))      # MLUT_FW_LOOK = 8 (SL3SG3C_TO_USER_CUSTOM709)
+    mu.mem_write(0x01451B20, struct.pack('<I', g_tag))  # MLUT_FW_TAG = g_tag
+    mu.mem_write(0x01464600, struct.pack('<I', 0x13E00019))
+    mu.mem_write(0x014F727E, b'\x00')
+    mu.mem_write(G + 0xB94, struct.pack('<I', 10))      # User LUT
+    mu.mem_write(G + 0xB98, struct.pack('<I', 0))       # Mode 0: PPLUT bake all outputs
+    mu.mem_write(G + 0x70, struct.pack('<I', 0xBB80))
+    mu.mem_write(G + 0x94, struct.pack('<I', g_tag))
+    mu.mem_write(G + 0xB9C, struct.pack('<I', 1))       # SG3.Cine
+    mu.mem_write(G + 0xBA0, struct.pack('<I', 1))
+    mu.mem_write(G + 0xBA4, struct.pack('<I', 0))
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031101))  # already active (not all_bypassed)
+    mu.mem_write(A1_JOB + 0x20, struct.pack('<2I', 3840, 2160))
+    mu.mem_write(A1_JOB + 0x150, struct.pack('<I', 0x10000)) # out0 active
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<2I', mu.mem_read(0xF4009050, 8)) == (3840, 2160)
+    assert struct.unpack('<I', mu.mem_read(WH_CACHE_VA, 4))[0] == ((2160 << 16) | 3840)
+    # Steady-state second frame with identical (3840, 2160) MUST skip MMIO writes:
+    mu.mem_write(0xF4009050, struct.pack('<2I', 0xDEAD, 0xBEEF))
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<2I', mu.mem_read(0xF4009050, 8)) == (0xDEAD, 0xBEEF)
+    # Geometry change (1920x1080) MUST reprogram MMIO and update cache:
+    mu.mem_write(A1_JOB + 0x20, struct.pack('<2I', 1920, 1080))
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<2I', mu.mem_read(0xF4009050, 8)) == (1920, 1080)
+    assert struct.unpack('<I', mu.mem_read(WH_CACHE_VA, 4))[0] == ((1080 << 16) | 1920)
+    # Re-entering from all_bypassed (clk/rst kick) MUST invalidate cache and reprogram:
+    mu.mem_write(0xF4009050, struct.pack('<2I', 0xCAFE, 0xBABE))
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031111))
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<2I', mu.mem_read(0xF4009050, 8)) == (1920, 1080)
+    # ddl_VfxSetMlutPre MUST clear cache for its channel mask:
+    assert run_t(0xA94A0C, r0=H_PTR) == 0
+    assert struct.unpack('<I', mu.mem_read(WH_CACHE_VA, 4))[0] == 0
+
+    # 6g. Cine EI Task 160 direct-drive ('LUT1' op=4), Look/L3DC post-reapply, VEF 1.0x isolation,
+    #     P0 bake-out0 isolation, P1 ddl_VfxClose handle/clock-gate guards & S-Log3 THRU:
+    EI_STATE_VA = 0x01567FA0
+    mu.mem_write(EI_STATE_VA, bytes(16))
+    mu.mem_write(VEF_MASK_VA, struct.pack('<I', 0x8))  # pretend VFX3 is owned by VEF playback
+    mu.mem_write(G + 0xB98, struct.pack('<I', 1))      # Monitor-only mode (out0 bypassed!)
+    mu.mem_write(G + 0x60, struct.pack('<I', 0x01010100))
+    # VFX0 & VFX1 open+clocked (handle state=1, clk bit 8..11=1, bit21=1); VFX2 unclocked; VFX3 VEF
+    mu.mem_write(0x01464640, struct.pack('<8I', 1, 1, 2, 1, 3, 1, 4, 1))
+    mu.mem_write(0xF5410828, struct.pack('<I', 0x00000F00))
+    mu.mem_write(0x01464600, struct.pack('<4I', 0x13E00019, 0x13E00019, 0x13C00019, 0x13E00019))
+    for c in range(4):
+        mu.mem_write(0xF4009300 + (c << 20), bytes(40))
+    # (i) op=4 (active=1, ei=1600, base=800): writes VFX0 & VFX1 (+1 EV = 0x400), skips VFX2 (unclocked) & VFX3 (VEF)
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 1600, 800, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<4I', mu.mem_read(EI_STATE_VA, 16)) == (1, 1600, 800, 1)
+    for c in (0, 1):
+        base = 0xF4009300 + (c << 20)
+        assert struct.unpack('<I', mu.mem_read(base + 0x00, 4))[0] == 1
+        assert struct.unpack('<I', mu.mem_read(base + 0x04, 4))[0] == 0x00030303
+        assert struct.unpack('<I', mu.mem_read(base + 0x14, 4))[0] == 0x04000400
+        assert struct.unpack('<2I', mu.mem_read(base + 0x18, 8)) == (0x00000400, 0x7FFF)
+    for c in (2, 3):
+        assert struct.unpack('<I', mu.mem_read(0xF4009300 + (c << 20), 4))[0] == 0
+    # (i-b) P1-3 ddl_VfxClose TOCTOU guard: closing handle state=0 OR clk bit=0 MUST skip MMIO even if bit21=1!
+    mu.mem_write(0xF4009300, bytes(40))
+    mu.mem_write(0xF4109300, bytes(40))
+    mu.mem_write(0x01464644, struct.pack('<I', 0))        # VFX0 handle state cleared first by sub_4B57F0
+    mu.mem_write(0xF5410828, struct.pack('<I', 0x00000D00))  # VFX1 clk bit9 cleared by sub_49F588
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 3200, 800, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0  # VFX0 skipped (handle closing)
+    assert struct.unpack('<I', mu.mem_read(0xF4109314, 4))[0] == 0  # VFX1 skipped (clk gate cleared)
+    # Restore open+clocked handles for remaining checks
+    mu.mem_write(0x01464644, struct.pack('<I', 1))
+    mu.mem_write(0xF5410828, struct.pack('<I', 0x00000F00))
+    # (ii) op=4 (active=1, ei=12800, base=3200): +2 EV = 0x800
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 12800, 3200, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<4I', mu.mem_read(EI_STATE_VA, 16)) == (1, 12800, 3200, 3)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x08000800
+    assert struct.unpack('<2I', mu.mem_read(0xF4009318, 8)) == (0x00000800, 0x7FFF)
+    # (iii) Task 160 Look DMA (cmd=0) & L3DC on SplitEE ch=5:
+    #       Shooting reapplies (12800, 3200) -> 0x08000800; VEF forces unity (800, 800) -> 0x02000200!
+    mu.mem_write(0xF4509300, bytes(40))
+    mu.mem_write(MSG, struct.pack('<14I', 0, 3, 5, 0x00458CFD, 0x02AE085A, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(0xF4509314, 4))[0] == 0x08000800
+    assert struct.unpack('<I', mu.mem_read(0xF450931C, 4))[0] == 0x7FFF
+    mu.mem_write(0xF4509300, bytes(40))
+    mu.mem_write(MSG, struct.pack('<14I', 0, 3, 5, VEF_CB, 0x02AE085A, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(0xF4509314, 4))[0] == 0x02000200  # VEF forced 1.0x!
+    assert struct.unpack('<I', mu.mem_read(0xF450931C, 4))[0] == 0x7FFF
+    # Also verify L3DC ('L3DC' = 0x4C334443) shooting vs VEF EIGAIN reapply
+    config_dma_rc = 0
+    for cb_val, exp_rg in ((0x00458CFD, 0x08000800), (VEF_CB, 0x02000200)):
+        mu.mem_write(0xF4509300, bytes(40))
+        mu.mem_write(MSG, struct.pack('<14I', 0x4C334443, 0, 5, cb_val, 0x02AE085A, 0x20CC0B80, 31, *([0] * 7)))
+        run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+        assert struct.unpack('<I', mu.mem_read(0xF4509314, 4))[0] == exp_rg
+        assert struct.unpack('<I', mu.mem_read(0xF450931C, 4))[0] == 0x7FFF
+    # (iii-b) P0-1 Rec-out0 bake isolation:
+    #         1) Entering PPLUT bake via op=2(mode=0) while Cine EI active MUST restore unity 1.0x & active=0!
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 2, 0, *([0] * 11)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<3I', mu.mem_read(EI_STATE_VA, 12)) == (0, 800, 800)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x02000200
+    assert struct.unpack('<I', mu.mem_read(0xF4109314, 4))[0] == 0x02000200
+    #         2) op=4 while gb[1]==0 (bake mode) MUST be rejected and stay unity 1.0x!
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 3200, 800, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<3I', mu.mem_read(EI_STATE_VA, 12)) == (0, 800, 800)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x02000200
+    #         3) Even if MLUT_EI_STATE->active is artificially 1 while g_apply==0, Look cmd=0 writes unity
+    #            AND k60_mlut_frame_apply MUST keep v13[0]==1 (Rec out0 NEVER baked)!
+    mu.mem_write(EI_STATE_VA, struct.pack('<4I', 1, 3200, 800, 99))
+    mu.mem_write(0xF4509300, bytes(40))
+    mu.mem_write(MSG, struct.pack('<14I', 0, 3, 5, 0x00458CFD, 0x02AE085A, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(0xF4509314, 4))[0] == 0x02000200  # forced unity in bake mode!
+    mu.mem_write(VEF_MASK_VA, bytes(4))
+    mu.mem_write(0x01451B0C, struct.pack('<I', 2))
+    mu.mem_write(0x01451B10, struct.pack('<I', 8))
+    mu.mem_write(0x014F727E, b'\x00')
+    mu.mem_write(G + 0xB94, struct.pack('<I', 7))
+    mu.mem_write(G + 0xB98, struct.pack('<I', 0))  # bake mode
+    mu.mem_write(A1_JOB + 0x150, struct.pack('<I', 0x10000))
+    mu.mem_write(A1_JOB + 0x1C0, struct.pack('<I', 0x10000))
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 0, 1, 1)  # Rec out0 hard-blocked!
+    # Restore Cine EI Monitor-only state for (iv)/(v)
+    mu.mem_write(VEF_MASK_VA, struct.pack('<I', 0x8))
+    mu.mem_write(G + 0xB98, struct.pack('<I', 1))
+    mu.mem_write(G + 0x60, struct.pack('<I', 0x01010100))
+    # (iv) Cine EI Select LUT = S-Log3 (sel=0) AND empty User LUT slot (sel=3, exist=0) -> G+0xB94 = 9 (THRU)
+    for sel_v, ex_v in ((0, 0), (3, 0)):
+        mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 1, sel_v, ex_v, 0, 0, 3, 0, 1, 0, 0, 1, 0, 0))
+        run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+        assert struct.unpack('<I', mu.mem_read(G + 0xB94, 4))[0] == 9
+        assert struct.unpack('<I', mu.mem_read(G + 0x60, 4))[0] == 0x01010100
+        assert struct.unpack('<I', mu.mem_read(EI_STATE_VA, 4))[0] == 1  # Cine EI stays active
+    # Verify k60_mlut_frame_apply with g_look==9 (THRU) under Display LUT ON (g_apply=1) vs OFF (g_apply=2)
+    mu.mem_write(VEF_MASK_VA, bytes(4))
+    mu.mem_write(0x01451B0C, struct.pack('<I', 2))   # MLUT_FW_STATE = 2
+    mu.mem_write(0x01451B10, struct.pack('<I', 8))   # mock get_lookname returns 8 for r1=9
+    mu.mem_write(0x014F727E, b'\x00')
+    mu.mem_write(0xF40010FC, struct.pack('<I', 0x00031111))
+    mu.mem_write(A1_JOB + 0x150, struct.pack('<I', 0x10000))
+    mu.mem_write(A1_JOB + 0x1C0, struct.pack('<I', 0x10000))
+    mu.mem_write(G + 0xB98, struct.pack('<I', 1))    # Display LUT ON (Monitor-only)
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 0, 1, 1)  # Rec bypassed, Monitor THRU+EIGAIN
+    mu.mem_write(G + 0xB98, struct.pack('<I', 2))    # Display LUT OFF (all bypass)
+    mu.mem_write(V13, struct.pack('<4I', 1, 1, 1, 1))
+    run_t(syms['k60_mlut_frame_bridge'], r0=V13, r1=0, r5=A1_JOB)
+    assert struct.unpack('<4I', mu.mem_read(V13, 16)) == (1, 1, 1, 1)  # All bypassed
+    mu.mem_write(VEF_MASK_VA, struct.pack('<I', 0x8))
+    # (v) Invalid base_iso (1234) or exit to Flexible ISO (log_mode=1) neutralizes to unity (800, 800)
+    mu.mem_write(G + 0xB98, struct.pack('<I', 1))
+    mu.mem_write(G + 0x60, struct.pack('<I', 0x01010100))
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 1600, 1234, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<3I', mu.mem_read(EI_STATE_VA, 12)) == (0, 800, 800)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x02000200
+    assert struct.unpack('<I', mu.mem_read(0xF400931C, 4))[0] == 0x7FFF
+    # Re-activate then exit via op=1 (log_mode=1 Flexible ISO) safety net:
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 4, 1, 400, 800, *([0] * 9)))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x01000100  # -1 EV
+    mu.mem_write(MSG, struct.pack('<14I', 0x4C555431, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0))
+    run_t(syms['k60_mlut_uipc_bridge'], r0=MSG)
+    assert struct.unpack('<I', mu.mem_read(G + 0xB94, 4))[0] == 11  # Flexible ISO S-Log3 -> bypass
+    assert struct.unpack('<3I', mu.mem_read(EI_STATE_VA, 12)) == (0, 800, 800)
+    assert struct.unpack('<I', mu.mem_read(0xF4009314, 4))[0] == 0x02000200  # unity 1.0x restored!
+    mu.mem_write(VEF_MASK_VA, bytes(4))
+
     return ['mlut_mutex_failure', 'mlut_boot', 'mlut_pre_no_oob', 'mlut_user_lut_3cmd', 'mlut_ei_gain',
             'mlut_preserve', 'mlut_preserve_e8e', 'mlut_select_lut_map', 'mlut_per_output_display_lut_gate',
-            'mlut_slog3_tail_drain', 'mlut_vef_playback_coexistence']
+            'mlut_slog3_tail_drain', 'mlut_vef_playback_coexistence', 'mlut_wh_cache',
+            'mlut_cine_ei_task160_thru_and_vef_isolation']
 
 
 def verify_splitee_rect_reconfig(cp_dir: Path) -> list:
@@ -1146,11 +1382,11 @@ def verify_raw_fmt_hook(cp_dir: Path) -> list[str]:
 
     ctl_va = int(meta['raw_fmt_hook']['ctl_va'], 16)
     assert ctl_va == 0x01567FF0
-    assert int(meta['stream_va'], 16) + int(meta['stream_bytes']) <= 0x01567FC0
+    assert int(meta['stream_va'], 16) + int(meta['stream_bytes']) <= 0x01567FA0
     assert 'k60_stream_bridge_rawfmt' in syms and 'k60_raw_fmt_select' in syms
     assert meta['text_bytes'] < meta['text_reserved_bytes'] * 0.90, (meta['text_bytes'], meta['text_reserved_bytes'])
     if meta.get('hs58k'):
-        assert meta['hook_count'] == 66, meta['hook_count']
+        assert meta['hook_count'] == 75, meta['hook_count']
     # Cold-boot zero-initialized control block
     assert bytes(mu.mem_read(ctl_va, 12)) == bytes(12)
 
@@ -1214,6 +1450,451 @@ def verify_raw_fmt_hook(cp_dir: Path) -> list[str]:
     return ['raw_fmt_hook_passthrough_15_16_clamp_verified']
 
 
+def verify_splitee_pfr_guard(cp_dir: Path) -> list[str]:
+    from unicorn import arm_const as arm
+
+    mu, meta, _, syms = load_cp_uc(cp_dir)
+    assert 'k60_splitee_pfr_guard' in syms
+    get32 = lambda a: struct.unpack('<I', mu.mem_read(a, 4))[0]
+    put32 = lambda a, v: mu.mem_write(a, struct.pack('<I', v & 0xFFFFFFFF))
+    get8 = lambda a: mu.mem_read(a, 1)[0]
+    put8 = lambda a, v: mu.mem_write(a, bytes([v & 0xFF]))
+
+    parent = 0x01440000
+    child = 0x01442000
+    st = 0x02010000
+    stack = 0x02060000
+    mu.mem_write(st, bytes(0x100))
+    put32(syms['k60_stream_bound'], st)
+
+    def init_ctrl(c: int, vt: int) -> None:
+        mu.mem_write(c, bytes(0x11CC))
+        put32(c, vt)
+        put32(c + 0x144, c + 0x6A8)
+        put32(c + 0x2A4, 0xFFFFFFFF)
+
+    def set_stock(c: int, desc_va: int) -> None:
+        put32(c + 0x6A8, 0)
+        put32(c + 0x6AC, desc_va)
+
+    def set_inline_pfr(c: int, w: int, h: int, x_off: int = 0) -> None:
+        cfg = c + 0x6A8
+        put32(cfg, 1)
+        put32(cfg + 4, 0xBF5EC8)
+        g = cfg + 0x894
+        mu.mem_write(g + 424, struct.pack('<12H', x_off, 0, w, h, w, h, 0, 0, w, h, 0, 0))
+
+    def seed_stale_pfr() -> None:
+        put8(parent + 0x205, 1)
+        put8(parent + 0x29D, 1)
+        put32(parent + 0x2AC, parent + 0x170)
+        put32(parent + 0x2B0, parent + 0x208)
+
+    def pfr_state() -> tuple[int, int, int, int, int]:
+        return (
+            get8(parent + 0x205),
+            get8(parent + 0x29D),
+            get32(parent + 0x2AC),
+            get32(parent + 0x2B0),
+            get32(parent + 0x2A4),
+        )
+
+    def run_rom_bl(bl_va: int, ctrl: int, cfg_state: int) -> int:
+        # Execute the real patched ROM 4-byte BL at 0x6CE020 or 0x246CC6
+        mu.reg_write(arm.UC_ARM_REG_R0, ctrl)
+        mu.reg_write(arm.UC_ARM_REG_R1, cfg_state)
+        mu.reg_write(arm.UC_ARM_REG_SP, stack)
+        mu.reg_write(arm.UC_ARM_REG_LR, 0xDEADBEEF)
+        mu.emu_start(bl_va | 1, bl_va + 4, count=100000)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == bl_va + 4
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == stack
+        return mu.reg_read(arm.UC_ARM_REG_R0)
+
+    init_ctrl(parent, 0xBF2784)
+    init_ctrl(child, 0xBF2838)
+    put32(parent + 0x2CC, child)
+    put32(parent + 0x168, 2)  # force native 0x6C943A state transition on state=0
+
+    # 1. Cold boot Stock 0x0880 (0xBF5EC8 / 0xBF6A80, 1084x609) via normal site 0x6CE020
+    put32(st + 0x14, 0)  # mode_epoch = 0
+    set_stock(parent, 0xBF5EC8)
+    set_stock(child, 0xBF6A80)
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    assert get32(parent + 0xF4) == 0xFFFFFFFF and get32(parent + 0x168) == 0
+    v0, v1, pr, pw, sig_stock = pfr_state()
+    assert (v0, v1, pr, pw) == (0, 0, 0, 0) and sig_stock != 0xFFFFFFFF
+
+    # 2. Steady-state Stock 0x0880 AND Stock 0x0880 -> Stock 0x0821 (0xBF4758 / 0xBF5310, identical 1084x609 PFR)
+    seed_stale_pfr()
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    assert pfr_state() == (1, 1, parent + 0x170, parent + 0x208, sig_stock)
+    set_stock(parent, 0xBF4758)
+    set_stock(child, 0xBF5310)
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    assert pfr_state() == (1, 1, parent + 0x170, parent + 0x208, sig_stock)
+
+    # 3. Large -> Small: Stock 0x0821 (1084x609) -> Custom 0x5220 (3.2K 100p, 400x448 + 400x448, epoch=3)
+    put32(st + 0x14, 3)
+    set_inline_pfr(parent, 400, 448, 0)
+    set_inline_pfr(child, 400, 448, 400)
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    v0, v1, pr, pw, sig_5220 = pfr_state()
+    assert (v0, v1, pr, pw) == (0, 0, 0, 0) and sig_5220 != sig_stock
+
+    # 4. Steady-state Frame 2 of Custom 0x5220 preserves valid PFR
+    seed_stale_pfr()
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    assert pfr_state() == (1, 1, parent + 0x170, parent + 0x208, sig_5220)
+
+    # 5. Small -> Large via Rect site 0x246CC6 (state=1): 0x5220 (800x448) -> 0x5002 (544x726 + 544x726, epoch=5)
+    put32(st + 0x14, 5)
+    set_inline_pfr(parent, 544, 726, 0)
+    set_inline_pfr(child, 544, 726, 544)
+    put32(parent + 0xF4, 0x1234)
+    assert run_rom_bl(0x0246CC6, parent, 1) == parent
+    assert get32(parent + 0xF4) == 0xFFFFFFFF and get32(parent + 0x168) == 1
+    v0, v1, pr, pw, sig_5002_e5 = pfr_state()
+    assert (v0, v1, pr, pw) == (0, 0, 0, 0) and sig_5002_e5 != sig_5220
+
+    # 6. Same-PFR Custom -> Custom (0x5002 4K epoch=5 -> 0x5002 3.5K OG epoch=7) via Rect site 0x246CC6
+    seed_stale_pfr()
+    put32(st + 0x14, 7)
+    assert run_rom_bl(0x0246CC6, parent, 1) == parent
+    v0, v1, pr, pw, sig_5002_e7 = pfr_state()
+    assert (v0, v1, pr, pw) == (0, 0, 0, 0) and sig_5002_e7 != sig_5002_e5
+
+    # 7. Custom -> Stock (0x5002 epoch=7 -> Stock 0x0880 epoch=8) via normal site 0x6CE020
+    seed_stale_pfr()
+    put32(st + 0x14, 8)
+    set_stock(parent, 0xBF5EC8)
+    set_stock(child, 0xBF6A80)
+    assert run_rom_bl(0x06CE020, parent, 0) == parent
+    v0, v1, pr, pw, sig_stock_e8 = pfr_state()
+    assert (v0, v1, pr, pw) == (0, 0, 0, 0) and sig_stock_e8 != sig_5002_e7
+
+    # 8. Non-SplitEE vtable passthrough safety
+    seed_stale_pfr()
+    put32(parent, 0x11223344)
+    put32(parent + 0xF4, 0x5566)
+    assert run_rom_bl(0x0246CC6, parent, 1) == parent
+    assert get32(parent + 0xF4) == 0xFFFFFFFF and get32(parent + 0x168) == 1
+    assert pfr_state() == (1, 1, parent + 0x170, parent + 0x208, sig_stock_e8)
+
+    # 9. P1-1: Verify k60_pfr_read_group_row maintains 8-byte SP alignment across BLX 0xAFC57E
+    sp_seen = []
+    sp_stop = 0x0203F000
+    mu.mem_write(sp_stop, b'\x00\xbf\x00\xbf')
+    def on_afc57e(uc, addr, _sz, _ud):
+        if addr == 0xAFC57E:
+            sp_seen.append(uc.reg_read(UC_ARM_REG_SP))
+            uc.reg_write(UC_ARM_REG_R0, 1)  # error path triggers immediate return
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    h_sp = mu.hook_add(UC_HOOK_CODE, on_afc57e, begin=0xAFC57E, end=0xAFC580)
+    try:
+        mu.reg_write(UC_ARM_REG_SP, stack)
+        mu.reg_write(UC_ARM_REG_LR, sp_stop | 1)
+        mu.reg_write(UC_ARM_REG_R0, 0x02020000)
+        mu.reg_write(UC_ARM_REG_R1, 20)
+        mu.emu_start(syms['k60_pfr_read_group_row'] | 1, sp_stop, timeout=1_000_000)
+        assert len(sp_seen) == 1 and (sp_seen[0] & 7) == 0, f'P1-1 SP misaligned: {sp_seen}'
+    finally:
+        mu.hook_del(h_sp)
+
+    return ['splitee_pfr_guard_normal_and_rect_verified', 'pfr_read_group_row_sp8_verified']
+
+
+def verify_esram_core_guard(cp_dir: Path) -> list[str]:
+    """Real-ROM Unicorn proof for Bug 1 (3.2K 100p 1-frame Type A flash):
+    1. Official stock ROM: sub_A24BC2 (sync=7 then sync=8) self-evicts GRP03_DST0..3
+       when switching ISP stream/core_pref (50p core=4 -> 3.2K 100p core=6) within <5 VSYNCs,
+       returning 1 while leaving entry[14..17].acquired==0 -> cp_TestPreparedCamResourceGate
+       fails (returns 0, latches prepared+0x11F6=1) after ev=37 already sent unwritten YC pins!
+    2. Patched CP ROM: k60_acquire_esram_guard at 0xA24C02 (DST) & 0xA249E0 (MBL) pre-releases
+       stale-core DST_MOV_ESRAM (57) / MBL_MOV_ESRAM (58) with exact sub_A1AB20 + sub_A1ABDA
+       guards -> entry[14..17] & entry[57] stay acquired on core=6, handle_out stays live,
+       cp_TestPreparedCamResourceGate returns 1 with prepared+0x11F6==0!"""
+    from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB, Uc
+    from unicorn import arm_const as arm
+
+    official_raw = (ROOT / 'build/official/extracted/nflasha8/CPAPP-B.BIN').read_bytes()
+    meta = json.loads((cp_dir / 'manifest.json').read_text('utf-8'))
+    patched_raw = (cp_dir / meta['output']).read_bytes()
+    assert len(official_raw) == len(patched_raw)
+
+    def run_case(raw: bytes, scenario: str):
+        mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        mu.mem_map(0x00108000, 0x01000000)
+        mu.mem_write(0x00108000, raw)
+        mu.mem_map(0x01108000, 0x00600000)
+        mu.mem_map(0x02C00000, 0x00100000)
+
+        stack_top = 0x02C80000
+        prepared = 0x02C10000
+        bitmap = prepared + 4527
+        handle_out = prepared + 4020
+        sentinel = 0x02CF0000
+        mu.mem_write(sentinel, struct.pack('<I', 0x47704770))
+
+        # Initialize the 71-entry SyncResMgr table at 0x143CFEC using REAL ROM sub_A1A9CA!
+        mu.reg_write(arm.UC_ARM_REG_SP, stack_top)
+        mu.reg_write(arm.UC_ARM_REG_LR, sentinel | 1)
+        mu.emu_start(0x00A1A9CA | 1, sentinel, count=200000)
+
+        next_handle = [0x7100]
+        dst_acquires = []
+        dst_releases = []
+        mbl_acquires = []
+        mbl_releases = []
+
+        def stub_hook(uc, address, size, _ud):
+            if address == 0x00455D20:  # cp_AcquireDstResources(flag, core_pref, &h, &out_core, &v157)
+                core = uc.reg_read(arm.UC_ARM_REG_R1)
+                h_ptr = uc.reg_read(arm.UC_ARM_REG_R2)
+                h = next_handle[0]
+                next_handle[0] += 1
+                uc.mem_write(h_ptr, struct.pack('<I', h))
+                dst_acquires.append((core, h))
+                uc.reg_write(arm.UC_ARM_REG_R0, 0)
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+            elif address == 0x004AE9E4:  # cp_RcRelease(handle)
+                dst_releases.append(uc.reg_read(arm.UC_ARM_REG_R0))
+                uc.reg_write(arm.UC_ARM_REG_R0, 0)
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+            elif address == 0x004554E0:  # sub_4554E0(core_pref, &out_core, &h) -> MBL acquire
+                core = uc.reg_read(arm.UC_ARM_REG_R0)
+                h_ptr = uc.reg_read(arm.UC_ARM_REG_R2)
+                h = next_handle[0]
+                next_handle[0] += 1
+                uc.mem_write(h_ptr, struct.pack('<I', h))
+                mbl_acquires.append((core, h))
+                uc.reg_write(arm.UC_ARM_REG_R0, 0)
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+            elif address == 0x009BF3C4:  # MBL release(handle)
+                mbl_releases.append(uc.reg_read(arm.UC_ARM_REG_R0))
+                uc.reg_write(arm.UC_ARM_REG_R0, 0)
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+            elif address == 0x00A4C616:  # clock/port enable: returns r0 on success
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+            elif address in (0x00A1BC8E, 0x00A1BEA4, 0x00A4C6C4):
+                uc.reg_write(arm.UC_ARM_REG_R0, 0)
+                uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+
+        for addr in (0x00455D20, 0x004AE9E4, 0x004554E0, 0x009BF3C4, 0x00A4C616, 0x00A1BC8E, 0x00A1BEA4, 0x00A4C6C4):
+            mu.hook_add(UC_HOOK_CODE, stub_hook, begin=addr, end=addr)
+
+        def call_a24bc2(stream_id, frame, subframe, rel_beg, beg_sub, rel_end, end_sub, bm, h_out):
+            sp = stack_top - 32
+            mu.mem_write(sp, struct.pack('<5I', beg_sub, rel_end, end_sub, bm, h_out))
+            mu.reg_write(arm.UC_ARM_REG_R0, stream_id)
+            mu.reg_write(arm.UC_ARM_REG_R1, frame)
+            mu.reg_write(arm.UC_ARM_REG_R2, subframe)
+            mu.reg_write(arm.UC_ARM_REG_R3, rel_beg)
+            mu.reg_write(arm.UC_ARM_REG_SP, sp)
+            mu.reg_write(arm.UC_ARM_REG_LR, sentinel | 1)
+            mu.emu_start(0x00A24BC2 | 1, sentinel, count=500000)
+            return mu.reg_read(arm.UC_ARM_REG_R0)
+
+        def call_gate(prep_va):
+            mu.reg_write(arm.UC_ARM_REG_R0, prep_va)
+            mu.reg_write(arm.UC_ARM_REG_SP, stack_top)
+            mu.reg_write(arm.UC_ARM_REG_LR, sentinel | 1)
+            mu.emu_start(0x00A1F8A8 | 1, sentinel, count=200000)
+            return mu.reg_read(arm.UC_ARM_REG_R0)
+
+        def entry_state(rid):
+            base = 0x0143CFEC + (rid << 6)
+            acq = mu.mem_read(base + 5, 1)[0]
+            core = struct.unpack('<I', mu.mem_read(base + 56, 4))[0]
+            h = struct.unpack('<I', mu.mem_read(base + 12, 4))[0]
+            return acq, core, h
+
+        def call_bl_sync_get(bl_va, stream_id, sync_id, frame, subframe, rel_beg, beg_sub, rel_end, end_sub, bm, h_out):
+            sp = stack_top - 32
+            mu.mem_write(sp, struct.pack('<7I', rel_beg, beg_sub, rel_end, end_sub, bm, h_out, 0))
+            mu.reg_write(arm.UC_ARM_REG_R0, stream_id)
+            mu.reg_write(arm.UC_ARM_REG_R1, sync_id)
+            mu.reg_write(arm.UC_ARM_REG_R2, frame)
+            mu.reg_write(arm.UC_ARM_REG_R3, subframe)
+            mu.reg_write(arm.UC_ARM_REG_SP, sp)
+            mu.reg_write(arm.UC_ARM_REG_LR, bl_va + 4 | 1)
+            mu.emu_start(bl_va | 1, bl_va + 4, count=500000)
+            return mu.reg_read(arm.UC_ARM_REG_R0)
+
+        if scenario in ('0822_to_5220', '0821_to_0ae0', '0ae0_to_5220', 'busy_57', 'steady_5220'):
+            prev_stream, next_stream, next_frame = {
+                '0822_to_5220': (5, 7, 0xE50),
+                '0821_to_0ae0': (5, 1, 0x481),
+                '0ae0_to_5220': (1, 7, 0x48B),
+                'busy_57':      (5, 7, 0xE4D),  # same frame as prev -> 57 still active!
+                'steady_5220':  (7, 7, 0xE50),
+            }[scenario]
+            prev_frame = next_frame if scenario == 'busy_57' else (next_frame - 3)
+            # Step 1: previous format acquires DST + DST_MOV_ESRAM
+            mu.mem_write(prepared, bytes(5000))
+            assert call_a24bc2(prev_stream, prev_frame, 0, 0, 1, 0, 2, bitmap, handle_out) == 1
+            assert call_gate(prepared) == 1
+            dst_acquires.clear()
+            dst_releases.clear()
+            # Step 2: new format switches within <5 VSYNCs (57 still acquired with old core_pref!)
+            mu.mem_write(prepared, bytes(5000))
+            rc = call_a24bc2(next_stream, next_frame, 0, 0, 1, 0, 2, bitmap, handle_out)
+            gate = call_gate(prepared)
+            latched = mu.mem_read(prepared + 4598, 1)[0]
+            h_val = struct.unpack('<I', mu.mem_read(handle_out, 4))[0]
+            return {
+                'rc': rc, 'gate': gate, 'latched': latched, 'handle': h_val,
+                'e14': entry_state(14), 'e15': entry_state(15),
+                'e16': entry_state(16), 'e17': entry_state(17),
+                'e57': entry_state(57),
+                'dst_acquires': dst_acquires, 'dst_releases': dst_releases,
+            }
+        elif scenario == 'mbl_6_to_4':
+            # Step 1: 0x5220 (stream 7, core=6) acquires MBL (sync=9) + MBL_MOV_ESRAM (sync=10)
+            mu.mem_write(prepared, bytes(5000))
+            assert call_bl_sync_get(0x00A249E0, 7, 9, 0x100, 0, 0, 1, 0, 2, bitmap, handle_out) == 1
+            assert call_bl_sync_get(0x00A24A0A, 7, 10, 0x100, 0, 0, 1, 0, 2, bitmap, 0) == 1
+            assert call_gate(prepared) == 1
+            mbl_acquires.clear()
+            mbl_releases.clear()
+            # Step 2: 0x0822 (stream 5, core=4) acquires MBL (sync=9) then MBL_MOV_ESRAM (sync=10)
+            mu.mem_write(prepared, bytes(5000))
+            r9 = call_bl_sync_get(0x00A249E0, 5, 9, 0x103, 0, 0, 1, 0, 2, bitmap, handle_out)
+            r10 = call_bl_sync_get(0x00A24A0A, 5, 10, 0x103, 0, 0, 1, 0, 2, bitmap, 0)
+            gate = call_gate(prepared)
+            latched = mu.mem_read(prepared + 4598, 1)[0]
+            return {
+                'r9': r9, 'r10': r10, 'gate': gate, 'latched': latched,
+                'e20': entry_state(20), 'e27': entry_state(27), 'e58': entry_state(58),
+                'mbl_acquires': mbl_acquires, 'mbl_releases': mbl_releases,
+            }
+
+    # 1. Prove official stock ROM reproduces Bug 1 identically to live ULOG!
+    stock_bug = run_case(official_raw, '0822_to_5220')
+    assert stock_bug['rc'] == 1, 'stock sub_A24BC2 falsely returns 1'
+    assert stock_bug['e14'][0] == 0 and stock_bug['e57'] == (1, 6, 0), 'stock sync=8 evicted freshly-acquired DST0..3!'
+    assert stock_bug['gate'] == 0 and stock_bug['latched'] == 1, 'stock cp_TestPreparedCamResourceGate aborts ISP/L2!'
+    assert stock_bug['handle'] in stock_bug['dst_releases'], 'stock handle_out was already released!'
+
+    # 2. Patched CP ROM fixes 0x0822/0x0882/0x5002 -> 0x5220 (core 4 -> 6)
+    p_5220 = run_case(patched_raw, '0822_to_5220')
+    assert p_5220['rc'] == 1 and p_5220['gate'] == 1 and p_5220['latched'] == 0
+    assert all(p_5220[k][0] == 1 and p_5220[k][1] == 6 for k in ('e14', 'e15', 'e16', 'e17', 'e57'))
+    assert p_5220['handle'] not in p_5220['dst_releases']
+
+    # 3. Patched CP ROM fixes 0x0821 -> 0x0AE0 (core 4 -> 0) and 0x0AE0 -> 0x5220 (core 0 -> 6)
+    p_ae0 = run_case(patched_raw, '0821_to_0ae0')
+    assert p_ae0['rc'] == 1 and p_ae0['gate'] == 1 and p_ae0['latched'] == 0
+    assert p_ae0['e14'][0] == 1 and p_ae0['e14'][1] == 0 and p_ae0['e57'] == (1, 0, 0)
+    p_ae0_5220 = run_case(patched_raw, '0ae0_to_5220')
+    assert p_ae0_5220['rc'] == 1 and p_ae0_5220['gate'] == 1 and p_ae0_5220['latched'] == 0
+    assert all(p_ae0_5220[k][0] == 1 and p_ae0_5220[k][1] == 6 for k in ('e14', 'e15', 'e16', 'e17', 'e57'))
+
+    # 4. Busy guard: when 57 is still in use on prev frame, return 0 cleanly without releasing old DST0..1
+    p_busy = run_case(patched_raw, 'busy_57')
+    assert p_busy['rc'] == 0 and p_busy['dst_releases'] == [] and p_busy['dst_acquires'] == []
+    assert p_busy['e14'][0] == 1 and p_busy['e14'][1] == 4 and p_busy['e57'] == (1, 4, 0)
+
+    # 5. Steady state (core 6 -> 6): fast path reuse, zero releases/acquires
+    p_steady = run_case(patched_raw, 'steady_5220')
+    assert p_steady['rc'] == 1 and p_steady['gate'] == 1 and p_steady['latched'] == 0
+    assert p_steady['dst_releases'] == [] and p_steady['dst_acquires'] == []
+
+    # 6. MBL ESRAM inversion (0xA249E0, core 6 -> 4): stock self-evicts MBL, patched keeps MBL live!
+    stock_mbl = run_case(official_raw, 'mbl_6_to_4')
+    assert stock_mbl['r9'] == 1 and stock_mbl['r10'] == 1 and stock_mbl['e20'][0] == 0 and stock_mbl['gate'] == 0
+    p_mbl = run_case(patched_raw, 'mbl_6_to_4')
+    assert p_mbl['r9'] == 1 and p_mbl['r10'] == 1 and p_mbl['gate'] == 1 and p_mbl['latched'] == 0
+    assert p_mbl['e20'][0] == 1 and p_mbl['e20'][1] == 4 and p_mbl['e27'][0] == 1 and p_mbl['e58'] == (1, 4, 0)
+
+    return ['esram_core_guard_dst_and_mbl_verified']
+
+
+def verify_lmb_100p_bridge(cp_dir: Path) -> list[str]:
+    """Verify k58_lmb_100p_bridge (@ 0x476066 in cp_UpdateLmbEnableFlags) unlocks LMB strictly for 0x5220."""
+    from unicorn import arm_const as arm
+
+    mu, meta, cp_bin, syms = load_cp_uc(cp_dir)
+    if not meta.get('hs58k'):
+        return ['lmb_100p_bridge_not_hs58k']
+
+    assert 'k58_lmb_100p_bridge' in syms
+    assert cp_bin[0x476066 - BASE:0x47606A - BASE] != bytes.fromhex('8cf80110')
+
+    STOP = 0x0207F000
+    SP = 0x02060000
+    A6 = 0x014536A8
+    ACTIVE1 = 0x011D0D28
+    mu.mem_write(STOP, b'\x00\xbf\x00\xbf')
+
+    def call_update(a1: int, a2: int, active1: int, dbg_flag: int = 0, r2: int = 0) -> bytes:
+        mu.mem_write(A6, bytes(16))
+        mu.mem_write(0x01452488, bytes([0, 0, 0, dbg_flag]))
+        mu.mem_write(0x014F73EB, b'\x00')
+        mu.mem_write(0x014532B4, struct.pack('<I', 0x55555555))
+        mu.mem_write(ACTIVE1, struct.pack('<I', active1))
+        # a5=0 at [SP+0], a6=A6 at [SP+4]
+        mu.mem_write(SP, struct.pack('<II', 0, A6))
+        mu.reg_write(arm.UC_ARM_REG_R0, a1)
+        mu.reg_write(arm.UC_ARM_REG_R1, a2)
+        mu.reg_write(arm.UC_ARM_REG_R2, r2)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0)
+        mu.reg_write(arm.UC_ARM_REG_R4, 0xCAFEBABE)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+        mu.emu_start(0x475FDC | 1, STOP, count=20000)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == STOP
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        assert mu.reg_read(arm.UC_ARM_REG_R4) == 0xCAFEBABE
+        return bytes(mu.mem_read(A6, 16))
+
+    # 1. 3.2K 100p (0x5220), a1=0x507 (normal movie, LR=v7=0 must survive!) & a1=0x509 (movie rec, a6[8]=1):
+    #    a6[1] MUST be cleared to 0 so cp_IsLmbMetadataActive() returns 1!
+    for a1, exp_a6_4, exp_a6_8 in ((0x507, 0, 1), (0x509, 0x55555555, 1)):
+        f = call_update(a1, 5, 0x5220)
+        assert f[1] == 0, ('5220_should_clear_a6_1', hex(a1), f.hex())
+        assert struct.unpack_from('<I', f, 4)[0] == exp_a6_4, ('lr_clobber_check', hex(a1), f.hex())
+        assert f[8] == exp_a6_8 and f[10] == 0 and f[11] == 0, (hex(a1), f.hex())
+    # Verify R2 (a3, live until 0x47612A -> sets a6[11]=1) is preserved across PUSH/POP {r2, r4}
+    f_r2 = call_update(0x509, 5, 0x5220, r2=1)
+    assert f_r2[1] == 0 and f_r2[11] == 1, ('r2_clobber_check', f_r2.hex())
+
+    # 2. Stock FHD 100p (0x0AE0) and 120p (a2=6): a6[1] MUST remain 1 (stock behavior untouched)
+    for mode_key, a2 in ((0x0AE0, 5), (0x0AE0, 6), (0x5002, 5)):
+        f = call_update(0x509, a2, mode_key)
+        assert f[1] == 1, ('stock_100p_must_stay_disabled', hex(mode_key), a2, f.hex())
+
+    # 3. Normal 50p/60p (a2=4) on 0x5220 or 0x5002: a6[1] == 0
+    for mode_key in (0x5220, 0x5002):
+        f = call_update(0x509, 4, mode_key)
+        assert f[1] == 0, (hex(mode_key), f.hex())
+
+    # 4. Special mode a1=0x508 (1288): bypasses 0x476066 entirely, sets a6[1]=1, a6[4]=2
+    f = call_update(0x508, 5, 0x5220)
+    assert f[1] == 1 and struct.unpack_from('<I', f, 4)[0] == 2, f.hex()
+
+    # 5. Execute real cp_GetLmbEnableFlagsPtr (0xA2FD28) & cp_IsLmbMetadataActive (0xA2E010)
+    #    to prove end-to-end CP LMB gate flips 0 -> 1 for 0x5220 while staying 0 for stock 0x0AE0!
+    mu.reg_write(arm.UC_ARM_REG_SP, SP)
+    mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+    mu.emu_start(0xA2FD28 | 1, STOP, count=1000)
+    assert mu.reg_read(arm.UC_ARM_REG_R0) == A6
+
+    def check_lmb_active(a6_bytes: bytes) -> int:
+        mu.mem_write(A6, a6_bytes)
+        mu.mem_write(0x014F73E7, b'\x00')
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+        mu.emu_start(0xA2E010 | 1, STOP, count=20000)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == STOP
+        return mu.reg_read(arm.UC_ARM_REG_R0)
+
+    assert check_lmb_active(call_update(0x509, 5, 0x5220)) == 1
+    assert check_lmb_active(call_update(0x509, 5, 0x0AE0)) == 0
+    assert check_lmb_active(call_update(0x508, 5, 0x5220)) == 0
+
+    return ['cp_lmb_100p_bridge_5220_unlock_and_lr_preserve_verified']
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cp-dir', type=Path, default=ROOT / 'build/dev/cp-hs58k')
@@ -1223,12 +1904,15 @@ def main() -> int:
     core = None
     rect = None
     raw_fmt = None
+    pfr_guard = None
+    esram_guard = None
+    lmb_100p = None
     if not args.mlut_only:
         meta = json.loads((cp_dir / 'manifest.json').read_text('utf-8'))
         if meta.get('format_profiles'):
             from test_cp_profiles import verify_image
             core = verify_image(cp_dir)
-            if meta.get('hs58k') and meta['protocol_build'] in ('0x4b3236e9', '0x4b3236ea', '0x4b3236eb', '0x4b3236ec', '0x4b3236ed', '0x4b3236ef'):
+            if meta.get('hs58k') and meta['protocol_build'] in ('0x4b3236e9', '0x4b3236ea', '0x4b3236eb', '0x4b3236ec', '0x4b3236ed', '0x4b3236ef', '0x4b3236f2'):
                 from test_cp_hs58k_full import run_full_suite as verify_619
                 from test_cp_hs58k_upm_profile import upm_replay,lookup_replay
                 core['hs58k']=verify_619(cp_dir)
@@ -1257,8 +1941,11 @@ def main() -> int:
             core = verify_hs4k_core(cp_dir)
         rect = verify_splitee_rect_reconfig(cp_dir)
         raw_fmt = verify_raw_fmt_hook(cp_dir)
+        pfr_guard = verify_splitee_pfr_guard(cp_dir)
+        esram_guard = verify_esram_core_guard(cp_dir)
+        lmb_100p = verify_lmb_100p_bridge(cp_dir)
     mlut = verify_mlut_unicorn(cp_dir)
-    print(json.dumps({'status': 'PASS', 'cp': core, 'rect': rect, 'raw_fmt': raw_fmt, 'mlut': mlut}, indent=2))
+    print(json.dumps({'status': 'PASS', 'cp': core, 'rect': rect, 'raw_fmt': raw_fmt, 'pfr_guard': pfr_guard, 'esram_guard': esram_guard, 'lmb_100p': lmb_100p, 'mlut': mlut}, indent=2))
     return 0
 
 

@@ -3,7 +3,7 @@
 [简体中文](../sraw-video.md) | English | [Back to README](../../README_EN.md)
 
 > [!NOTE]
-> **Sync & Deployment**: `RawPluginBridge` is enabled by default in `patch/appFw.so.json`. `librawrec.so` and `librawrec_core.so` are 100% original open-source code (zero proprietary Sony binaries) built directly into [patch/raw-rec/](../../patch/raw-rec/) and auto-verified/copied by `python patch/apply.py` (or cross-compile locally via [src/raw_rec/build_raw_rec.py](../../src/raw_rec/build_raw_rec.py)). Bundle both alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera) for out-of-the-box SSH-free use. Paired desktop workstation: **[tools/sraw_studio/](../../tools/sraw_studio/README_EN.md)**.
+> **Sync & Deployment**: `RawPluginBridge` is enabled by default in `patch/appFw.so.json`. Both the unified loader `liba7iv_loader.so` and monolithic `librawrec.so` (`v1`) are 100% original open-source code (zero proprietary Sony binaries) built into [patch/plugins/](../../patch/plugins/manifest.json) and auto-verified/copied by `python patch/apply.py` (or cross-compile locally via [src/raw_rec/build_raw_rec.py](../../src/raw_rec/build_raw_rec.py)). Bundle all 4 `.so` plugins alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera) for out-of-the-box SSH-free use. Paired desktop workstation: **[tools/sraw_studio/](../../tools/sraw_studio/README_EN.md)**.
 
 **Video sRAW (SRAW v3)** lets the Sony α7 IV record raw sensor Bayer frames directly to an **external USB-C SSD** in the open **`.SRAW` (SRAW v3)** container—bypassing the internal YUV/H.265 encoder—complete with frame-aligned **companion `.WAV` audio**, **per-frame gyroscope telemetry**, and **per-frame shooting EXIF metadata**.
 
@@ -23,7 +23,7 @@
 | Sensor Mode (Raw Geometry) | Frame Rate | Approximate `RAW6` Sustained Rate | Recommended Media |
 | --- | ---: | ---: | --- |
 | Full-Frame 3.5K (`3504×2336`) | 59.94p | ~**`490 MB/s`** | USB 3.2 Gen 2 (10 Gbps) SSD |
-| S35 4K 3:2 (`4672×3114`) | 50.00p | ~**`727 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD |
+| S35 4K 3:2 (`5024×3350`) | 50.00p | ~**`842 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD (≥ 850 MB/s post-SLC) |
 | S35 4K 16:9 (`4672×2628`) | 59.94p | ~**`736 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD |
 | Full-Frame 7K (`7008×3942`) | 29.97p | ~**`828 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD (≥ 850 MB/s post-SLC) |
 | 5.8K 1.2x (`5760×3240`) | 50.00p | ~**`933 MB/s`** | Flagship sustained-write USB 3.2 Gen 2 SSD |

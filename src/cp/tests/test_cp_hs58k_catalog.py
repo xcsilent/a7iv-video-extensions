@@ -107,11 +107,12 @@ class CatalogTests(unittest.TestCase):
         u = self.uc
         self.assertEqual(self.call(self.syms['k58_catalog_build'], OUT, STOCK, 0), 0)
         view = struct.unpack('<18I', u.mem_read(OUT, 72))
-        self.assertEqual(view[1], 33)
-        keys = struct.unpack('<33I', u.mem_read(view[2], 132))
+        self.assertEqual(view[1], 34)
+        keys = struct.unpack('<34I', u.mem_read(view[2], 136))
         self.assertEqual(keys[30], 0x882)
         self.assertEqual(keys[31], 0x822)
         self.assertEqual(keys[32], 0x823)
+        self.assertEqual(keys[33], 0x5220)
         self.assertEqual(bytes(u.mem_read(view[4], 30*348)), self.cache)
         for index in range(30):
             for bank in (0, 1):
@@ -120,6 +121,7 @@ class CatalogTests(unittest.TestCase):
                                      self.request(STOCK, index, bank, fill), (index, bank, fill))
         for fill in (0, 165):
             request = self.request(OUT, 30, 1, fill)
+            self.assertEqual(struct.unpack_from('<I', request, 0x00)[0], 0)
             self.assertEqual(struct.unpack_from('<I', request, 0x20)[0], 0x882)
             self.assertEqual(struct.unpack_from('<H', request, 0x50)[0], 5760)
             self.assertEqual(struct.unpack_from('<H', request, 0x62)[0], 3240)
@@ -132,8 +134,8 @@ class CatalogTests(unittest.TestCase):
             # The verified 2V/cnq=0 tune requests about 40 ms; check readout fits it.
             start_256, active_256 = struct.unpack_from('<2H', request, 0xe6)
             self.assertLess(start_256 + active_256, 10240)
-        # Verify built 624-byte ZafSgcTable inside struct k58_catalog (K58_COUNT=33)
-        zaf_off = 18*4 + 33*4 + 33*348 + 33*272
+        # Verify built 624-byte ZafSgcTable inside struct k58_catalog (K58_COUNT=34)
+        zaf_off = 18*4 + 34*4 + 34*348 + 34*272
         self.assertEqual(struct.unpack('<I', u.mem_read(OUT + zaf_off, 4))[0], 1)
         zaf = struct.unpack('<156I', u.mem_read(OUT + zaf_off + 16, 624))
         self.assertEqual(zaf[0x004//4], 0x0dc8 | (85 << 16))
@@ -146,6 +148,7 @@ class CatalogTests(unittest.TestCase):
         # Verify row 31 (0x0822 S35 3:2 5024x3350, 1.395x) request & ZafSgcTable + IPL0_2
         for fill in (0, 165):
             req822 = self.request(OUT, 31, 1, fill)
+            self.assertEqual(struct.unpack_from('<I', req822, 0x00)[0], 2)
             self.assertEqual(struct.unpack_from('<I', req822, 0x20)[0], 0x822)
             self.assertEqual(struct.unpack_from('<H', req822, 0x4c)[0], 12)
             self.assertEqual(struct.unpack_from('<H', req822, 0x50)[0], 5024)
@@ -167,6 +170,7 @@ class CatalogTests(unittest.TestCase):
         for bank in (0, 1):
             for fill in (0, 165):
                 req823 = self.request(OUT, 32, bank, fill)
+                self.assertEqual(struct.unpack_from('<I', req823, 0x00)[0], 2)
                 self.assertEqual(struct.unpack_from('<I', req823, 0x20)[0], 0x823)
                 self.assertEqual(struct.unpack_from('<H', req823, 0x4c)[0], 188)
                 self.assertEqual(struct.unpack_from('<H', req823, 0x50)[0], 4672)
@@ -184,6 +188,28 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(zaf823[0x13c//4], (356 * 11) // 2)
         ipl0_823 = struct.unpack('<28I', u.mem_read(OUT + zaf823_off + 624, 112))
         self.assertEqual(ipl0_823[0], 0x030a0101)
+        # Verify row 33 (0x5220 3200x1792 2x2 100p, H=360/V=2000/cnq=0, Z=75/E=11) + ZafSgcTable + IPL0_2
+        for fill in (0, 165):
+            req5220 = self.request(OUT, 33, 1, fill)
+            self.assertEqual(struct.unpack_from('<I', req5220, 0x00)[0], 0)
+            self.assertEqual(struct.unpack_from('<I', req5220, 0x20)[0], 0x5220)
+            self.assertEqual(struct.unpack_from('<H', req5220, 0x4c)[0], 158)
+            self.assertEqual(struct.unpack_from('<H', req5220, 0x50)[0], 3200)
+            self.assertEqual(struct.unpack_from('<H', req5220, 0x54)[0], 158)
+            self.assertEqual(struct.unpack_from('<H', req5220, 0x62)[0], 1792)
+            self.assertEqual(struct.unpack_from('<H', req5220, 0x88)[0], 75)
+            self.assertEqual(struct.unpack_from('<2H', req5220, 0xf0), (152, 268))
+            self.assertEqual(req5220[0x24:0x3c], struct.pack('<6I', 360, 2000, 0, 360, 2000, 0))
+            self.assertEqual(struct.unpack_from('<H', req5220, 0xe4)[0], 2560)
+        zaf5220_off = zaf823_off + 624 + 112
+        zaf5220 = struct.unpack('<156I', u.mem_read(OUT + zaf5220_off, 624))
+        self.assertEqual(zaf5220[0x004//4], 0x0dc8 | (79 << 16))
+        self.assertEqual(zaf5220[0x034//4], 11 | (0x0dc0 << 16))
+        self.assertEqual(zaf5220[0x038//4], 75 | (2 << 16))
+        self.assertEqual(zaf5220[0x0b4//4], 1792 + 75 + 102)
+        self.assertEqual(zaf5220[0x13c//4], (360 * 11) // 2)
+        ipl0_5220 = struct.unpack('<28I', u.mem_read(OUT + zaf5220_off + 624, 112))
+        self.assertEqual(ipl0_5220[0], 0x010c0101)
         self.assertEqual(bytes(u.mem_read(BASE, len(self.raw))), self.raw)
         self.assertEqual(bytes(u.mem_read(0x1fd1224, 30*348)), self.cache)
 
@@ -231,7 +257,13 @@ class CatalogTests(unittest.TestCase):
         for dst, addr, values in rows:
             self.assertEqual(u.mem_read(dst, 1)[0], changed823.get(addr, values[14]), addr)
         writes.clear()
-        self.assertEqual(self.call(self.syms['k58_stage_bytes'], 0, 33), 1)
+        changed5220 = {1:0x08, 4:1, 5:5, 6:0x63, 7:2, 8:0x93, 9:3, 14:0x0b, 16:0x26, 25:0x30}
+        self.assertEqual(self.call(self.syms['k58_stage_bytes'], 0, 33), 0)
+        self.assertEqual(writes, {r[0] for r in rows})
+        for dst, addr, values in rows:
+            self.assertEqual(u.mem_read(dst, 1)[0], changed5220.get(addr, values[2]), addr)
+        writes.clear()
+        self.assertEqual(self.call(self.syms['k58_stage_bytes'], 0, 34), 1)
         self.assertFalse(writes)
         for index in range(30):
             self.call(self.syms['k58_stage_bytes'], 0, index)

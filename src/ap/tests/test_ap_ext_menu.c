@@ -43,14 +43,28 @@ static void stub_enqueue_fmt(const uint32_t *msg) {
     ++enqueue_fmt_calls;
 }
 static unsigned dlopen_calls;
+static int stub_close(int fd) { (void)fd; return 0; }
 static void *stub_dlopen(const char *path, int flags) {
-    assert(flags == 1 && path != NULL);
-    if (dlopen_calls == 0) assert(strcmp(path, "/log/librawrec.so") == 0);
-    else if (dlopen_calls == 1) assert(strcmp(path, "/usr/lib/librawrec.so") == 0);
+    /* ext_open is stubbed to return -1 -> ext_load_raw_plugin falls back to /usr/lib/liba7iv_loader.so */
+    assert(flags == 2 && path != NULL);
+    assert(dlopen_calls == 0 && strcmp(path, "/usr/lib/liba7iv_loader.so") == 0);
     ++dlopen_calls;
     return NULL;
 }
 static void *stub_dlsym(void *h, const char *s) { (void)h; (void)s; return NULL; }
+static unsigned icon_create_attempts;
+static void stub_imgdata_ctor(void *p) { (void)p; }
+static void stub_imgdata_dtor(void *p) { (void)p; }
+static void stub_create_img_param_ctor(void *p, unsigned w, unsigned h, int f) { (void)p; (void)w; (void)h; (void)f; }
+static void stub_resmgr_create_image(void *p, void *img) { (void)p; (void)img; ++icon_create_attempts; }
+static void *stub_imgdata_sys_get(void *img) { (void)img; return NULL; }
+static void *stub_gfximg_get_internal(void *g) { (void)g; return NULL; }
+static int stub_bmp_write_lock(void *b, int m, void **p) { (void)b; (void)m; if (p) *p = NULL; return -1; }
+static void stub_bmp_write_unlock(void *b) { (void)b; }
+static unsigned stub_imgdata_get_res_id(void *img) { (void)img; return 0xFFFFFFFFu; }
+static int stub_osal_valloc(unsigned q, void **m, unsigned sz, unsigned fl) { (void)q; (void)sz; (void)fl; if (m) *m = NULL; return -1; }
+static int stub_osal_snd(unsigned q, void *m) { (void)q; (void)m; return 0; }
+static int stub_osal_free(unsigned q, void *m) { (void)q; (void)m; return 0; }
 static uintptr_t find(unsigned table, uint64_t key) {
     const struct Binding *b = &tables[table];
     uintptr_t node = ((Map *)(load_base + b->map))->root;
@@ -61,11 +75,12 @@ static uintptr_t find(unsigned table, uint64_t key) {
     }
     return 0;
 }
+static unsigned row_item(unsigned n) { return n==7?5610:5593+n; }
 static void original_records(unsigned t, uintptr_t node, Record *out, unsigned *count) {
     if (!node) return;
     original_records(t,*(uintptr_t *)(node+16),out,count);
     uint64_t k=tables[t].wide?*(uint64_t *)(node+32):*(uint32_t *)(node+32);
-    unsigned added=(t==0||t==3)?k==1589:t==4?k==1567:k>=5593&&k<=5599;
+    unsigned added=(t==0||t==3)?k==1589:t==4?k==1567:((k>=5593&&k<=5599)||k==5610);
     if (!added) {
         assert(*count<tables[t].count);
         out[(*count)++]=(Record){k,tables[t].wide?*(uint64_t *)(node+40):*(uint32_t *)(node+36)};
@@ -95,11 +110,13 @@ static uint64_t factory_boot(void) {
     return UINT64_C(0x1122334455667788);
 }
 static unsigned get_format(void) { return model; }
+static unsigned expect_req_sel;
 static void request_format(uintptr_t *object, unsigned fmt) {
     assert(*object == load_base + 0x7FC7C20);
     unsigned selection=*(unsigned *)(load_base+0x8F60008);
-    assert(selection==0 && get_selection()==0);
+    assert(selection==expect_req_sel);
     ++requests; target = fmt; model = fmt;
+    *(unsigned *)(load_base + 0x7FEAED0) = fmt;
 }
 static unsigned display_count = 7, display_parent = 1;
 static uint64_t factory_display(uintptr_t *util, unsigned type, uint32_t *d) {
@@ -127,14 +144,16 @@ static void relocate(uint64_t lo, uint64_t hi) {
 }
 int main(int argc,char **argv) {
     assert(argc==4); load_base = strtoull(argv[3],NULL,0);
-    const unsigned row_count = 7;
+    const unsigned row_count = 8;
     FILE *f=fopen(argv[1],"rb"); assert(f && !fseek(f,0,SEEK_END));
     image_size=ftell(f); rewind(f); image=malloc(image_size);
     assert(image && fread(image,1,image_size,f)==image_size); fclose(f);
     void *lib=dlopen(argv[2],RTLD_NOW|RTLD_LOCAL); assert(lib);
     code(0x1CD0000,0x1CD4000);
     code(0x320E15C,0x320EA74); code(0x354B498,0x354B930); code(0x27D568C,0x27D5CE4); code(0x3209AA4,0x3209CBC);
-    code(0x272B608,0x272B888);
+    code(0x272B608,0x272B888); code(0x31761C4,0x3177FAC);
+    code(0x379BFFC,0x379CD7C); code(0x37ABF60,0x37AC56C); code(0x37A39B8,0x37A3DE8); code(0x37A2D40,0x37A3150);
+    code(0x379F570,0x379FFD8);
     { Elf64_Ehdr *eh=(Elf64_Ehdr *)image; Elf64_Phdr *ph=(Elf64_Phdr *)(image+eh->e_phoff);
       code(0x50BBA00, ph[0].p_vaddr + ph[0].p_filesz); }
     code(0x17379B0,0x17379B4); code(0x1C15BF0,0x1C15C24); code(0x1C9F054,0x1C9F07C);
@@ -148,6 +167,7 @@ int main(int argc,char **argv) {
     unsigned sw_val = 1; write_ram(load_base+0x8002328,&sw_val,4);   /* Movie/S&Q dial */
     unsigned dr_val = 1; write_ram(load_base+0x7FE28D8,&dr_val,4);   /* direct_rec OFF */
     unsigned std_val = 0; write_ram(load_base+0x8003548,&std_val,4);
+    unsigned fmt_init = 6; write_ram(load_base+0x7FEAED0,&fmt_init,4);
     write_ram(load_base+0x7FEAF48,&hs4k_rate,4);
     write_ram(load_base+0x7FEAF98,&shd_rate,4);
     imported(lib,0x1715F50,"_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base");
@@ -164,6 +184,19 @@ int main(int argc,char **argv) {
     trampoline(0x1C8371C,shd_item_restriction);
     trampoline(0x1716310,stub_dlopen);
     trampoline(0x17166A0,stub_dlsym);
+    trampoline(0x17173F0,stub_close);
+    trampoline(0x1715380,stub_imgdata_ctor);
+    trampoline(0x1715BC0,stub_imgdata_dtor);
+    trampoline(0x17172B0,stub_create_img_param_ctor);
+    trampoline(0x1715FD0,stub_resmgr_create_image);
+    trampoline(0x1714DD0,stub_imgdata_sys_get);
+    trampoline(0x1715510,stub_gfximg_get_internal);
+    trampoline(0x1717830,stub_bmp_write_lock);
+    trampoline(0x1716D20,stub_bmp_write_unlock);
+    trampoline(0x1716900,stub_imgdata_get_res_id);
+    trampoline(0x1718130,stub_osal_valloc);
+    trampoline(0x17169C0,stub_osal_snd);
+    trampoline(0x1718450,stub_osal_free);
     /* Missing sidecar fixture; detailed POSIX behavior runs under Unicorn. */
     uint32_t missing[]={0x12800000,0xD65F03C0};
     write_ram(load_base+0x1715170,missing,sizeof(missing));
@@ -172,6 +205,7 @@ int main(int argc,char **argv) {
     *preference=2;
     uint64_t (*init)(void)=(void *)(load_base+0x17379B0);
     assert(init()==UINT64_C(0x1122334455667788) && boot_calls==1);
+    assert(dlopen_calls==1);
     assert(init()==UINT64_C(0x1122334455667788) && boot_calls==2);
     assert(*selected==0 && *preference==2);
     for (unsigned i=0;i<7;++i) {
@@ -194,9 +228,11 @@ int main(int argc,char **argv) {
     uintptr_t page=find(0,1589), rows=find(1,5593);
     assert(page==load_base+0x8F60018 && rows==load_base+0x8F600D8);
     for (unsigned n=0;n<row_count;++n) {
-        assert(find(1,5593+n)==rows+128*n && find(2,5593+n)==1567);
-        assert(find(5,5593+n)==5593+n && find(6,5593+n)==5593+n);
+        unsigned it=row_item(n);
+        assert(find(1,it)==rows+128*n && find(2,it)==1567);
+        assert(find(5,it)==it && find(6,it)==it);
     }
+    for (unsigned raw_it=5600;raw_it<=5609;++raw_it) assert(find(1,raw_it)==0);
     assert(find(3,1589)==1567 && find(4,1567)==1589);
     assert(*(uint32_t *)(page+84)==row_count && *(uintptr_t *)(page+88)==rows);
     assert(*(uint32_t *)page==0x0200FFF1);
@@ -208,13 +244,14 @@ int main(int argc,char **argv) {
     assert(page_restr()==0); page_blocked=3; assert(page_restr()==3); page_blocked=0;
     for (unsigned n=0;n<row_count;++n) {
         uint32_t *r=(void *)(rows+128*n);
-        assert(r[0]==5593+n && r[1]==5593+n && r[13]==n && r[16]==0x3B98);
+        unsigned it=row_item(n);
+        assert(r[0]==it && r[1]==it && r[13]==n && r[16]==0x3B98);
         assert(r[2]==(n?0x0200FFF1+n:0x0200871F));
         assert(r[3]==((n==3||n==5)?0x02002A75U:0x020024D5U));
         assert(r[8]==((n==3||n==5)?0x02003A7FU:0x02003A78U));
         for (unsigned c=0;c<20;++c)
             assert(*(uint16_t *)((char *)r+68+2*c)==(n?1:0));
-        assert(*(uint16_t *)((char *)r+116)==(n==6?4232:(n>=4?(4232+n-4):(n==3?106:4231))));
+        assert(*(uint16_t *)((char *)r+116)==(n>=6?4232:(n>=4?(4232+n-4):(n==3?106:4231))));
     }
     uintptr_t (*restriction)(unsigned)=(void *)(load_base+0x1C9F054);
     for (unsigned i=0;i<4230;++i) assert(restriction(i)==*(uintptr_t *)(load_base+0x510D408+8*i));
@@ -224,11 +261,13 @@ int main(int argc,char **argv) {
     item_blocked=2; assert(((unsigned (*)(void))cb)()==2); item_blocked=0;
     assert(restriction(0x10000+4231)==cb);
     /* HS4K 24p (idx=117) blocked iff selected in {1,2}; XAVC S HD 30/25/24/120/100p (131..135) blocked iff selected==3 */
+    *(unsigned *)(load_base + 0x7FEAED0) = 6;
     *selected = 1;
     uintptr_t cb117 = restriction(117);
     assert(cb117 != *(uintptr_t *)(load_base+0x510D408+8*117) && ((unsigned (*)(void))cb117)()==1);
     for (unsigned idx=129; idx<=135; ++idx)
         assert(restriction(idx)==*(uintptr_t *)(load_base+0x510D408+8*idx));
+    *(unsigned *)(load_base + 0x7FEAED0) = 8;
     *selected = 3;
     assert(restriction(117)==*(uintptr_t *)(load_base+0x510D408+8*117));
     assert(restriction(129)==*(uintptr_t *)(load_base+0x510D408+8*129));
@@ -237,6 +276,7 @@ int main(int argc,char **argv) {
         uintptr_t cbs = restriction(idx);
         assert(cbs != *(uintptr_t *)(load_base+0x510D408+8*idx) && ((unsigned (*)(void))cbs)()==1);
     }
+    *(unsigned *)(load_base + 0x7FEAED0) = 6;
     *selected = 0;
     assert(restriction(117)==*(uintptr_t *)(load_base+0x510D408+8*117));
     for (unsigned idx=131; idx<=135; ++idx)
@@ -274,10 +314,11 @@ int main(int argc,char **argv) {
     item_blocked=1; unsigned checks=item_checks;
     confirm(5594); assert(requests==0 && *selected==0 && item_checks==checks+1);
     item_blocked=0;
-    /* Confirm 5593 (hidden off row) and out-of-range items are ignored */
-    confirm(5593); confirm(5592); confirm(5600); assert(requests==0);
+    /* Confirm 5593 (hidden off row), RAW plugin items 5600..5608, and out-of-range items are ignored */
+    confirm(5593); confirm(5592); confirm(5600); confirm(5608); confirm(5611); assert(requests==0);
     /* Confirm 5594 with HS4K rate=4 (24p) auto-switches rate to 0 (NTSC 60p) */
     hs4k_rate = 4; std_val = 0; write_ram(load_base+0x8003548,&std_val,4);
+    expect_req_sel = 1;
     confirm(5594);
     assert(requests==1 && target==6 && *selected==1 && *preference==1 && get()==1);
     assert(rate_requests==1 && target_rate==0 && hs4k_rate==0);
@@ -287,6 +328,7 @@ int main(int argc,char **argv) {
     confirm(5595);
     assert(requests==1 && *selected==1 && *preference==1 && get()==1);
     shd_rate = 5; /* 120p -> must auto-switch to NTSC 60p (0) */
+    expect_req_sel = 3;
     confirm(5596);
     assert(requests==2 && target==8 && model==8 && *selected==3 && *preference==3 && get()==3);
     assert(rate_requests==2 && target_rate==0 && shd_rate==0);
@@ -299,23 +341,30 @@ int main(int argc,char **argv) {
     assert((insn >> 26) == 0x25);
     int32_t imm26 = ((int32_t)(insn << 6)) >> 6;
     ff_confirm = (void *)(load_base + 0x1CD2F40 + (int64_t)imm26 * 4);
+    expect_req_sel = 0;
     ff_confirm(&svc, 8);
     assert(requests==3 && target==8 && *selected==0 && *preference==0 && get()==0);
     assert(enqueue_apsc_calls==3 && enqueue_fmt_calls==3);
-    /* Re-confirming 5596 from stock XAVC S HD 60p (8->8 same-rate) MUST enqueue 0x71+0xF3 */
+    /* Re-confirming 5596 from stock XAVC S HD 60p (8->8 same-rate) sends 0x71 before direct-target request */
+    expect_req_sel = 3;
     confirm(5596);
     assert(requests==4 && target==8 && *selected==3 && *preference==3 && get()==3);
-    assert(enqueue_apsc_calls==4 && enqueue_fmt_calls==4);
-    /* Switching to 5594 (8->6) and exiting to stock XAVC HS 4K (6->6) MUST enqueue 0x71+0xF3 */
+    assert(enqueue_apsc_calls==4 && enqueue_fmt_calls==3);
+    /* Switching to 5594 (8->6 ext-to-ext same-rate): direct-target request with zero redundant 0x71/0xF3 */
+    expect_req_sel = 1;
     confirm(5594);
     assert(requests==5 && target==6 && *selected==1 && *preference==1 && get()==1);
+    assert(enqueue_apsc_calls==4 && enqueue_fmt_calls==3);
+    /* Exiting to stock XAVC HS 4K (6->6) enqueues 0x71 + 0xF3 */
+    expect_req_sel = 0;
     ff_confirm(&svc, 6);
     assert(requests==6 && target==6 && *selected==0 && *preference==0 && get()==0);
-    assert(enqueue_apsc_calls==6 && enqueue_fmt_calls==6);
-    /* Switching back from stock XAVC HS 4K 60p (model=6, rate=0) -> 5594 MUST also enqueue 0x71+0xF3 */
+    assert(enqueue_apsc_calls==5 && enqueue_fmt_calls==4);
+    /* Switching back from stock XAVC HS 4K 60p (model=6, rate=0) -> 5594 sends 0x71 before direct-target request */
+    expect_req_sel = 1;
     confirm(5594);
     assert(requests==7 && target==6 && *selected==1 && *preference==1 && get()==1);
-    assert(enqueue_apsc_calls==7 && enqueue_fmt_calls==7);
+    assert(enqueue_apsc_calls==6 && enqueue_fmt_calls==4);
     /* Non-Movie modes (S&Q=12/16, Photo=0): hide menu 1567, unblock HS4K 24p (117) & SHD rates (131..135),
      * ext_get() returns 0 without clobbering preference, and ext_confirm() is a no-op. */
     display_count=7; display_parent=1;

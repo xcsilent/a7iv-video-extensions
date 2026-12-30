@@ -1,183 +1,123 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="darkroom">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A7 IV Color Lab · 创意外观+ / 视频 LUT / 格式转换</title>
-  <meta name="description" content="Sony α7 IV (ILCE-7M4) 机内创意外观+ (.clk)、视频 LUT (.cube) 在线滤镜库（含作者转换与第三方社区滤镜），以及纯本地运行的格式转换工具。" />
+  <title>A7 IV Color &amp; AF Lab · 滤镜库 / 格式转换 / 自定义对焦模型</title>
+  <meta name="description" content="Sony α7 IV (ILCE-7M4) 机内创意外观+ (.clk)、视频 17³ LUT (.cube)、AFM1 v1 自定义识别对焦模型 (.afm)，以及纯浏览器本地运行的格式转换工具。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <script>
     (function () {
-      var t = localStorage.getItem("a7iv-theme") || "auto";
-      document.documentElement.dataset.theme = t;
+      try {
+        var m = localStorage.getItem("a7iv-mode-v3") || "darkroom";
+        document.documentElement.dataset.mode = m === "paper" ? "paper" : "darkroom";
+      } catch (e) {
+        document.documentElement.dataset.mode = "darkroom";
+      }
     })();
   </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="#clk" data-tab-link="clk">
-        <span class="brand-mark">α7 IV</span>
-        <span class="brand-text">
-          <strong>Color Lab</strong>
-          <small>ILCE-7M4 · 机内滤镜与调色工具</small>
-        </span>
+    <div class="topbar-inner">
+      <a class="brand" href="#library" data-tab-link="library">
+        <span class="seal-mark" aria-hidden="true">α7IV</span>
+        <span class="brand-title">A7 IV Color &amp; AF Lab</span>
+        <span class="brand-sub">ILCE-7M4</span>
       </a>
 
       <nav class="nav-tabs" role="tablist" aria-label="主导航">
-        <button class="nav-tab active" role="tab" aria-selected="true" data-tab="clk">
-          创意外观+ <span class="tab-ext">.clk</span>
-        </button>
-        <button class="nav-tab" role="tab" aria-selected="false" data-tab="cube">
-          视频 LUT <span class="tab-ext">.cube</span>
+        <button class="nav-tab active" role="tab" aria-selected="true" data-tab="library">
+          <span class="nav-idx">01</span>滤镜库
         </button>
         <button class="nav-tab" role="tab" aria-selected="false" data-tab="converter">
-          格式转换 <span class="tab-ext">.clk ⇄ DCP/XMP</span>
+          <span class="nav-idx">02</span>格式转换
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="af">
+          <span class="nav-idx">03</span>对焦模型 <span class="status-pill">.afm</span>
         </button>
       </nav>
 
-      <div class="topbar-actions">
-        <button class="theme-toggle" id="btn-theme-toggle" type="button" title="切换外观：跟随系统 / 纯黑 / 浅色">
-          跟随系统
-        </button>
+      <div class="topbar-right">
+        <div class="mode-switch" role="group" aria-label="审图环境切换">
+          <button class="mode-btn active" type="button" data-mode="darkroom">暗房中灰</button>
+          <button class="mode-btn" type="button" data-mode="paper">中性宣纸</button>
+        </div>
         <a class="gh-link" href="https://github.com/xcsilent/a7iv-video-extensions" target="_blank" rel="noopener">
-          GitHub 仓库 ↗
+          GitHub ↗
         </a>
       </div>
     </div>
   </header>
 
-  <main class="container main-content">
-    <!-- ===================== TAB 1: 创意外观+ (.clk) ===================== -->
-    <section id="panel-clk" class="tab-panel active" role="tabpanel">
-      <div class="hero-card">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">SONY α7 IV · 机内直出滤镜</div>
-          <h1>创意外观+ 滤镜库 <span class="accent">.clk</span></h1>
-          <p>
-            收录<strong>作者转换</strong>与<strong>第三方社区</strong>（Hearts-Ace #m4、Erlla）两大分区的 α7 IV 机内滤镜。
-            拷入 SD 卡即可在相机里直接调用、拍照直出，每款均标明原始来源与色彩还原度，并支持统一实拍前后对比。
-          </p>
-          <div class="sd-guide">
-            <span class="sd-label">拷入 SD 卡目录</span>
-            <code id="clk-sd-path">/PRIVATE/SONY/PRO/CLK/</code>
-            <button class="copy-btn" data-copy="/PRIVATE/SONY/PRO/CLK/">复制路径</button>
+  <main class="container">
+    <!-- ===================== TAB 1: UNIFIED FILTER LIBRARY (.clk + .cube) ===================== -->
+    <section id="panel-library" class="tab-panel active" role="tabpanel">
+      <div class="compact-header">
+        <div class="header-left">
+          <h1>
+            A7 IV 风格滤镜库
+            <span class="header-meta" id="lib-counts-meta">加载中...</span>
+          </h1>
+          <div class="sd-inline">
+            <span class="header-meta" id="lib-sd-meta">当前输出：拍照机内直出 <code>.clk</code> · SD 卡 <code>/PRIVATE/SONY/PRO/CLK/</code> · CFA 卡 <code>/SONY/PRO/CLK/</code></span>
+            <button class="btn btn-xs copy-btn" id="btn-copy-lib-sd" type="button" data-copy="/PRIVATE/SONY/PRO/CLK/">复制 SD 路径</button>
           </div>
         </div>
-        <div class="hero-stats">
-          <div class="stat-box">
-            <span class="stat-val" id="stat-clk-total">--</span>
-            <span class="stat-lbl">全部滤镜</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-val stat-accent" id="stat-clk-author">--</span>
-            <span class="stat-lbl">作者转换</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-val" id="stat-clk-community">--</span>
-            <span class="stat-lbl">第三方社区</span>
-          </div>
-          <button class="btn btn-primary btn-batch" id="btn-zip-clk" type="button">
-            打包下载当前筛选 (.zip)
-          </button>
+        <div class="format-segment" role="tablist" aria-label="输出格式模式">
+          <button class="fmt-btn active" type="button" data-fmt="clk">拍照直出 <span class="fmt-ext">.clk</span></button>
+          <button class="fmt-btn" type="button" data-fmt="cube">视频 LUT <span class="fmt-ext">17³ .cube</span></button>
         </div>
       </div>
 
-      <div class="group-bar" id="clk-group-tabs" role="tablist" aria-label="滤镜来源分区"></div>
-      <div class="sub-group-bar" id="clk-community-tabs" role="tablist" aria-label="第三方社区仓库作者" hidden></div>
-
-      <div class="toolbar" data-gallery="clk">
-        <div class="pill-group" id="clk-brand-pills"></div>
+      <!-- Row 1: Source Group + Sort + Search + Batch ZIP -->
+      <div class="toolbar-row">
+        <div class="chip-row" id="lib-group-tabs" role="tablist" aria-label="滤镜来源分区"></div>
         <div class="toolbar-right">
-          <select id="clk-sort" class="select-input" aria-label="排序方式">
+          <select id="lib-sort" class="ctrl-input" aria-label="排序方式">
             <option value="default">默认排序</option>
-            <option value="de-asc">色彩最准优先 (ΔE00)</option>
+            <option value="de-asc">色彩最准 (ΔE00)</option>
             <option value="p95-asc">极值误差最低 (P95)</option>
             <option value="name-asc">按名称 A-Z</option>
           </select>
-          <input id="clk-search" class="search-input" type="search" placeholder="搜索滤镜名称、胶片或品牌..." />
+          <input id="lib-search" class="ctrl-input search-input" type="search" placeholder="搜索滤镜、胶片或品牌..." />
+          <button class="btn" id="btn-zip-lib" type="button">打包当前筛选 (.zip)</button>
         </div>
       </div>
 
-      <div id="clk-grid" class="card-grid" aria-live="polite"></div>
+      <!-- Row 1.5: Community Repo Author Sub-Tabs -->
+      <div class="sub-author-bar" id="lib-community-tabs" role="tablist" aria-label="第三方社区仓库作者" hidden></div>
+
+      <!-- Row 2: Dynamic Brand Pills + Hold-to-Compare Hint -->
+      <div class="toolbar-row">
+        <div class="chip-row" id="lib-brand-pills"></div>
+        <span class="header-meta hold-tip">提示：按住任意样片不放，直接看 Sony ST 原图对比</span>
+      </div>
+
+      <!-- 4-Column High-Density Zero-Noise Gallery -->
+      <div id="lib-grid" class="card-grid" aria-live="polite"></div>
     </section>
 
-    <!-- ===================== TAB 2: 视频 LUT (.cube) ===================== -->
-    <section id="panel-cube" class="tab-panel" role="tabpanel" hidden>
-      <div class="hero-card">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">SONY α7 IV · 视频 3D-LUT (17×17×17 · S-Log3 / S-Gamut3.Cine)</div>
-          <h1>视频 LUT 滤镜库 <span class="accent">.cube</span></h1>
-          <p>
-            涵盖<strong>作者转换</strong>与<strong>第三方社区</strong>全系列 17×17×17 视频 <code>.cube</code>（输入 <strong>S-Log3 / S-Gamut3.Cine</strong>，输出 <strong>Rec.709</strong>）。
-            拷入 SD 卡即可用于相机 Log 监看与 <strong>PPLUT1–4</strong> 机内直出，也能直接拖进达芬奇、FCPX 或 Premiere 后期调色。
-          </p>
-          <div class="sd-guide">
-            <span class="sd-label">拷入 SD 卡目录</span>
-            <code id="cube-sd-path">/PRIVATE/SONY/PRO/LUT/</code>
-            <button class="copy-btn" data-copy="/PRIVATE/SONY/PRO/LUT/">复制路径</button>
-          </div>
-        </div>
-        <div class="hero-stats">
-          <div class="stat-box">
-            <span class="stat-val" id="stat-cube-total">--</span>
-            <span class="stat-lbl">全部视频 LUT</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-val stat-accent" id="stat-cube-author">--</span>
-            <span class="stat-lbl">作者转换</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-val" id="stat-cube-community">--</span>
-            <span class="stat-lbl">第三方社区</span>
-          </div>
-          <button class="btn btn-primary btn-batch" id="btn-zip-cube" type="button">
-            打包下载当前筛选 (.zip)
-          </button>
-        </div>
-      </div>
-
-      <div class="group-bar" id="cube-group-tabs" role="tablist" aria-label="视频 LUT 来源分区"></div>
-      <div class="sub-group-bar" id="cube-community-tabs" role="tablist" aria-label="第三方社区仓库作者" hidden></div>
-
-      <div class="toolbar" data-gallery="cube">
-        <div class="pill-group" id="cube-brand-pills"></div>
-        <div class="toolbar-right">
-          <select id="cube-sort" class="select-input" aria-label="排序方式">
-            <option value="default">默认排序</option>
-            <option value="de-asc">色彩最准优先 (ΔE00)</option>
-            <option value="p95-asc">极值误差最低 (P95)</option>
-            <option value="name-asc">按名称 A-Z</option>
-          </select>
-          <input id="cube-search" class="search-input" type="search" placeholder="搜索 LUT 名称、胶片或品牌..." />
-        </div>
-      </div>
-
-      <div id="cube-grid" class="card-grid" aria-live="polite"></div>
-    </section>
-
-    <!-- ===================== TAB 3: 在线转换器 ===================== -->
+    <!-- ===================== TAB 2: STREAMLINED LOCAL CONVERTER ===================== -->
     <section id="panel-converter" class="tab-panel" role="tabpanel" hidden>
-      <div class="hero-card hero-compact">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">纯本地运行 · 文件不上传服务器</div>
-          <h1>滤镜格式互转 <span class="accent">.clk ⇄ 后期预设</span></h1>
-          <p>
-            所有转换都在你的浏览器本地完成，不会上传任何照片或预设。
-            你可以把 Lightroom 预设、相机配置文件、3D-LUT 等转换成 α7 IV 机内直出滤镜（<code>.clk</code>）；
-            也可以把机内 <code>.clk</code> 反向导出给后期软件，让相机直出和电脑修图保持同一套色调。
-          </p>
+      <div class="compact-header">
+        <div class="header-left">
+          <h1>本地滤镜格式转换 <span class="header-meta">纯浏览器运行 · 照片与预设绝不上传</span></h1>
+          <div class="header-meta">支持 <code>.xmp</code> / <code>.dcp</code> / <code>.xml</code> / <code>.cube</code> / <code>.json</code> / <code>.bin</code> 与机内 <code>.clk</code> 双向互转</div>
         </div>
-        <div class="engine-status-card">
-          <div class="engine-badge" id="py-status-badge">转换引擎待命（点转换时自动启动）</div>
-          <p class="engine-hint" id="py-status-desc">首次使用会自动下载约 15 MB 本地计算组件，之后浏览器会自动缓存，无需重复下载。</p>
-          <button class="btn btn-secondary" id="btn-init-pyodide" type="button">提前加载组件</button>
+        <div class="engine-bar">
+          <span class="engine-badge" id="py-status-badge">转换引擎待命</span>
+          <button class="btn btn-xs" id="btn-init-pyodide" type="button">提前加载组件</button>
         </div>
       </div>
+      <p class="engine-hint-line" id="py-status-desc">首次转换会自动下载约 15 MB 本地计算组件（Pyodide），之后浏览器缓存无需重复下载。</p>
 
       <div class="converter-layout">
         <!-- Left column: inputs & options -->
-        <div class="conv-card">
+        <div class="panel-box">
           <div class="conv-head-row">
             <h2>1. 选择方向并放入文件</h2>
             <div class="mode-switch" role="tablist" aria-label="转换方向">
@@ -239,10 +179,10 @@
           </div>
 
           <div class="conv-actions">
-            <button class="btn btn-primary" id="btn-run-convert" type="button" disabled>
+            <button class="btn btn-jade" id="btn-run-convert" type="button" disabled>
               开始生成相机 .clk
             </button>
-            <button class="btn btn-secondary" id="btn-dcp-to-xml" type="button" disabled>
+            <button class="btn" id="btn-dcp-to-xml" type="button" disabled>
               仅将 DCP 无损转为 XML
             </button>
           </div>
@@ -254,11 +194,11 @@
         </div>
 
         <!-- Right column: results & live preview -->
-        <div class="conv-card">
+        <div class="panel-box">
           <h2>2. 转换结果与实拍试看</h2>
 
           <div id="conv-empty-result" class="empty-result">
-            转换完成后，这里会显示色彩还原度（ΔE00，数值越小越接近原预设）、24 色卡前后对比和下载按钮；你也可以选一张自己的照片，实时拖动滑块看效果。
+            转换完成后，这里会显示色彩还原度（ΔE00，数值越小越接近原预设）、24 色卡中性灰对比和下载按钮；你也可以选一张自己的照片，实时拖动滑块看效果。
           </div>
 
           <div id="conv-result-box" class="result-box" hidden>
@@ -266,9 +206,9 @@
             <div id="conv-export-summary" class="export-summary" hidden></div>
             <div id="conv-warnings" class="warning-box" hidden></div>
 
-            <div class="swatch-section">
+            <div class="swatch-box">
               <div class="swatch-caption">
-                <span>24 色卡前后对比</span>
+                <span>24 色卡前后对比（纯中性灰 #242424 衬底）</span>
                 <small>上排：索尼标准 (ST) · 下排：应用滤镜后</small>
               </div>
               <div class="swatch-dual" id="conv-swatch-dual"></div>
@@ -279,7 +219,7 @@
             <div class="preview-tester">
               <div class="preview-tester-head">
                 <strong>拿自己的照片试看效果（选填）</strong>
-                <label class="btn btn-secondary btn-sm">
+                <label class="btn btn-xs">
                   选一张本地照片
                   <input id="conv-preview-input" type="file" accept="image/jpeg,image/png,image/webp" hidden />
                 </label>
@@ -302,10 +242,10 @@
       </div>
 
       <!-- Format Guide -->
-      <div class="conv-card format-guide-card">
+      <div class="panel-box format-guide-card">
         <div class="conv-head-row">
           <h2>支持的格式与用途说明</h2>
-          <span class="format-guide-sub">拖入文件会自动识别格式并切换转换方向</span>
+          <span class="header-meta">拖入文件会自动识别格式并切换转换方向</span>
         </div>
         <div class="format-guide-grid">
           <div class="format-item">
@@ -314,7 +254,7 @@
               <span class="format-dir dir-both">双向核心</span>
             </div>
             <strong>索尼 α7 IV 机内创意外观+ 滤镜</strong>
-            <p>拷入 SD 卡 <code>/PRIVATE/SONY/PRO/CLK/</code> 即可在相机里直接调用、拍照直出；也能在这里反向导出为各类后期软件预设。</p>
+            <p>拷入 SD 卡 <code>/PRIVATE/SONY/PRO/CLK/</code> 或 CFA 卡（CFexpress Type A）<code>/SONY/PRO/CLK/</code> 即可在相机里直接调用、拍照直出；也能反向导出为各类后期软件预设。</p>
           </div>
 
           <div class="format-item">
@@ -323,7 +263,7 @@
               <span class="format-dir dir-both">双向互转</span>
             </div>
             <strong>Lightroom / Camera Raw 配置文件</strong>
-            <p>Adobe 生态最常用的增强配置文件（内置 33³ 色彩表）。支持导入做成机内滤镜，也推荐从 <code>.clk</code> 导出给 RAW 修图使用。</p>
+            <p>Adobe 生态常用增强配置文件（内置 33³ 色彩表）。支持导入做成机内滤镜，也推荐从 <code>.clk</code> 导出给 RAW 修图使用。</p>
           </div>
 
           <div class="format-item">
@@ -350,13 +290,13 @@
               <span class="format-dir dir-both">双向互转</span>
             </div>
             <strong>通用 3D-LUT 调色文件</strong>
-            <p>支持将 sRGB <code>.cube</code> 转为机内滤镜；导出时可选 <strong>33³ sRGB</strong>（达芬奇 / PR / FCPX 通用）或 <strong>17³ S-Log3</strong>（相机监看 / PPLUT 直出）。</p>
+            <p>支持将 sRGB <code>.cube</code> 转为机内滤镜；导出时可选 <strong>33³ sRGB</strong>（达芬奇 / PR / FCPX）或 <strong>17³ S-Log3</strong>（机内监看 / PPLUT）。</p>
           </div>
 
           <div class="format-item">
             <div class="format-item-head">
               <code class="format-ext">.json</code>
-              <span class="format-dir dir-in">导入 → .clk</span>
+              <span class="format-dir">导入 → .clk</span>
             </div>
             <strong>Erlla / Hearts-Ace 开源滤镜配方</strong>
             <p>兼容开源社区发布的 JSON 格式滤镜，拖入即可直接生成 α7 IV 机内 <code>.clk</code> 以及配套的 S-Log3 视频 <code>.cube</code>。</p>
@@ -365,7 +305,7 @@
           <div class="format-item">
             <div class="format-item-head">
               <code class="format-ext">.bin</code>
-              <span class="format-dir dir-in">导入 → .clk</span>
+              <span class="format-dir">导入 → .clk</span>
             </div>
             <strong>R5CUST4 多槽位滤镜包</strong>
             <p>支持将包含多个自定义槽位的固件 <code>.bin</code> 滤镜包一次性拆解转换，并自动打包为 ZIP 下载。</p>
@@ -373,7 +313,142 @@
         </div>
       </div>
     </section>
+
+    <!-- ===================== TAB 3: CUSTOM AF MODELS (.afm) ===================== -->
+    <section id="panel-af" class="tab-panel" role="tabpanel" hidden>
+      <div class="compact-header">
+        <div class="header-left">
+          <h1>
+            自定义对焦模型库
+            <span class="header-meta">AFM1 v1 单文件容器 · AED2 / BED 双宿主共存 · 上限 16 套</span>
+          </h1>
+          <div class="sd-inline">
+            <span class="header-meta">拷入 SD 卡 <code>/PRIVATE/SONY/PRO/AF/</code> 或 CFA 卡 <code>/SONY/PRO/AF/</code> 导入后，直接融入原厂「脸/眼摄体检测」列表</span>
+            <button class="btn btn-xs copy-btn" type="button" data-copy="/PRIVATE/SONY/PRO/AF/">复制 SD 路径</button>
+          </div>
+        </div>
+        <a class="btn btn-jade" href="https://github.com/xcsilent/a7iv-video-extensions" target="_blank" rel="noopener">
+          查看仓库发布进度 ↗
+        </a>
+      </div>
+
+      <div class="af-layout">
+        <!-- Left: Live Viewfinder HUD + In-Camera Menu Preview -->
+        <div class="panel-box af-viewer-panel">
+          <div class="af-stage" id="af-stage">
+            <img class="af-stage-img" id="af-stage-img" src="assets/af/car_aed2_demo.webp" alt="Car 2026 · AED2 v1 对焦演示" decoding="async" />
+            <div class="af-stage-vignette" aria-hidden="true"></div>
+            <div class="af-grid-lines" aria-hidden="true"></div>
+            <div class="af-crosshair" aria-hidden="true"></div>
+
+            <!-- Simulated Sony Subject Detection Merged Menu Overlay -->
+            <div class="af-sony-menu" id="af-sony-menu">
+              <div class="af-sony-menu-head">脸/眼摄体检测（融合列表）</div>
+              <div class="af-sony-menu-row">
+                <span class="af-menu-ico">人</span><span>人（原厂）</span>
+              </div>
+              <div class="af-sony-menu-row">
+                <span class="af-menu-ico">动</span><span>动物（原厂）</span>
+              </div>
+              <div class="af-sony-menu-row">
+                <span class="af-menu-ico">鸟</span><span>鸟类（原厂）</span>
+              </div>
+              <div class="af-sony-menu-row active" id="af-menu-active-row">
+                <span class="af-menu-ico custom" id="af-menu-badge">CAR</span>
+                <span id="af-menu-name">Car 2026 · AED2 v1（汽车识别）</span>
+              </div>
+              <div class="af-sony-menu-help" id="af-menu-help">Detects cars and vehicles (AED2 v1).</div>
+            </div>
+
+            <div class="af-body-box" id="af-body-box">
+              <span class="af-body-tag" id="af-hud-tag">CAR · AED2 v1 99.1%</span>
+            </div>
+            <div class="af-eye-box" id="af-eye-box">
+              <span class="af-eye-tag" id="af-eye-tag">FRONT 98.2%</span>
+            </div>
+            <div class="af-hud" id="af-hud-bar">
+              <span id="af-hud-mode">AF-C · 广域跟踪 [Car 2026 · AED2]</span>
+              <span id="af-hud-metrics">SA07 Dual-Dict · 4-File AED2</span>
+            </div>
+          </div>
+          <div class="af-viewer-bar">
+            <div class="af-toggles">
+              <label class="check-item"><input type="checkbox" id="af-chk-menu" checked /><span>机内 Fn 融合菜单</span></label>
+              <label class="check-item"><input type="checkbox" id="af-chk-body" checked /><span>主体框</span></label>
+              <label class="check-item"><input type="checkbox" id="af-chk-eye" checked /><span>关键点锁定</span></label>
+              <label class="check-item"><input type="checkbox" id="af-chk-hud" checked /><span>遥测状态栏</span></label>
+            </div>
+            <span class="header-meta">点击下方模型卡片可切换宿主与菜单预览</span>
+          </div>
+        </div>
+
+        <!-- Right: Selected Model Spec Card -->
+        <div class="panel-box af-spec-panel">
+          <div>
+            <div class="af-spec-top-tags">
+              <span class="header-meta" id="af-detail-cat">汽车 / 火车</span>
+              <span class="af-host-pill" id="af-detail-host">AED2 宿主</span>
+            </div>
+            <h2 class="af-detail-title" id="af-detail-name">Car 2026 · AED2 v1（汽车识别 · 主力）</h2>
+            <p class="af-detail-desc" id="af-detail-desc">
+              基于 SA_AED2_SA07 v1 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型，内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。
+            </p>
+          </div>
+          <div class="af-train-box" id="af-detail-metrics" hidden></div>
+          <div class="af-spec-grid" id="af-detail-specs"></div>
+          <div class="af-detail-actions" id="af-detail-actions"></div>
+        </div>
+      </div>
+
+      <div class="toolbar-row" style="margin-top:16px">
+        <div class="chip-row" id="af-cat-pills"></div>
+        <span class="header-meta" id="stat-af-total-label">共 2 个模型条目</span>
+      </div>
+
+      <div class="af-card-grid" id="af-grid" aria-live="polite"></div>
+
+      <!-- Deployment & Architecture Quick Guide -->
+      <div class="panel-box af-guide-card">
+        <div class="conv-head-row">
+          <h2>AFM1 v1 模型部署与原厂一体化说明</h2>
+          <span class="header-meta">SD / CFA 卡导入 · 原厂菜单一体化切换</span>
+        </div>
+        <div class="af-steps-grid">
+          <div class="format-item">
+            <div class="format-item-head">
+              <code class="format-ext">STEP 01</code>
+              <span class="format-dir dir-both">存储卡拷贝</span>
+            </div>
+            <strong>拷入 .afm 单文件容器</strong>
+            <p>将下载的 <code>*.afm</code>（上限 1.5 MiB，内置权重、<code>70×60</code> 图标与 34 语说明）拷入 SD 卡 <code>/PRIVATE/SONY/PRO/AF/</code> 或 CFA 卡（CFexpress Type A）<code>/SONY/PRO/AF/</code> 目录。</p>
+          </div>
+          <div class="format-item">
+            <div class="format-item-head">
+              <code class="format-ext">STEP 02</code>
+              <span class="format-dir dir-both">机身导入</span>
+            </div>
+            <strong>导入机身持久库（上限 16 套）</strong>
+            <p>机身自动校验格式与宿主通道并写入持久库，拔卡重启后依然自动恢复当前选中的自定义识别模型。</p>
+          </div>
+          <div class="format-item">
+            <div class="format-item-head">
+              <code class="format-ext">STEP 03</code>
+              <span class="format-dir dir-both">原厂切换</span>
+            </div>
+            <strong>主菜单 / Fn / 自定义键一体化切换</strong>
+            <p>自定义模型直接排在原厂「人 / 动物 / 鸟类」之后，AED2 与 BED 双宿主可共存并支持拍摄中热切换。</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <!-- ===================== FLOATING COLLECTION BAR ===================== -->
+  <div class="collect-bar" id="collect-bar" hidden>
+    <span>已收藏 <strong id="collect-count">0</strong> 款滤镜</span>
+    <button class="btn btn-jade btn-xs" type="button" id="btn-zip-selected">打包收藏为 SD 目录 (.zip)</button>
+    <button class="btn btn-xs" type="button" id="btn-clear-collect">清空</button>
+  </div>
 
   <!-- ===================== DETAIL & COMPARISON MODAL ===================== -->
   <div id="detail-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -417,12 +492,14 @@
           </div>
           <div class="info-panel">
             <h3>24 色卡前后对比</h3>
-            <p class="panel-sub">上排：索尼标准 (ST) · 下排：当前滤镜效果</p>
-            <div class="swatch-dual" id="modal-swatch-dual"></div>
+            <p class="panel-sub">纯中性灰 #242424 衬底 · 上排：索尼标准 (ST) · 下排：当前滤镜</p>
+            <div class="swatch-box" style="margin-bottom:4px">
+              <div class="swatch-dual" id="modal-swatch-dual"></div>
+            </div>
             <div class="modal-downloads">
-              <a class="btn btn-primary" id="modal-dl-clk" download>下载相机 .clk</a>
-              <a class="btn btn-secondary" id="modal-dl-cube" download>下载 17³ .cube</a>
-              <button class="btn btn-secondary" id="modal-open-converter" type="button">导出为 DCP / XMP ↗</button>
+              <a class="btn btn-jade" id="modal-dl-clk" download>下载相机 .clk</a>
+              <a class="btn" id="modal-dl-cube" download>下载 17³ .cube</a>
+              <button class="btn" id="modal-open-converter" type="button">导出为 DCP / XMP ↗</button>
             </div>
           </div>
         </div>
@@ -433,7 +510,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <div>
-        <strong>A7 IV Color Lab</strong> · 项目源码见
+        <strong>A7 IV Color &amp; AF Lab</strong> · 项目源码见
         <a href="https://github.com/xcsilent/a7iv-video-extensions" target="_blank" rel="noopener">xcsilent/a7iv-video-extensions</a>
       </div>
       <div class="footer-credits">

@@ -101,30 +101,40 @@ static int cp_ram_write_byte_rmw(cp_bounce_t *b, uint32_t addr, uint8_t val) {
     return 0;
 }
 
-static void resolve_mode_geom(uint32_t mode_key, uint32_t *w, uint32_t *h, uint32_t *aw, uint32_t *ah) {
+static int resolve_mode_geom(uint32_t mode_key, uint32_t *w, uint32_t *h, uint32_t *aw, uint32_t *ah) {
     switch (mode_key) {
         case 0x0B20U:
         case 0x0BC0U:
         case 0x0AE0U:
             *w = 2368U; *h = 1322U; *aw = 2334U; *ah = 1314U;
-            break;
+            return 1;
+        case 0x5220U:
+            *w = 3200U; *h = 1792U; *aw = 3200U; *ah = 1792U;
+            return 1;
         case 0x5002U:
             *w = 3520U; *h = 2336U; *aw = 3504U; *ah = 2336U;
-            break;
+            return 1;
         case 0x0821U:
             *w = 4672U; *h = 2628U; *aw = 4672U; *ah = 2628U;
-            break;
+            return 1;
+        case 0x0823U:
+            *w = 4672U; *h = 3114U; *aw = 4672U; *ah = 3114U;
+            return 1;
+        case 0x0822U:
+            *w = 5024U; *h = 3350U; *aw = 5024U; *ah = 3350U;
+            return 1;
         case 0x0882U:
             *w = 5760U; *h = 3240U; *aw = 5760U; *ah = 3240U;
-            break;
+            return 1;
         case 0x0820U:
         case 0x0880U:
         case 0x08C0U:
             *w = 7040U; *h = 3960U; *aw = 7008U; *ah = 3942U;
-            break;
+            return 1;
         default:
-            *w = 3520U; *h = 2336U; *aw = 3504U; *ah = 2336U;
-            break;
+            /* Fail-closed: never guess geometry for an unknown sensor mode. */
+            *w = 0U; *h = 0U; *aw = 0U; *ah = 0U;
+            return 0;
     }
 }
 
@@ -137,7 +147,7 @@ static uint32_t read_active_ext_sel(void) {
     uint32_t vid_std = *(const volatile uint32_t *)(g_appfw_base + 0x8003548U);
     uint32_t hs_rate = *(const volatile uint32_t *)(g_appfw_base + 0x7FEAF48U);
     uint32_t hd_rate = *(const volatile uint32_t *)(g_appfw_base + 0x7FEAF98U);
-    if (sel >= 4U && sel <= 5U) {
+    if (sel >= 4U && sel <= 7U) {
         uint32_t base_fmt = (sel == 5U) ? 8U : 6U;
         uint32_t rate = (sel == 5U) ? hd_rate : hs_rate;
         return ((vid_std & 1U) && fmt == base_fmt && rate == 1U) ? sel : 0U;
@@ -162,7 +172,8 @@ static double compute_strict_target_fps(void) {
     if (!g_appfw_base) return 25.0;
     uint32_t ext_sel = read_active_ext_sel();
     uint32_t vid_std = *(const volatile uint32_t *)(g_appfw_base + 0x8003548U);
-    if (ext_sel == 4U || ext_sel == 5U) return 50.0;
+    if (ext_sel == 7U) return 100.0;
+    if (ext_sel >= 4U && ext_sel <= 6U) return 50.0;
     if (ext_sel >= 1U && ext_sel <= 3U) return (vid_std & 1U) ? 50.0 : 60.0;
 
     uint32_t fmt = *(const volatile uint32_t *)(g_appfw_base + 0x7FEAED0U);
@@ -289,8 +300,15 @@ static void handle_button_rec(void) {
     pthread_mutex_unlock(&g_menu_mu);
     update_menu_row_gates();
 
-    uint32_t w, h, aw, ah;
-    resolve_mode_geom(mode_key, &w, &h, &aw, &ah);
+    uint32_t w = 0U, h = 0U, aw = 0U, ah = 0U;
+    if (!resolve_mode_geom(mode_key, &w, &h, &aw, &ah)) {
+        cp_bounce_close(&b);
+        store_finish_button_rec();
+        snprintf(g_last_warn, sizeof(g_last_warn), "unknown_mode_0x%04x", mode_key);
+        write_status("state=ERROR op=btn_rec error=unknown_mode mode=0x%04x\n", mode_key);
+        led_flash_error(3);
+        return;
+    }
     uint32_t active_fmt = want_f16 ? 16U : 6U;
     uint32_t bpp = want_f16 ? 2U : 1U;
     uint32_t raw6_bytes_live  = (w * h + 63U) & ~63U;
@@ -398,7 +416,13 @@ static void handle_button_rec(void) {
         store_build_next_clip_path(drv, slot, clip_path, &is_sd);
         uint32_t slot_1based = (slot >= 0 && slot < 2) ? (uint32_t)(slot + 1) : 0U;
         upm_sleep_inhibit_begin();
-        (void)handle_rec(drv, is_sd, slot_1based, slot0, slot1, fbytes, mode_key, w, h, aw, ah, clip_path, active_fmt);
+        pcie_link_boost_begin(3U);
+        if (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+            (void)handle_rec(drv, is_sd, slot_1based, slot0, slot1, fbytes, mode_key, w, h, aw, ah, clip_path, active_fmt);
+        }
+        pcie_link_boost_end();
         upm_sleep_inhibit_end();
     }
     store_finish_button_rec();

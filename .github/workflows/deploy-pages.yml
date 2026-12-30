@@ -1,4 +1,4 @@
-name: Deploy A7 IV Color Lab to GitHub Pages
+name: Deploy A7 IV Color & AF Lab to GitHub Pages
 
 on:
   push:
@@ -24,10 +24,14 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout site (SHA-256 repo compatible)
+        run: |
+          git clone --depth=1 --branch main "${{ github.server_url }}/${{ github.repository }}.git" .
+          test -f site/index.html && test -f site/.nojekyll && test -f site/af-models.json
       - name: Setup Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3
         with:

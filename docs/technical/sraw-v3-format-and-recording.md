@@ -13,10 +13,10 @@
 ```mermaid
 flowchart TB
     subgraph AP["AP: appFw.so + RawPluginBridge (0x8F60F00)"]
-        SHELL["薄壳 /log/librawrec.so<br/>(回退 /usr/lib/librawrec.so)<br/>注册菜单 1568 并保活会话"]
-        CORE["核心插件 librawrec_core.so<br/>支持运行期 20ms dlclose/dlopen 热更新"]
+        LOADER["统一加载器 /usr/lib/liba7iv_loader.so (v1)<br/>按顺序调用 a7iv_plugin_init()"]
+        CORE["单体插件 /usr/lib/librawrec.so (v1)<br/>注册菜单 1568 并承载采集/存储/UI"]
         UI["UI / REC 键 / 状态栏接管<br/>RAW1 · NO SSD · R&REC · 计时/强调框"]
-        SHELL --> CORE --> UI
+        LOADER --> CORE --> UI
     end
 
     subgraph CAP["零拷贝采集与元数据包"]
@@ -41,9 +41,9 @@ flowchart TB
 
 ### 关键工程设计
 
-1. **薄壳 + 可热重载核心架构**：
-   - `appFw.so` 仅在启动时向 Sony 7 张菜单 `std::map` 注册一次正交的 `RAW Rec` 菜单（`menu 1568`）与 Setup > USB 菜单（USB 菜单实现参考 [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 仓库），并通过 `RawPluginBridge`（位于 `appFw.so` BSS 尾部 `0x8F60F00`）对接薄壳 `librawrec.so`；
-   - 实际采集、存储与 UI 回调位于 `librawrec_core.so`，支持 `/log/librawrec_core.so` 优先加载并回退至 `/usr/lib/librawrec_core.so`（随全量 SD 包打包），开发期可无重启热重载，发布态零外部依赖。
+1. **统一加载器 + 单体插件架构（详见 [unified-plugin-loader.md](unified-plugin-loader.md)）**：
+   - `appFw.so` 在开机完成扩展格式初始化后加载 `/usr/lib/liba7iv_loader.so`（零 `.init_array` 构造器），通过 `RawPluginBridge`（`0x8F60F00`）统一初始化单体插件 `/usr/lib/librawrec.so`（`v1`），向原厂菜单注册正交的 `RAW Rec`（`menu 1568`）与 Setup > USB 菜单（USB 菜单实现参考 [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 仓库）；
+   - 采集、exFAT 存储与 UI 回调全部收敛至单一 `librawrec.so`（与 `liba7iv_loader.so`、`libclk.so`、`libaf.so` 同置于 `/usr/lib/`，支持 `/log/librawrec.so` 开发覆写与 `/log/disable_rawrec` 止损开关）。
 2. **独立 USB-C Host 与零依赖 exFAT 直写**：
    - 通过 `libUsbBusPower` 与 `libUsbControl` 独立切换 Type-C 供电角色与 DWC3 xHCI Host 模式，不干扰原厂 Wi-Fi / 有线网络与机内 SD/CFexpress 槽位；
    - 自动探测 `/dev/sd[a-z]` 链路速率（USB SuperSpeed / SuperSpeedPlus）与 exFAT VBR 几何，使用内置 exFAT 引擎以 **4 MiB 对齐 `O_DIRECT`** 持续写入 `/A7IV_RAW/Cxxxx.SRAW` 与伴随 `Cxxxx.WAV`，每段素材停录后立即 `fdatasync` 并安全卸载。

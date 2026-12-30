@@ -11,6 +11,8 @@
 #define A7M4_MLUT_OP_SET_PARAM    1u
 #define A7M4_MLUT_OP_APPLY_MODE   2u
 #define A7M4_MLUT_OP_SET_USER_LUT 3u
+/* op=4 SetEiGain payload: msg[2]=active (0/1), msg[3]=ei (160..51200), msg[4]=base_iso (800 or 3200) */
+#define A7M4_MLUT_OP_SET_EI_GAIN  4u
 
 #define A7M4_MLUT_USER_BYTES      0xBB80u     /* 48,000 B exact 17^3 L3D payload */
 #define A7M4_MLUT_USER_WORDS      (A7M4_MLUT_USER_BYTES / 4u)

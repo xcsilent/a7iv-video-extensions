@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""Deploy, hot-reload, and inspect the in-process SD/CFexpress RAW recorder plugin.
+"""Deploy and inspect the monolithic in-process USB SSD / SD RAW recorder plugin.
 
 Single-SSH-session workflows:
-  --deploy-plugin   Upload /log/librawrec.so (thin shell) + /log/librawrec_core.so (SHA-256 verified)
-  --hot-reload      Upload /log/librawrec_core.so and trigger live hot reload (zero reboot)
-  --ping / --status Check plugin alive inside appFw.so, card speed, active slot, and live P1 metadata
-  --bench MB        Measure sustained in-camera card Fsys_Write MB/s (writes & removes _BENCH.BIN)
-  --set-mode {0,1,2} Switch RAW mode (0=Off, 1=RAW6, 2=RAW16)
+  --deploy-plugin   Upload /log/liba7iv_loader.so + /log/librawrec.so (SHA-256 verified, cleans legacy files)
+  --ping / --status Check plugin alive inside appFw.so, SSD/card speed, active slot, and live P1 metadata
+  --bench MB        Measure sustained in-camera storage speed
+  --set-mode {0,1}  Switch RAW mode (0=Off, 1=RAW6)
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime
-import hashlib
 import json
 from pathlib import Path
-import shlex
 import sys
 import time
 import uuid
@@ -24,17 +21,17 @@ import uuid
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools.common.plugin_deploy import (
+    PLUGIN_ARTIFACTS,
+    atomic_upload_so,
+    cleanup_legacy_log_plugins,
+)
 sys.path.insert(0, str(ROOT / "tools/memdbg"))
 import memdbg_host as host
 
-PLUGIN_LOCAL = ROOT / "build/tools/raw_rec/librawrec.so"
-PLUGIN_REMOTE = "/log/librawrec.so"
-PLUGIN_TMP = "/log/librawrec.so.new"
-CORE_LOCAL = ROOT / "build/tools/raw_rec/librawrec_core.so"
-CORE_REMOTE = "/log/librawrec_core.so"
-CORE_TMP = "/log/librawrec_core.so.new"
+LOADER_LOCAL, LOADER_REMOTE = PLUGIN_ARTIFACTS["loader"]
+PLUGIN_LOCAL, PLUGIN_REMOTE = PLUGIN_ARTIFACTS["rawrec"]
 CMD_PATH = "/tmp_wbshd/raw_rec_cmd"
-RELOAD_PATH = "/tmp_wbshd/raw_rec_reload"
 STATUS_PATH = "/tmp_wbshd/raw_rec_status"
 
 
@@ -55,56 +52,19 @@ def ssh_exec_text(ssh, cmd: str, timeout: float = 20.0) -> tuple[int, str, str]:
     return rc, out, err
 
 
-def _upload_verified_so(ssh, sftp, local_path: Path, remote_path: str, tmp_path: str) -> dict:
-    if not local_path.is_file():
-        raise RuntimeError(f"Missing {local_path} (run tools/raw_rec/build_raw_rec.py first)")
-    data = local_path.read_bytes()
-    local_sha = hashlib.sha256(data).hexdigest()
-    sftp.put(str(local_path), tmp_path)
-    sftp.chmod(tmp_path, 0o755)
-    remote_sha = host.remote_sha256(sftp, tmp_path, 4 << 20)
-    if remote_sha != local_sha:
-        raise RuntimeError(f"SHA-256 mismatch on {tmp_path}: {remote_sha} != {local_sha}")
-    rc, out, err = ssh_exec_text(
-        ssh,
-        (
-            f"if [ -f {shlex.quote(remote_path)} ]; then "
-            f"mv -f {shlex.quote(remote_path)} {shlex.quote(remote_path + '.old')}; fi && "
-            f"mv -f {shlex.quote(tmp_path)} {shlex.quote(remote_path)} && sync"
-        ),
-        timeout=30.0,
-    )
-    if rc != 0:
-        raise RuntimeError(f"Failed to install {remote_path} (rc={rc}): {out} {err}")
-    return {"remote": remote_path, "bytes": len(data), "sha256": local_sha}
-
-
 def deploy_plugin_sftp(ssh, sftp) -> dict:
-    shell_info = _upload_verified_so(ssh, sftp, PLUGIN_LOCAL, PLUGIN_REMOTE, PLUGIN_TMP)
-    result = dict(shell_info)
-    if CORE_LOCAL.is_file():
-        result["core"] = _upload_verified_so(ssh, sftp, CORE_LOCAL, CORE_REMOTE, CORE_TMP)
+    if not LOADER_LOCAL.is_file():
+        raise FileNotFoundError(
+            f"Missing {LOADER_LOCAL} (run tools/firmware/plugin_loader/build_loader.py first)"
+        )
+    loader_info = atomic_upload_so(ssh, sftp, LOADER_LOCAL, LOADER_REMOTE)
+    plugin_info = atomic_upload_so(ssh, sftp, PLUGIN_LOCAL, PLUGIN_REMOTE)
+    result = dict(plugin_info)
+    result["loader"] = loader_info
+    moved = cleanup_legacy_log_plugins(ssh)
+    if moved:
+        result["legacy_cleaned"] = moved
     return result
-
-
-def hot_reload_core_sftp(ssh, sftp) -> dict:
-    core_info = _upload_verified_so(ssh, sftp, CORE_LOCAL, CORE_REMOTE, CORE_TMP)
-    try:
-        sftp.remove(STATUS_PATH)
-    except OSError:
-        pass
-    tmp_r = RELOAD_PATH + ".tmp"
-    with sftp.open(tmp_r, "wb") as f:
-        f.write(b"1\n")
-    try:
-        sftp.remove(RELOAD_PATH)
-    except OSError:
-        pass
-    sftp.rename(tmp_r, RELOAD_PATH)
-    text, kv = wait_for_states(sftp, {"RELOADED", "ERROR"}, max_wait_s=5.0, verbose=True)
-    if kv.get("state") != "RELOADED":
-        raise RuntimeError(f"Hot reload failed (is thin shell /log/librawrec.so installed & booted?): {text}")
-    return {"core": core_info, "status": kv}
 
 
 def send_plugin_cmd(sftp, line: str) -> None:
@@ -154,8 +114,8 @@ def run_selftest() -> int:
     )
     assert kv["state"] == "DONE" and kv["sraw_v"] == "2" and kv["gyro_ok"] == "1" and kv["ring_drops"] == "0", kv
     p = build_parser()
-    a = p.parse_args(["--status", "--set-mode", "2", "--dry-run"])
-    assert a.ping and a.set_mode == 2 and a.dry_run
+    a = p.parse_args(["--status", "--set-mode", "1", "--dry-run"])
+    assert a.ping and a.set_mode == 1 and a.dry_run
     print("SELFTEST OK")
     return 0
 
@@ -166,16 +126,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--user", default="service")
     p.add_argument("--port", type=int, default=22)
     p.add_argument("--deploy-plugin", action="store_true",
-                   help="Upload /log/librawrec.so (thin shell) + /log/librawrec_core.so (takes effect on next boot)")
-    p.add_argument("--hot-reload", action="store_true",
-                   help="Upload /log/librawrec_core.so and trigger live hot reload (zero reboot)")
+                   help="Upload /log/liba7iv_loader.so + monolithic /log/librawrec.so (takes effect on next boot)")
     p.add_argument("--ping", "--status", dest="ping", action="store_true",
                    help="Verify plugin loaded & dump live status / card speed / P1 metadata")
     p.add_argument("--bench", type=int, default=0, help="Run storage benchmark of N MiB (SSD: non-destructive O_DIRECT read; internal: card write)")
     p.add_argument("--ssd-host", choices=("on", "off", "status"), default=None,
                    help="Control USB SSD external recording mode on camera (on/off/status)")
-    p.add_argument("--set-mode", type=int, choices=(0, 1, 2), default=None,
-                   help="Switch RAW mode remotely (0=Off, 1=RAW6, 2=RAW16)")
+    p.add_argument("--set-mode", type=int, choices=(0, 1), default=None,
+                   help="Switch RAW mode remotely (0=Off, 1=RAW6)")
     p.add_argument("--drive", default="auto", help="Drive letter for --bench (auto, A, B, G, ...)")
     p.add_argument("--note", default="")
     p.add_argument("--dry-run", action="store_true")
@@ -192,12 +150,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "dry_run": True,
             "host": args.host or "<CAMERA_IP>",
+            "loader_local": str(LOADER_LOCAL),
+            "loader_exists": LOADER_LOCAL.is_file(),
             "plugin_local": str(PLUGIN_LOCAL),
             "plugin_exists": PLUGIN_LOCAL.is_file(),
-            "core_local": str(CORE_LOCAL),
-            "core_exists": CORE_LOCAL.is_file(),
             "deploy_plugin": args.deploy_plugin,
-            "hot_reload": args.hot_reload,
             "ping": args.ping,
             "bench_mb": args.bench,
             "set_mode": args.set_mode,
@@ -207,8 +164,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.host:
         raise SystemExit("--host is required (or use --dry-run / --selftest)")
-    if not (args.deploy_plugin or args.hot_reload or args.ping or args.bench > 0 or args.set_mode is not None or args.ssd_host is not None):
-        raise SystemExit("Specify at least one action: --deploy-plugin, --hot-reload, --ping/--status, --ssd-host {on,off,status}, --bench MB, --set-mode {0,1,2}")
+    if not (args.deploy_plugin or args.ping or args.bench > 0 or args.set_mode is not None or args.ssd_host is not None):
+        raise SystemExit("Specify at least one action: --deploy-plugin, --ping/--status, --ssd-host {on,off,status}, --bench MB, --set-mode {0,1}")
 
     out_dir = host.CAPTURES_ROOT / (
         datetime.now().strftime("%Y%m%d_%H%M%S") + "_raw_sd_" + uuid.uuid4().hex[:6]
@@ -226,17 +183,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.deploy_plugin:
                     report["deploy_plugin"] = deploy_plugin_sftp(ssh, sftp)
                     print(f"[deploy] Installed {PLUGIN_REMOTE} ({report['deploy_plugin']['bytes']} B, sha256={report['deploy_plugin']['sha256'][:16]}...)")
-                    if "core" in report["deploy_plugin"]:
-                        ci = report["deploy_plugin"]["core"]
-                        print(f"[deploy] Installed {CORE_REMOTE} ({ci['bytes']} B, sha256={ci['sha256'][:16]}...)")
-
-                if args.hot_reload:
-                    report["hot_reload"] = hot_reload_core_sftp(ssh, sftp)
-                    st = report["hot_reload"]["status"]
-                    print(
-                        f"[hot-reload] LIVE OK: gen={st.get('gen')} version={st.get('version')} "
-                        f"reload_ms={st.get('reload_ms')} raw_mode={st.get('raw_mode')}"
-                    )
+                    if "loader" in report["deploy_plugin"]:
+                        li = report["deploy_plugin"]["loader"]
+                        print(f"[deploy] Installed {LOADER_REMOTE} ({li['bytes']} B, sha256={li['sha256'][:16]}...)")
+                    if report["deploy_plugin"].get("legacy_cleaned"):
+                        print(f"[cleanup] Moved legacy files: {report['deploy_plugin']['legacy_cleaned']}")
 
                 if args.ping or args.bench > 0 or args.set_mode is not None or args.ssd_host is not None:
                     pre_text, _ = read_plugin_status(sftp)
@@ -249,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
                     if kv.get("state") != "READY":
                         _, diag_out, _ = ssh_exec_text(
                             ssh,
-                            "ls -la /log/librawrec.so /log/librawrec_core.so /tmp_wbshd/raw_rec* 2>&1 || true; "
+                            "ls -la /log/liba7iv_loader.so /log/librawrec.so /tmp_wbshd/raw_rec* 2>&1 || true; "
                             "grep -l librawrec /proc/[0-9]*/maps 2>/dev/null || true",
                             timeout=10.0,
                         )

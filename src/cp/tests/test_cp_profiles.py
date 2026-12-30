@@ -104,6 +104,9 @@ def verify_image(directory):
         assert meta['hs58k'] and meta['protocol_build']=='0x4b3236e5'
     elif meta['cp_sha256']=='2caf4af7c1829c0c16f8ba725b53a86d251ac18a7234643f587c0ca1a329f2cd':
         assert meta['hs58k'] and meta['protocol_build']=='0x4b3236e5'
+    elif meta.get('pin_trace'):
+        assert meta['protocol_build'] == '0x4b3236f2'
+        assert meta['pin_trace']['extra_allocation_bytes'] == 36 * 1024
     elif meta.get('raw_fmt_hook') and meta.get('hs58k'):
         assert meta['protocol_build'] in ('0x4b3236ee', '0x4b3236f0')
     else:
@@ -300,8 +303,8 @@ def verify_image(directory):
         assert select() == 0
         st = get(syms['k60_stream_bound'])
         # Fixed offsets derived from C layout; family/diag ABI remains fixed.
-        if meta.get('protocol_build') in ('0x4b3236ef', '0x4b3236f0'):
-            assert get(st + 56) == (47800 if meta.get('s35_35k_og') else 46344)
+        if meta.get('protocol_build') in ('0x4b3236ef', '0x4b3236f0', '0x4b3236f2'):
+            assert get(st + 56) == (49256 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else 46344))
         elif meta.get('protocol_build') in ('0x4b3236eb', '0x4b3236ec', '0x4b3236ed'):
             assert get(st + 56) == 44888
         elif meta.get('protocol_build') == '0x4b3236ee':
@@ -367,7 +370,10 @@ def verify_image(directory):
         publish(next_tag)
         assert select() == 0
         assert get(st + 20) == ep_before + 2
-        assert call('k60_profile_plan_wh', source) == next_wh
+        # A-4: Working plan (MODE_PLAN=0x11D09E8) holds next_wh, while draining active plan
+        # (source=0x11D06A0) MUST retain old wh until slots drain and new plan commits!
+        assert call('k60_profile_plan_wh', MODE_PLAN) == next_wh
+        assert call('k60_profile_plan_wh', source) == wh, f'active plan cross-read new profile: got {call("k60_profile_plan_wh", source):#x} want {wh:#x}'
         assert call(0x449902, source, MODE_PLAN, end=0x449906) == 0
         assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 2
         put(config + 0x4C, wh ^ 1)
@@ -379,19 +385,41 @@ def verify_image(directory):
         assert call('k60_stream_execute', work) == 4
         assert call('k60_stream_clear', owner) == 0x80009201
         put(owner + 4, 0)
+        # A-4: Even while Task 135 preflight_seq (st+68) is odd (mid-update), k60_stream_clear MUST
+        # unconditionally call native 0x431159 and clear slots[0].ready (never leak DMM / poison slot),
+        # and k60_stream_prepare MUST unconditionally call native 0x4311F1 without binding a dirty slot!
+        put(st + 68, 1)
         assert call('k60_stream_clear', owner) == 0
         assert get(st + 24076) == 0
+        prep_ret = call('k60_stream_prepare', owner, 0)
+        assert prep_ret == owner + 0x460
+        assert get(st + 24076) == 0  # did NOT bind dirty slot during odd preflight_seq
+        put(st + 68, 0)
         results.append(hex(tag))
     publish(0)
     assert select() == 0x1234
     assert call('k60_profile_plan_wh', source) == 0
     assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 0
     # Both copy bridges reject every reserved protocol code & accept 0xA5 (code=8).
-    reserved = (0, 1, 9, 10, 15) if meta.get('s35_35k_og') else ((0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7)))
+    reserved = (0, 1, 10, 11, 15) if meta.get('k32_100p') else ((0, 1, 9, 10, 15) if meta.get('s35_35k_og') else ((0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7))))
     for code in reserved:
         put(syms['k60_full_format_desired'], 0x100 | code)
         call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
         assert get(syms['k60_full_format_snapshot']) == 0
+    if meta.get('k32_100p'):
+        wire100 = bytearray(WIRES['full60'])
+        wire100[9] = 6
+        wire100[19] = 0xAC
+        mu.mem_write(message, bytes(wire100))
+        call('k60_full_format_commit', message)
+        assert (get(syms['k60_full_format_desired']) & 15) == 9
+        call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
+        assert (get(syms['k60_full_format_snapshot']) & 15) == 9
+        # Reject 0xAC on non-100p rate (message[9] != 6)
+        wire100[9] = 1
+        mu.mem_write(message, bytes(wire100))
+        call('k60_full_format_commit', message)
+        assert (get(syms['k60_full_format_desired']) & 15) == 0
     if meta.get('s35_35k_og'):
         put(syms['k60_full_format_desired'], 0x100 | 8)
         call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
@@ -414,22 +442,27 @@ def verify_image(directory):
     put(SUB_ACC + 8, STATE_OBJ)
     mu.mem_write(0x150AB78, b'\x03')
 
-    def build_ssyc(w, h, magic=b'SSYC', etry=b'ETRY', count=2, bad_hi=0, bad_off=False, metadata_size=0x1000):
+    def build_ssyc(w, h, magic=b'SSYC', etry=b'ETRY', count=2, yuv_phys_hi=5, bad_off=False, yuv_phys_lo=0x12340000, buf_wh=None):
         buf = bytearray(0x200)
         buf[0:4] = magic
         struct.pack_into('<II', buf, 0x0C, count, 0x20)
+        # Real Sony ETRY layout (cp_Vdf_UpsertEtry 0x5E936E):
+        # +0x00 "ETRY", +0x04 type, +0x08 version (0!), +0x0C poff, +0x10 aligned plen, +0x14 next.
         # Entry 0: type 1 (non-zero, skipped) -> next at 0x40
         buf[0x20:0x24] = etry
-        struct.pack_into('<IIII', buf, 0x24, 1, 0x10, 0x60, 0)
-        struct.pack_into('<I', buf, 0x34, 0x40)
-        # Entry 1: type 0 -> payload at 0x80 (len 0x50 >= 0x48)
+        struct.pack_into('<IIIII', buf, 0x24, 1, 0, 0x60, 0x20, 0x40)
+        # Entry 1: type 0 (ImageSizeInfo, 72 B -> 32 B aligned plen 0x60, version=0) -> payload at 0x80
         buf[0x40:0x44] = etry
-        struct.pack_into('<IIII', buf, 0x44, 0, 0x50, 0xFF0 if bad_off else 0x80, 0)
+        struct.pack_into('<IIIII', buf, 0x44, 0, 0, 0xFFF0 if bad_off else 0x80, 0x60, 0)
+        if buf_wh is not None:
+            struct.pack_into('<HH', buf, 0x80 + 0x2E, buf_wh[0], buf_wh[1])
         struct.pack_into('<HH', buf, 0x80 + 0x36, w, h)
         mu.mem_write(META_H, bytes(buf))
-        mu.mem_write(DESC_D, bytes(0x20))
-        struct.pack_into('<I', desc_buf := bytearray(0x20), 0x08, 0x0097E000)
-        struct.pack_into('<II', desc_buf, 0x18, metadata_size, bad_hi)
+        # Real CXD90057 VDF descriptor: d[6..7] (+0x18..0x1F) is 64-bit YUV phys addr
+        # (d[7] == 5 for 0x05_xxxx_xxxx shared DMM DDR or 8 for 0x08_xxxx_xxxx main DDR).
+        desc_buf = bytearray(0x20)
+        struct.pack_into('<I', desc_buf, 0x08, 0x0097E000)
+        struct.pack_into('<II', desc_buf, 0x18, yuv_phys_lo, yuv_phys_hi)
         mu.mem_write(DESC_D, bytes(desc_buf))
 
     def run_631a90(bb_state, h_ptr=META_H, dev=1):
@@ -449,12 +482,20 @@ def verify_image(directory):
             assert mu.reg_read(r) == v, (r, hex(mu.reg_read(r)), hex(v))
         return mu.mem_read(0x150AB78, 1)[0], mu.mem_read(STATE_OBJ + 0xF6, 1)[0]
 
-    # 1) LV with 0xA7 active -> switches panel 3 -> 1 & triggers F6=1; 2nd frame doesn't spam F6
+    # 1) LV with 0xA7 active: MUST NOT flip panel early while stale 16:9 (1920x1080) or null SSYC drains;
+    #    flips 3 -> 1 & triggers F6=1 once actual 3:2 (1728x1152) YC arrives; 2nd frame doesn't spam F6.
     publish(0xA7)
     assert select() == 0
     put(SUB_ACC, pb_vdf_vt)
-    assert run_631a90(1, 0) == (1, 1)
-    assert run_631a90(1, 0) == (1, 0)
+    assert run_631a90(1, 0) == (3, 0)
+    build_ssyc(1920, 1080)
+    assert run_631a90(1, META_H) == (3, 0)
+    build_ssyc(1728, 1152)
+    assert run_631a90(1, META_H) == (1, 1)
+    assert run_631a90(1, META_H) == (1, 0)
+    # Focus Magnifier sub-crop (buf 1728x1152 at +0x2E/+0x30, valid 576x384 at +0x36/+0x38) keeps 3:2
+    build_ssyc(576, 384, buf_wh=(1728, 1152))
+    assert run_631a90(1, META_H) == (1, 0)
     # EVF panel subsystem instance fixture: static 0x010723F0, vtable 0x00BC4978.
     # +0xB0 image aspect, +0xCC display rect, +0xF6 force-refresh.
     EVF_OBJ = 0x010723F0
@@ -472,32 +513,42 @@ def verify_image(directory):
     R16, R32 = (0, 120, 1280, 720), (0, 53, 1280, 854)
     # A live-view callback for another sink must not wake or rewrite the finder.
     evf_init(R16, 2)
+    build_ssyc(1728, 1152)
     for dev in (1, 2, 32, 1):
-        run_631a90(1, 0, dev=dev)
+        run_631a90(1, META_H, dev=dev)
         assert evf() == (2, R16, 0)
+    # 2) Exit 0xA7 -> 0xA6 (16:9): MUST hold *panel=1 while stale 1728x1152 3:2 frames drain (no squash),
+    #    even with non-zero d[7]=5/8 (real CXD90057 64-bit YUV phys addr) and non-LCD dev=2/4/32 frames;
+    #    then restore 1 -> 3 & F6=1 on the first actual LCD (dev=1) 1920x1080 16:9 frame.
     publish(0xA6)
     assert select() == 0
-    assert run_631a90(1, 0) == (3, 1)
-    assert run_631a90(1, 0) == (3, 0)
-    # 3) PB with 3456x2304 SSYC -> switches panel 3 -> 1 & triggers F6=1
-    build_ssyc(3456, 2304)
+    build_ssyc(1728, 1152, yuv_phys_hi=8)
+    assert run_631a90(1, META_H, dev=1) == (1, 0)
+    # Non-LCD 16:9 sink (e.g. HDMI dev=4 or EVF dev=2) MUST NOT clear LCD *panel=1 or lcd_owned!
+    build_ssyc(1920, 1080, yuv_phys_hi=5)
+    for other_dev in (2, 4, 32):
+        assert run_631a90(1, META_H, dev=other_dev) == (1, 0), other_dev
+    assert run_631a90(1, META_H, dev=1) == (3, 1)
+    assert run_631a90(1, META_H, dev=1) == (3, 0)
+    # 3) PB with 3456x2304 SSYC (real d[7]=5/8) -> switches panel 3 -> 1 & triggers F6=1
+    build_ssyc(3456, 2304, yuv_phys_hi=5)
     assert run_631a90(4, META_H) == (1, 1)
     assert run_631a90(3, META_H) == (1, 0)
     # 4) PB with stock 3840x2160 video -> restores panel 1 -> 3 & triggers F6=1
-    build_ssyc(3840, 2160)
+    build_ssyc(3840, 2160, yuv_phys_hi=8)
     assert run_631a90(4, META_H) == (3, 1)
-    # Zero metadata size uses the 4 KB fallback for both playback transitions.
-    build_ssyc(3456, 2304, metadata_size=0)
+    # High word 0 (legacy/internal SRAM) also works identically for both playback transitions.
+    build_ssyc(3456, 2304, yuv_phys_lo=0, yuv_phys_hi=0)
     assert run_631a90(4, META_H) == (1, 1)
-    build_ssyc(3840, 2160, metadata_size=0)
+    build_ssyc(3840, 2160, yuv_phys_lo=0, yuv_phys_hi=0)
     assert run_631a90(4, META_H) == (3, 1)
     # 5) PB with 3:2 photo (7008x4672) when panel is already 1 -> untouched (non-interference!)
     mu.mem_write(0x150AB78, b'\x01')
     build_ssyc(7008, 4672)
     assert run_631a90(3, META_H) == (1, 0)
-    # 6) Malformed SSYC / ETRY / count=0 / OOB / bad_hi -> safely ignored
+    # 6) Malformed SSYC / ETRY / count=0 / OOB offset -> safely ignored
     mu.mem_write(0x150AB78, b'\x03')
-    for kwargs in (dict(magic=b'BAD!'), dict(etry=b'XXXX'), dict(count=0), dict(bad_hi=1), dict(bad_off=True)):
+    for kwargs in (dict(magic=b'BAD!'), dict(etry=b'XXXX'), dict(count=0), dict(bad_off=True)):
         build_ssyc(3456, 2304, **kwargs)
         assert run_631a90(4, META_H) == (3, 0), kwargs
 
@@ -549,24 +600,43 @@ def verify_image(directory):
     assert run_1e59a8(4, 4, 3456, 2304) == (3, 0, (0, 60, 640, 360))
     assert run_1e59a8(1, 1, 3456, 2304) == (3, 0, (0, 60, 640, 360))
 
-    # 8) LiveView self-healing after format/rate blackout (XAVC S-I 4K / HS4K 24p <-> 3.5K OG)
+    # 8) LiveView frame-size gating + self-healing after format/rate blackout (XAVC S-I 4K / HS4K <-> 3.5K OG)
     put(pb_vdf_ctx + 8, STATE_OBJ)
     put(STATE_OBJ + 0xB0, 2)   # image_aspect_b0 = 16:9
     put(STATE_OBJ + 0xC4, 1)   # layout_mode_c4 = 1 (auto)
     put(STATE_OBJ + 0xD4, 0)   # override_aspect_d4 = 0
     mu.mem_write(STATE_OBJ + 0xF5, b'\x01')  # auto_layout_f5 = 1
-    # Enter 3.5K OG via 0x631A90 (sets *panel=1 & lcd_owned=1, simulating blackout consuming F6)
+    # 8a) LCD (dev=1) anti-stretch gating in 0x1E59A8:
+    #     (lv_og=1, is_og_wh=0) MUST hold *panel=3; (lv_og=0, is_og_wh=1) MUST hold *panel=1.
     publish(0xA7)
     assert select() == 0
-    assert run_631a90(1, 0) == (1, 1)
-    # First active LCD frame in sub_1E5864 still carries stale letterbox (0,38,720,404) -> self-heals!
-    assert run_1e59a8(1, 1, 1920, 1080, (0, 38, 720, 404)) == (1, 1, (0, 0, 640, 480))
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 60, 640, 360)) == (3, 0, (0, 60, 640, 360))
+    assert run_1e59a8(1, 1, 1728, 1152, (0, 60, 640, 360)) == (1, 1, (0, 0, 640, 480))
+    publish(0xA6)
+    assert select() == 0
+    assert run_1e59a8(1, 1, 1728, 1152, (0, 0, 640, 480)) == (1, 0, (0, 0, 640, 480))
+    assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 640, 480)) == (3, 1, (0, 60, 640, 360))
+    # 8b) Pure 16:9 extended codes (0xA6/0xA8) MUST leave *panel=3 & lcd_owned=0 untouched.
+    for tag16 in (0xA6, 0xA8):
+        publish(tag16, rate=1)
+        assert select() == 0
+        build_ssyc(1920, 1080)
+        assert run_631a90(1, META_H) == (3, 0)
+        assert run_1e59a8(1, 1, 1920, 1080, (0, 60, 640, 360)) == (3, 0, (0, 60, 640, 360))
+    # 8c) Enter 3.5K OG via 0x631A90 (sets *panel=1 & lcd_owned=1, simulating blackout consuming F6)
+    publish(0xA7)
+    assert select() == 0
+    build_ssyc(1728, 1152)
+    assert run_631a90(1, META_H) == (1, 1)
+    # First active LCD 3:2 frame in sub_1E5864 still carries stale letterbox (0,38,720,404) -> self-heals!
+    assert run_1e59a8(1, 1, 1728, 1152, (0, 38, 720, 404)) == (1, 1, (0, 0, 640, 480))
     # Subsequent frame already full-screen -> zero redundant sub_62827E calls
-    assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 640, 480)) == (1, 0, (0, 0, 640, 480))
-    # Exit 3.5K OG -> non-5002 (XAVC S-I 4K) via 0x631A90 (restores *panel=3 & lcd_owned=0 during blackout)
+    assert run_1e59a8(1, 1, 1728, 1152, (0, 0, 640, 480)) == (1, 0, (0, 0, 640, 480))
+    # Exit 3.5K OG -> non-5002 (XAVC S-I 4K) via 0x631A90 (restores *panel=3 & lcd_owned=0 on 16:9 frame)
     publish(0)
     assert select() == 0x1234
-    assert run_631a90(1, 0) == (3, 1)
+    build_ssyc(1920, 1080)
+    assert run_631a90(1, META_H) == (3, 1)
     # First active LCD frame still carries stale 3:2 full-screen (0,0,720,480) -> self-heals to 16:9!
     assert run_1e59a8(1, 1, 1920, 1080, (0, 0, 720, 480)) == (3, 1, (0, 60, 640, 360))
     # Subsequent frame already letterboxed -> zero redundant calls
@@ -581,40 +651,47 @@ def verify_image(directory):
     put(STATE_OBJ + 0xC4, 0)
     publish(0xA7)
     assert select() == 0
-    assert run_631a90(1, 0) == (1, 1)
-    assert run_1e59a8(1, 1, 1920, 1080, (0, 38, 720, 404)) == (1, 0, (0, 38, 720, 404))
+    build_ssyc(1728, 1152)
+    assert run_631a90(1, META_H) == (1, 1)
+    assert run_1e59a8(1, 1, 1728, 1152, (0, 38, 720, 404)) == (1, 0, (0, 38, 720, 404))
+    # Restore lcd_owned=0 before EVF tests
+    publish(0xA6)
+    assert select() == 0
+    build_ssyc(1920, 1080)
+    assert run_631a90(1, META_H) == (3, 1)
 
     # EVF (dev=2) with active auto-layout state_obj: triggers 0x62827E with temporary b0=1 -> (0,53,1280,854)
     # (broadcasting PIN_DRAWINFO_LAYOUT_INFO for EVF Focus Map & Tracking Frame), restores b0=2,
-    # and restores (0,120,1280,720) cleanly on exit from OG; Photo mode (b0=1) untouched.
+    # holds 3:2 while stale 1728x1152 drains after exit, and restores (0,120,1280,720) on first 16:9 frame.
     put(STATE_OBJ + 0xB0, 2)
     put(STATE_OBJ + 0xC4, 1)
     put(STATE_OBJ + 0xD4, 0)
     mu.mem_write(STATE_OBJ + 0xF5, b'\x01')
     publish(0xA7)
     assert select() == 0
-    assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (1, 1, (0, 53, 1280, 854))
+    assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (3, 1, (0, 53, 1280, 854))
     assert get(STATE_OBJ + 0xB0) == 2  # b0 restored immediately
-    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (1, 0, (0, 53, 1280, 854))  # steady state
+    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (3, 0, (0, 53, 1280, 854))  # steady state
     # VDF sub-crop (e.g. Focus Magnifier narrowing v18[8..9] while v18[4..5] stays 1728x1152) must NOT wipe crop!
-    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854), crop_wh=(576, 384)) == (1, 0, (0, 53, 1280, 854))
+    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854), crop_wh=(576, 384)) == (3, 0, (0, 53, 1280, 854))
     publish(0xA6)
     assert select() == 0
-    assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (1, 1, (0, 120, 1280, 720))  # exit restores 16:9
-    assert run_1e59a8(1, 2, 1920, 1080, (0, 120, 1280, 720)) == (1, 0, (0, 120, 1280, 720))
+    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (3, 0, (0, 53, 1280, 854))  # holds 3:2 while draining
+    assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (3, 1, (0, 120, 1280, 720))  # exit restores 16:9
+    assert run_1e59a8(1, 2, 1920, 1080, (0, 120, 1280, 720)) == (3, 0, (0, 120, 1280, 720))
     # S35 4K 3:2 (code==7 / 0xAB) & S35 3.5K 3:2 (code==8 / 0xA5) trigger identical EVF 3:2 auto-layout refresh
     for s35_code in (7, 8):
         publish(0xA7)
         assert select() == 0
         s_va = get(syms['k60_stream_bound'])
         put(s_va + 24608, (get(s_va + 24608) & ~15) | s35_code)
-        assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (1, 1, (0, 53, 1280, 854))
+        assert run_1e59a8(1, 2, 1728, 1152, (0, 120, 1280, 720)) == (3, 1, (0, 53, 1280, 854))
         assert get(STATE_OBJ + 0xB0) == 2
         publish(0xA6)
         assert select() == 0
-        assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (1, 1, (0, 120, 1280, 720))
+        assert run_1e59a8(1, 2, 1920, 1080, (0, 53, 1280, 854)) == (3, 1, (0, 120, 1280, 720))
     put(STATE_OBJ + 0xB0, 1)  # Photo 3:2 untouched
-    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (1, 0, (0, 53, 1280, 854))
+    assert run_1e59a8(1, 2, 1728, 1152, (0, 53, 1280, 854)) == (3, 0, (0, 53, 1280, 854))
     put(STATE_OBJ + 0xB0, 2)
     put(STATE_OBJ + 0xC4, 0)
     publish(0xA7)
@@ -722,7 +799,8 @@ def verify_image(directory):
 
     # 10) Exit from active prepared 3.5K OG (slot[0].ready==1) directly into native 0x5002
     #     (e.g. Official FHD 60p / Active SteadyShot): mode_epoch must go EVEN immediately!
-    assert run_631a90(1, 0) == (3, 1)      # restore LCD to 16:9 from test 8/9 before re-entering 0xA7
+    build_ssyc(1920, 1080)
+    assert run_631a90(1, META_H) == (3, 0) # LCD already 16:9 from test 8
     publish(0xA7)
     assert select() == 0
     mu.mem_write(source, bytes(mu.mem_read(MODE_PLAN, 0xF0)))
@@ -731,7 +809,8 @@ def verify_image(directory):
     assert call('k60_stream_prepare', owner, 0) == owner + 0x460
     st_ptr = get(syms['k60_stream_bound'])
     assert get(st_ptr + 24076) == 1        # slot[0].ready == 1
-    assert run_631a90(1, 0) == (1, 1)
+    build_ssyc(1728, 1152)
+    assert run_631a90(1, META_H) == (1, 1)
     assert run_zpd_t1(1) == ((65, 31, 0x0100), (65, 31, 1, 0), (4294, 100980, 31, 2015))
     assert run_af_aspect() == 2
     # Switch directly to native 0x5002 while slot[0] is still ready (draining)
@@ -740,7 +819,9 @@ def verify_image(directory):
     assert (get(st_ptr + 0x14) & 1) == 0   # mode_epoch is EVEN even though native returned 0x5002!
     assert run_zpd_t1(1) == ((65, 27, 0x0700), (65, 27, 7, 0), (11026, 87516, 27, 1755))
     assert run_af_aspect() == 0            # AF aspect immediately reverts to 16:9
-    assert run_631a90(1, 0) == (3, 1)      # LCD immediately restores to 16:9
+    assert run_631a90(1, META_H) == (1, 0) # holds 3:2 while draining 1728x1152 frame
+    build_ssyc(1920, 1080)
+    assert run_631a90(1, META_H) == (3, 1) # LCD restores to 16:9 on first 16:9 frame
     # Draining old 3.5K OG slot[0] keeps its own 3:2 until cleared; new native 0x5002 slot[1] gets 16:9
     put(owner + 0x458, 0)
     assert run_idt_site(0x44159A, 'R9', owner) == 2

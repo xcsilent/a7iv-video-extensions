@@ -101,11 +101,21 @@ k60_mlut_preserve_e8e_bridge:
 1:  .word k60_mlut_preserve_bits_sub
 2:  .word 0x00A939E1
 
+/* Hook at 0x4B604E (BL sub_A94F5C, VEF warm-off only): r0=ch */
+.global k60_mlut_vef_off_bridge
+.type k60_mlut_vef_off_bridge,%function
+.thumb_func
+k60_mlut_vef_off_bridge:
+    ldr.w pc, 1f
+    .balign 4
+1:  .word k60_mlut_vef_off_hook
+
 /* Hook at 0xA64ACA (BL sub_A64B04 inside Task 160): r0=msg */
 .global k60_mlut_uipc_bridge
 .type k60_mlut_uipc_bridge,%function
 .thumb_func
 k60_mlut_uipc_bridge:
+    cbz r0, 11f
     ldr r1, [r0]
     ldr r2, 1f
     cmp r1, r2
@@ -113,16 +123,24 @@ k60_mlut_uipc_bridge:
     ldr r2, 5f
     cmp r1, r2
     beq 6f
-    ldr.w pc, 3f        /* tail-call original sub_A64B04(msg) */
+    ldr r2, 8f
+    cmp r1, r2
+    beq 9f
+11:
+    ldr.w pc, 3f        /* tail-call k60_mlut_exec_cmd_hook(msg) -> sub_A64B04 */
 2:
     ldr.w pc, 4f        /* tail-call k60_mlut_uipc_ctl(msg) */
+6:
+    ldr.w pc, 7f        /* tail-call k60_mlut_config_enable(msg) */
+9:
+    ldr.w pc, 10f       /* tail-call k60_clk_uipc_ctl(msg) */
     .balign 4
-1:  .word 0x4C555431
-3:  .word 0x00A64B05
+1:  .word 0x4C555431    /* 'LUT1' */
+3:  .word k60_mlut_exec_cmd_hook
 4:  .word k60_mlut_uipc_ctl
-5:  .word 0x4C334443    /* MLUT_CONFIG_ENABLE */
-6:  ldr.w pc, 7f
-    .balign 4
+5:  .word 0x4C334443    /* 'L3DC' MLUT_CONFIG_ENABLE */
 7:  .word k60_mlut_config_enable
+8:  .word 0x314B4C43    /* 'CLK1' Custom Creative Look UIPC */
+10: .word k60_clk_uipc_ctl
 
 .section .note.GNU-stack,"",%progbits

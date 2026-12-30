@@ -13,10 +13,10 @@ This document covers two topics:
 ```mermaid
 flowchart TB
     subgraph AP["AP: appFw.so + RawPluginBridge (0x8F60F00)"]
-        SHELL["Thin Shell /log/librawrec.so<br/>(fallback /usr/lib/librawrec.so)<br/>Registers menu 1568 & preserves state"]
-        CORE["Core Plugin librawrec_core.so<br/>Supports 20ms dlclose/dlopen hot reload"]
+        LOADER["Unified Loader /usr/lib/liba7iv_loader.so (v1)<br/>Invokes a7iv_plugin_init() sequentially"]
+        CORE["Monolithic Plugin /usr/lib/librawrec.so (v1)<br/>Registers menu 1568 & owns capture/storage/UI"]
         UI["UI / REC Key / Status Hooks<br/>RAW1 · NO SSD · R&REC · Timer/Border"]
-        SHELL --> CORE --> UI
+        LOADER --> CORE --> UI
     end
 
     subgraph CAP["Zero-Copy Capture & Metadata"]
@@ -41,9 +41,9 @@ flowchart TB
 
 ### Key Engineering Decisions
 
-1. **Thin Shell + Hot-Reloadable Core**:
-   - `appFw.so` registers the orthogonal `RAW Rec` menu (`menu 1568`) and Setup > USB menu (USB menu implementation built with reference to [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware)) once at boot into Sony's 7 `std::map` tables and binds to `librawrec.so` via `RawPluginBridge` (`0x8F60F00` in `appFw.so` tail BSS).
-   - Capture, storage, and UI callbacks live in `librawrec_core.so` (loaded from `/log/librawrec_core.so` with fallback to `/usr/lib/librawrec_core.so` bundled in full-SD images).
+1. **Unified Loader + Monolithic Plugin Architecture (see [unified-plugin-loader.md](unified-plugin-loader.md))**:
+   - After Extended Format initialization completes, `appFw.so` loads `/usr/lib/liba7iv_loader.so` (zero `.init_array` constructors) and initializes the monolithic `/usr/lib/librawrec.so` (`v1`) over `RawPluginBridge` (`0x8F60F00`), registering the orthogonal `RAW Rec` menu (`menu 1568`) and Setup > USB menu (USB menu implementation built with reference to [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware)).
+   - Capture, exFAT storage, and UI callbacks live in one monolithic `librawrec.so` placed alongside `liba7iv_loader.so`, `libclk.so`, and `libaf.so` in `/usr/lib/` (supporting `/log/librawrec.so` dev overrides and `/log/disable_rawrec` kill switch).
 2. **Independent USB-C Host & Userspace exFAT Streaming**:
    - Toggles Type-C PD role (`libUsbBusPower`) and DWC3 xHCI Host (`libUsbControl`) independently without interfering with Wi-Fi, Wired LAN, or internal SD/CFexpress slots.
    - Auto-discovers `/dev/sd[a-z]` link speed (SuperSpeed / SuperSpeedPlus) and exFAT VBR geometry, streaming `/A7IV_RAW/Cxxxx.SRAW` + companion `Cxxxx.WAV` via **4 MiB-aligned `O_DIRECT`** with `fdatasync` and clean unmount after every clip.

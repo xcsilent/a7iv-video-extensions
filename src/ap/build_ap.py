@@ -36,10 +36,16 @@ from tools.firmware.abi.abi_constants import (
 OFFICIAL_APPFW = ROOT / 'build/official/extracted/nflasha15/lib/appFw.so'
 OFFICIAL_LIBMPR = ROOT / 'build/official/extracted/nflasha15/lib/libmpr.so'
 LIBMPR_OG_PLAN = HERE / 'open_gate/libmpr_iso_35k.json'
+LIBMPR_GYRO_100P_C = HERE / 'open_gate/libmpr_gyro_100p.c'
 AV_CAM_OG_PLAN = HERE / 'open_gate/av_cam_iso_35k.json'
 DEFAULT_OUTPUT = ROOT / 'build/dev/ap-lut-dev'
 AP_LUT_UIPC_C = HERE / 'lut/ap_lut_uipc.c'
 AP_EXT_MENU_C = HERE / 'ext_menu/ap_ext_menu.c'
+
+# Verified 0-xref dead debug printer sub_25D6D4 (0x25D6D4..0x25E718, 4164 B) in official 6.02 libmpr.so
+LIBMPR_GYRO_SLOT_VA = 0x25D6D4
+LIBMPR_GYRO_SLOT_MAX = 0x1044
+LIBMPR_GYRO_SLOT_PRE = 'fd7bbaa9fd030091'
 
 # Whole dead functions, including interiors: zero external IDA xrefs on AP6.02.
 EXT_SLOTS = (
@@ -48,6 +54,12 @@ EXT_SLOTS = (
     ('ext_callbacks', 0x27D568C, 0x658, 'ff1f40d101008052'),
     ('ext_bb', 0x3209AA4, 0x218, 'fd7bb6a9040080d2'),
     ('ext_raw_ui', 0x272B608, 0x280, 'fd7bb7a9fd030091'),
+    ('ext_procam', 0x31761C4, 0x1DE8, 'ff4305d142440190'),
+    ('ext_hud_a', 0x379BFFC, 0xD80, 'ff431fd1fd7bbaa9'),
+    ('ext_hud_b', 0x37ABF60, 0x60C, 'ffc309d1fd7bb9a9'),
+    ('ext_m1_a', 0x37A39B8, 0x430, 'fd7bb9a9fd030091'),
+    ('ext_m1_b', 0x37A2D40, 0x410, 'fd7baea9fd030091'),
+    ('ext_aux', 0x379F570, 0xA68, 'ffc30ed1fd7bbaa9'),
 )
 EXT_BSS_VA, EXT_BSS_END = 0x8F60000, 0x8F61000
 
@@ -72,13 +84,16 @@ LUT_BULK_VA,  LUT_BULK_MAX  = 0x313B83C, 0x80
 LUT_LIVE_VA,  LUT_LIVE_MAX  = 0x3137FE0, 0x7C
 LUT_DISP_VA,  LUT_DISP_MAX  = 0x3158610, 0x48
 LUT_PB_VA,    LUT_PB_MAX    = 0x315A9A4, 0x2A4
+LUT_EI_VA,    LUT_EI_MAX    = 0x3196A54, 0x28C
+LUT_EI2_VA,   LUT_EI2_MAX   = 0x3185F4C, 0x1F8
 LUT_ISP_BSS_VA              = 0x8F5FFD0  # 16 B owned tail BSS in PT_LOAD[1]
 
-STUB_SET_DISPLAY_LUT_VA = 0x35E7A60
-STUB_SET_LUT_PARAM_VA   = 0x35E7A68
-STUB_APPLY_LUT_VA       = 0x35E7A70
-STUB_SET_USER_LUT_VA    = 0x35E7A78
-STUB_BB_SET_LUT_VA      = 0x35BF0D4
+STUB_SET_DISPLAY_LUT_VA    = 0x35E7A60
+STUB_SET_LUT_PARAM_VA      = 0x35E7A68
+STUB_APPLY_LUT_VA          = 0x35E7A70
+STUB_SET_USER_LUT_VA       = 0x35E7A78
+STUB_SET_EXPOSURE_INDEX_VA = 0x35E7C68
+STUB_BB_SET_LUT_VA         = 0x35BF0D4
 STUB_BB_SET_LOOKNAME_VA = 0x35BF0E4
 STUB_BB_SET_GAMUT_VA    = 0x35BF0F4
 SEQ_LUT_MEM_ALLOC_VA    = 0x321C5A0
@@ -87,6 +102,7 @@ PP_CLAMP4063_CALL_VA    = 0x35EE5B0
 PP_TRACE_CALL_VA        = 0x35F4A74
 CL_TRACE_CALL_VA        = 0x35F5560
 ISO_TRACE_CALL_VA       = 0x35F66FC
+ISO_POST_CALL_VA        = 0x35A0974
 DRO_TRACE_CALL_VA       = 0x35F7CBC
 BULK4063_TRACE_VA       = 0x35EEE70
 BULK4063_POST_CALL_VA   = 0x359EFB4
@@ -101,41 +117,124 @@ MENU_COL19_PATCHES = (
     ('ManageUserLUT_1_0x1f7', 0x592F002),
     ('ManageUserLUT_2_0x1f8', 0x592AE4A),
     ('DisplayLUT_0x43c',      0x5904962),
+    ('BaseISO_0x1c4',         0x5902A52),
+    ('SwitchEI_0x1c5',        0x591FC7A),
+    ('EI_Auto_0x1c6',         0x5947FCA),
+    ('EI_Low_0x1c7',          0x594336A),
+    ('EI_High_0x1c8',         0x594808A),
 )
 
 MENU_OPT_COL19_GROUPS = (
-    ('LogShooting_opt',    0x404B470, range(0, 2)),
+    ('LogShooting_opt',    0x404B470, (0, 2, 3, 4)),
     ('ColorGamut_opt',     0x4032AF0, range(0, 3)),
     ('EmbedLutFile_opt',   0x4051E70, range(0, 3)),
     ('PictureProfile_opt', 0x3FEEC70, range(12, 16)),
     ('SelectLUT_opt',      0x3FD6170, range(0, 19)),
     ('DisplayLUT_opt',     0x3FD1970, range(0, 2)),
+    ('BaseISO_opt',        0x3FCFC70, (0, 2, 4)),
+    ('SwitchEI_opt',       0x4009570, range(0, 6)),
+    ('EI_Auto_opt',        0x4034C70, range(1, 20)),
+    ('EI_Low_opt',         0x4031CF0, range(1, 14)),
+    ('EI_High_opt',        0x4035970, range(1, 14)),
+)
+
+# Exact 4-byte 800/3200 calibration & Cine EI UI patches (zero UXC modification;
+# reuses stock "ISO 3200" ResID 0x0200A062 and EI_Low[13] "3200" icon ResIDs 0x02000376/0x02002CBE).
+CINE_EI_BASE3200_PATCHES = (
+    ('extern_BASE_ISO_3200',         0x02E883E4, 0x52864001, 0x52819001),
+    ('BaseISO_452_row2_ISO3200',     0x03FCFD78, 0x0200A0A6, 0x0200A062),
+    ('BaseISO_452_row2_ico1_3200',   0x03FCFD90, 0x02000378, 0x02000376),
+    ('BaseISO_452_row2_ico2_3200',   0x03FCFD94, 0x02002CBF, 0x02002CBE),
+    ('Main1_BaseISO_High3200',       0x0244272C, 0x5289E460, 0x52806EC0),  # MOV W0, #0x0376 (0x02000376 "3200" vs 0x02004F23 "4000")
+    ('ResolveHighBaseIso_20',        0x01C0D888, 0x7100541F, 0x7100501F),
+    ('EiHeader_sub223748C_Low800',   0x022374AC, 0xB94B3001, 0x528000E1),  # MOV W1, #7  (word_43129D8[7]=800)
+    ('EiHeader_sub223748C_High3200', 0x02237528, 0xB94B6801, 0x528001A1),  # MOV W1, #13 (word_43129D8[13]=3200)
+    ('EiHeader_sub241072C_Low800',   0x02410748, 0xB97B4801, 0x528000E1),  # MOV W1, #7  (word_4362CD0[7]=800)
+    ('EiHeader_sub241072C_High3200', 0x024107C4, 0xB97B8001, 0x528001A1),  # MOV W1, #13 (word_4362CD0[13]=3200)
+)
+
+# Live View HUD per-widget col19 (ILCE-7M4) visibility flags (single byte 0x00 -> 0x01 in .rodata):
+#   - scr0132_0002 (Standard Movie Live View, gated by 0x2195FF0):
+#       [365] No699_CineEIBaseISO (pos 361,455 bottom bar) & [367] No893_LUTIcon (pos 453,32 matching col1/col19 SLogDispAssist)
+#   - scr0132_0001 (All-Info Live View, gated by 0x21853A0):
+#       [420] No1322_BackgroundOfCineEIForMovieModeIcon, [421] No1148_CineEIBaseISO, [423] No1567_LUTIcon (pos 512,43)
+HUD_WIDGET_COL19_PATCHES = (
+    ('scr0132_0002_No699_CineEIBaseISO',  0x042F07B3),
+    ('scr0132_0002_No893_LUTIcon',        0x042F0243),
+    ('scr0132_0001_No1322_CineEIBg',      0x042EB0F3),
+    ('scr0132_0001_No1148_CineEIBaseISO', 0x042E8A53),
+    ('scr0132_0001_No1567_LUTIcon',       0x042E84E3),
+)
+
+# Main1 (主1) Movie shooting-setting tile slots (off_5A5D5B0, Movie col19 at desc_va + 172 + 19*8 = +324):
+# Enables mutually exclusive Cine EI / LUT tiles matching reference col1/col17/col18 so Main1 right column
+# and bottom LUT slots populate cleanly instead of going blank when Log Shooting / Cine EI is enabled.
+MAIN1_TILE_COL19_PATCHES = (
+    ('Main1_BaseISO_0x1b8',    0x058FE878, 0x058FE9BC, 440,  1, 7),
+    ('Main1_ISO_EI_0x52c',     0x059061E0, 0x05906324, 1324, 1, 8),
+    ('Main1_SelectLUT_0x1e9',  0x05900E48, 0x05900F8C, 489,  1, 11),
+    ('Main1_DisplayLUT_0x429', 0x058FED58, 0x058FEE9C, 1065, 1, 15),
+)
+
+# Fn Menu Setting table (dword_3EFB588): *item_ea is func_id; 3-byte flags at item_va + 4 + col*3 = (Still, Movie, PB).
+# Matches reference col1/col17/col18 so Movie Fn Menu Setting offers ISO/EI, Base ISO, Select LUT, and Display LUT.
+# Intentionally preserves stock A7M4 Movie ISO (0x1c0) alongside ISO/EI (0x542) so existing factory NVRAM Fn
+# assignments stay functional without requiring users to manually rebind after upgrade.
+FN_MENU_MOVIE_FLAGS = bytes((0, 1, 0))
+FN_MENU_COL19_PATCHES = (
+    ('Fn_ISO_EI_0x542',     0x03F011D8, 0x03F01215, 0x542, FN_MENU_MOVIE_FLAGS),
+    ('Fn_BaseISO_0x1c4',    0x03F01218, 0x03F01255, 0x1C4, FN_MENU_MOVIE_FLAGS),
+    ('Fn_SelectLUT_0x1f5',  0x03F03314, 0x03F03351, 0x1F5, FN_MENU_MOVIE_FLAGS),
+    ('Fn_DisplayLUT_0x43c', 0x03F13F64, 0x03F13FA1, 0x43C, FN_MENU_MOVIE_FLAGS),
+)
+
+# Third-party battery soft-cert bypass (infra_wrapper_upm_callback_battery_level @ 0x3642438):
+# Replace the 4 LDRSB wX, [x19, #0x20] reads with MOV wX, #1 (BL_CERTIFICATION_STATUS_OK).
+# Preserves shared tail CMP/CSET at 0x3642648/0x36427F8 (vertical grip +0xD on notify 220)
+# and leaves all kernel/hardware safety shutdowns in upm.ko untouched.
+BATTERY_CERT_BYPASS_PATCHES = (
+    ('single_main_cert', 0x03642634, 0x39C08261, 0x52800021),
+    ('single_sub_cert',  0x03642738, 0x39C08261, 0x52800021),
+    ('dual_main_cert',   0x036427E4, 0x39C08260, 0x52800020),
+    ('dual_sub_cert',    0x036428E4, 0x39C08260, 0x52800020),
 )
 
 # Custom Key/Dial Set table (dword_3F1DBC8): *item_ea is menu_id; 14-byte flags at item_va + 4 + col*14
 # Layout: [0..5]=Still (menu_type 8..13), [6..11]=Movie (14..19), [12..13]=Playback (20..21).
-# Matches reference LUT-enabled models (col 0..6, 9..11, 13, 14, 17, 18).
+# Matches reference LUT/Cine-EI models (col 1, 17, 18), while intentionally keeping stock A7M4 Movie ISO (0x1c0)
+# enabled so existing NVRAM custom-key/wheel ISO bindings continue to work out of the box.
 CUSTOM_KEY_MOVIE_FLAGS = bytes((0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0))
+CUSTOM_KEY_MOVIE_DIAL_FLAGS = bytes((0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0))
 CUSTOM_KEY_MOVIE_PB_FLAGS = bytes((0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1))
 CUSTOM_KEY_COL19_PATCHES = (
     ('DisplayLUTSwitch_0x59c', 0x3F9E5BC, 0x3F9E6CA, CUSTOM_KEY_MOVIE_PB_FLAGS),
     ('SelectLUT_0x1f5',        0x3F44E90, 0x3F44F9E, CUSTOM_KEY_MOVIE_FLAGS),
+    ('ISO_EI_0x542',           0x3F3B658, 0x3F3B766, CUSTOM_KEY_MOVIE_DIAL_FLAGS),
+    ('BaseISOSwitch_0x543',    0x3F3B890, 0x3F3B99E, CUSTOM_KEY_MOVIE_FLAGS),
 )
 
 OFF_560C110 = 0x560C110
 FN_UNAVAIL = 0x294FF0C
 HAITA_PRMID_LIMITS = (
-    (1438, 'setting_log_shooting',       2),
-    (1439, 'setting_gamut',              3),
-    (1440, 'setting_embed_lut_file',     3),
-    (1683, 'setting_select_lut',        19),
-    (2068, 'setting_apply_lut',          2),
-    (7820, 'cube_file_import_req',      19),
-    (8075, 'setting_base_sensitivity',   3),
-    (8076, 'setting_pplut1_link',       19),
-    (8077, 'setting_pplut2_link',       19),
-    (8078, 'setting_pplut3_link',       19),
-    (8079, 'setting_pplut4_link',       19),
+    (1438, 'setting_log_shooting',                    4),
+    (1439, 'setting_gamut',                           3),
+    (1440, 'setting_embed_lut_file',                  3),
+    (1636, 'setting_base_iso',                        3),
+    (1637, 'setting_base_iso_switch_ei',             15),
+    (1638, 'setting_exposure_index_base_iso_auto',   26),
+    (1639, 'setting_exposure_index_base_iso_low',    14),
+    (1640, 'setting_exposure_index_base_iso_high',   26),
+    (1683, 'setting_select_lut',                     19),
+    (2068, 'setting_apply_lut',                       2),
+    (7820, 'cube_file_import_req',                   19),
+    (8075, 'setting_base_sensitivity',                3),
+    (8076, 'setting_pplut1_link',                    19),
+    (8077, 'setting_pplut2_link',                    19),
+    (8078, 'setting_pplut3_link',                    19),
+    (8079, 'setting_pplut4_link',                    19),
+    (8085, 'setting_ei_ev_offset_auto',              13),
+    (8086, 'setting_ei_ev_offset_low',               13),
+    (8087, 'setting_ei_ev_offset_high',              13),
 )
 
 PP_TABLE_VA    = 0x4AB7CB0
@@ -319,11 +418,16 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
         ('lut_live',  LUT_LIVE_VA,  LUT_LIVE_MAX),
         ('lut_disp',  LUT_DISP_VA,  LUT_DISP_MAX),
         ('lut_pb',    LUT_PB_VA,    LUT_PB_MAX),
+        ('lut_ei',    LUT_EI_VA,    LUT_EI_MAX),
+        ('lut_ei2',   LUT_EI2_VA,   LUT_EI2_MAX),
     )
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         ld_path, obj_path, elf_path = tdp / 'lut_uipc.ld', tdp / 'ap_lut_uipc.o', tdp / 'ap_lut_uipc.elf'
-        sec_lines = ''.join(f'  .{n} {va:#x} : {{ *(.text.{n}) }}\n' for n, va, _ in sections)
+        sec_lines = ''.join(
+            f'  .{n} {va:#x} : {{ *(.text.{n}) . = ALIGN(4); *(.rodata.{n}) }}\n'
+            for n, va, _ in sections
+        )
         chk_lines = ''.join(f'  ASSERT(SIZEOF(.{n}) <= {mx:#x}, "{n} overflow")\n' for n, _, mx in sections)
         ld_path.write_text(
             'osal_valloc_msg_wait = 0x1718130;\n'
@@ -332,7 +436,10 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'ap_next_seq_token    = 0x35e7de4;\n'
             'ap_uipc_trace        = 0x37279dc;\n'
             'ap_infra_exec_wait   = 0x35ed6e0;\n'
+            'ap_iso4029_exec      = 0x35f6678;\n'
             'ap_bulk4063_detail   = 0x35ed960;\n'
+            'ap_model_lock        = 0x2ee71e8;\n'
+            'ap_model_unlock      = 0x2ee6ec4;\n'
             'ap_dmm62a_open       = 0x313a1b8;\n'
             'ap_send_lut_dmm      = 0x3503930;\n'
             'ap_bb_send_wait      = 0x35b8ab4;\n'
@@ -349,13 +456,24 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'g_apply_lut          = 0x7fec7d8;\n'
             'g_display_lut        = 0x7ff1908;\n'
             'g_iso                = 0x7fee2d8;\n'
+            'g_base_iso           = 0x7fee3c0;\n'
+            'g_base_iso_switch_ei = 0x7fee3e8;\n'
+            'g_ei_auto            = 0x7fee420;\n'
+            'g_ei_low             = 0x7fee458;\n'
+            'g_ei_high            = 0x7fee490;\n'
             'g_picture_prof       = 0x7feeac8;\n'
             'g_select_lut         = 0x7feeaf8;\n'
+            'g_iso_pp_min         = 0x802e948;\n'
+            'g_iso_pp_max         = 0x802e990;\n'
             'g_iso_min            = 0x802ed68;\n'
             'g_iso_max            = 0x802ee40;\n'
             'g_exist_user_lut     = 0x806a250;\n'
             'g_user_lut_gamut     = 0x806c3e8;\n'
+            'g_base_iso_high      = 0x806cf10;\n'
             'g_pplut_link         = 0x806cf78;\n'
+            'g_ev_auto            = 0x806d168;\n'
+            'g_ev_low             = 0x806d198;\n'
+            'g_ev_high            = 0x806d1c8;\n'
             f'g_lut_isp_state      = {LUT_ISP_BSS_VA:#x};\n'
             'SECTIONS {\n'
             f'{sec_lines}{chk_lines}'
@@ -389,6 +507,7 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'ap_pp_hook': syms['ap_pp_hook'],
             'ap_cl_hook': syms['ap_cl_hook'],
             'ap_iso_hook': syms['ap_iso_hook'],
+            'ap_iso_post_hook': syms['ap_iso_post_hook'],
             'ap_dro_hook': syms['ap_dro_hook'],
             'ap_bulk4063_hook': syms['ap_bulk4063_hook'],
             'ap_bulk4063_post_lut': syms['ap_bulk4063_post_lut'],
@@ -396,6 +515,7 @@ def compile_ap_lut_uipc() -> tuple[dict[str, bytes], dict[str, int]]:
             'ap_bb_set_lut': syms['ap_bb_set_lut'],
             'ap_bb_set_gamut': syms['ap_bb_set_gamut'],
             'ap_bb_set_lookname': syms['ap_bb_set_lookname'],
+            'ap_ei_set': syms['ap_ei_set'],
         }
 
 
@@ -419,13 +539,17 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
         'menu_col19': [],
         'menu_opt_col19': [],
         'custom_key_col19': [],
+        'fn_menu_col19': [],
+        'main1_tile_col19': [],
+        'cine_ei_base3200': [],
+        'hud_widget_col19': [],
         'haita_relocs': [],
         'storage': {},
         'stubs': {},
     }
 
     stub_va_by_limit = {}
-    for limit in (2, 3, 19):
+    for limit in (2, 3, 4, 13, 14, 15, 19, 26):
         blob = encode_avail_stub(limit)
         assert cursor + len(blob) <= next_load_off and not any(raw[cursor:cursor + len(blob)])
         image[cursor:cursor + len(blob)] = blob
@@ -478,6 +602,44 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
             'name': name, 'item_va': hex(item_va), 'va': hex(col19_va),
             'file_off': hex(off), 'flags': list(flags),
         })
+
+    for name, item_va, col19_va, exp_fid, flags in FN_MENU_COL19_PATCHES:
+        assert col19_va == item_va + 4 + 19 * 3 and len(flags) == 3
+        assert struct.unpack_from('<I', image, va2off(item_va))[0] == exp_fid, (name, hex(item_va))
+        off = va2off(col19_va)
+        assert image[off:off + 3] == b'\x00\x00\x00', (name, hex(col19_va))
+        image[off:off + 3] = flags
+        details['fn_menu_col19'].append({
+            'name': name, 'item_va': hex(item_va), 'va': hex(col19_va),
+            'file_off': hex(off), 'fid': hex(exp_fid), 'flags': list(flags),
+        })
+
+    for name, desc_va, col19_va, exp_mid, page, slot in MAIN1_TILE_COL19_PATCHES:
+        assert col19_va == desc_va + 172 + 19 * 8
+        assert struct.unpack_from('<I', image, va2off(desc_va + 4))[0] == exp_mid, (name, hex(desc_va))
+        off = va2off(col19_va)
+        assert struct.unpack_from('<II', image, off) == (0, 0), (name, hex(col19_va))
+        struct.pack_into('<II', image, off, page, slot)
+        details['main1_tile_col19'].append({
+            'name': name, 'desc_va': hex(desc_va), 'va': hex(col19_va),
+            'file_off': hex(off), 'menu_id': exp_mid, 'page': page, 'slot': slot,
+        })
+
+    for name, va, old_u32, new_u32 in CINE_EI_BASE3200_PATCHES:
+        off = va2off(va)
+        cur = struct.unpack_from('<I', image, off)[0]
+        assert cur == old_u32, (name, hex(va), hex(cur), hex(old_u32))
+        struct.pack_into('<I', image, off, new_u32)
+        details['cine_ei_base3200'].append({
+            'name': name, 'va': hex(va), 'file_off': hex(off),
+            'old': hex(old_u32), 'new': hex(new_u32),
+        })
+
+    for name, va in HUD_WIDGET_COL19_PATCHES:
+        off = va2off(va)
+        assert image[off] == 0, (name, hex(va), image[off])
+        image[off] = 1
+        details['hud_widget_col19'].append({'name': name, 'va': hex(va), 'file_off': hex(off)})
 
     target_by_va = {OFF_560C110 + pid * 24: (pid, name, limit) for pid, name, limit in HAITA_PRMID_LIMITS}
     rela = elf.get_section_by_name('.rela.dyn')
@@ -553,6 +715,8 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
         ('lut_live',  LUT_LIVE_VA,  'fd7bbda9fd030091'),
         ('lut_disp',  LUT_DISP_VA,  'fd7bbaa9fd030091'),
         ('lut_pb',    LUT_PB_VA,    'ffc306d1fd7bbaa9'),
+        ('lut_ei',    LUT_EI_VA,    'fd7bb7a945dc4191'),
+        ('lut_ei2',   LUT_EI2_VA,   'fd7bb9a9fd030091'),
     )
     for name, va, exp_b8 in slot_specs:
         off = va2off(va)
@@ -567,13 +731,14 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
     stub_pre = bytes.fromhex('3f0000b9c0035fd6')
     hooks = {}
     for hname, sva, dst_va in (
-        ('SetDisplayLut',  STUB_SET_DISPLAY_LUT_VA, lut_syms['ap_lut_apply']),
-        ('SetLutParam',    STUB_SET_LUT_PARAM_VA,   lut_syms['ap_lut_set_param']),
-        ('ApplyLut',       STUB_APPLY_LUT_VA,       lut_syms['ap_lut_apply']),
-        ('SetUserLut',     STUB_SET_USER_LUT_VA,    lut_syms['ap_lut_set_user']),
-        ('BbSetLut',       STUB_BB_SET_LUT_VA,      lut_syms['ap_bb_set_lut']),
-        ('BbSetLookname',  STUB_BB_SET_LOOKNAME_VA, lut_syms['ap_bb_set_lookname']),
-        ('BbSetGamut',     STUB_BB_SET_GAMUT_VA,    lut_syms['ap_bb_set_gamut']),
+        ('SetDisplayLut',     STUB_SET_DISPLAY_LUT_VA,    lut_syms['ap_lut_apply']),
+        ('SetLutParam',       STUB_SET_LUT_PARAM_VA,      lut_syms['ap_lut_set_param']),
+        ('ApplyLut',          STUB_APPLY_LUT_VA,          lut_syms['ap_lut_apply']),
+        ('SetUserLut',        STUB_SET_USER_LUT_VA,       lut_syms['ap_lut_set_user']),
+        ('SetExposureIndex',  STUB_SET_EXPOSURE_INDEX_VA, lut_syms['ap_ei_set']),
+        ('BbSetLut',          STUB_BB_SET_LUT_VA,         lut_syms['ap_bb_set_lut']),
+        ('BbSetLookname',     STUB_BB_SET_LOOKNAME_VA,    lut_syms['ap_bb_set_lookname']),
+        ('BbSetGamut',        STUB_BB_SET_GAMUT_VA,       lut_syms['ap_bb_set_gamut']),
     ):
         soff = va2off(sva)
         assert image[soff:soff + 8] == stub_pre, hname
@@ -593,6 +758,7 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
         ('PP4056',       PP_TRACE_CALL_VA,      'dacb0494', lut_syms['ap_pp_hook']),
         ('CL402F',       CL_TRACE_CALL_VA,      '1fc90494', lut_syms['ap_cl_hook']),
         ('ISO4029',      ISO_TRACE_CALL_VA,     'b8c40494', lut_syms['ap_iso_hook']),
+        ('ISO4029Post',  ISO_POST_CALL_VA,      '41570194', lut_syms['ap_iso_post_hook']),
         ('DRO4010',      DRO_TRACE_CALL_VA,     '48bf0494', lut_syms['ap_dro_hook']),
         ('Bulk4063',     BULK4063_TRACE_VA,     'dbe20494', lut_syms['ap_bulk4063_hook']),
         ('Bulk4063Post', BULK4063_POST_CALL_VA, '6b3a0194', lut_syms['ap_bulk4063_post_lut']),
@@ -612,7 +778,7 @@ def patch_appfw_custom_lut(raw: bytes, *, lut_storage: str = 'setting') -> tuple
     return bytes(image), details
 
 
-def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes, dict]:
+def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool = True) -> tuple[bytes, dict]:
     """Install clean Zero-8K Extended Format + 6-profile (4K60/3.5K OG/FHD/5.8K/S35 4K 3:2) CP/MPR/AV-CAM hooks."""
     elf = ELFFile(BytesIO(raw))
     loads = [s for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
@@ -634,7 +800,9 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_insert_inverse=0x1CD2BEC,
         ext_native_format=0x1C34968, ext_native_hs4k_rate=0x1C360E0,
         ext_stage_hs_rate=0x1CCB6BC, ext_stage_hd_rate=0x1CCB5B4,
-        ext_hs_rate_value=0x7FEAF48, ext_hd_rate_value=0x7FEAF98,
+        ext_hs_rate_value=0x7FEAF48, ext_s4k_rate_value=0x7FEAF70,
+        ext_hd_rate_value=0x7FEAF98, ext_si4k_rate_value=0x7FEAFC0,
+        ext_s35_shooting_value=0x7FEC918,
         ext_native_shd_rate=0x1C361D0,
         ext_request=0x26D43FC, ext_request_rate=0x264E0B4, ext_service=0x7FC7C20,
         ext_enqueue_movie_format=0x24EF9BC, ext_enqueue_apsc=0x24F1014,
@@ -666,6 +834,11 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_native_usb_1121_continue=0x1C4C208,
         ext_native_leaf_caution_continue=0x1C0EC7C,
         ext_native_leaf_caution_epilogue=0x1C0EC2C,
+        ext_native_cl_send_ipc_continue=0x351A73C,
+        ext_native_af_fn_icon_continue=0x242F2D8,
+        ext_native_af_osd_icon_continue=0x242F458,
+        ext_native_af_sw_get_continue=0x2E2F0FC,
+        ext_native_af_sw_set_continue=0x2E35EEC,
         ext_native_set_movie_rec_param=0x17185E0,
         ext_native_mp_send=0x183C8E0,
         ext_native_format_wrapper_continue=0x359F2D0,
@@ -673,6 +846,15 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_native_apsc_wire_continue=0x35E5478,
         ext_native_frame_size_wire_continue=0x35F2DE4,
         ext_native_vdt_proxy_store_h=0x35BD1F4,
+        ext_native_vdt_rate_continue=0x35BD1FC,
+        ext_native_hud_fps_continue=0x2442314,
+        ext_native_item_visible_continue=0x1C0F130,
+        ext_native_item_text_continue=0x1C10CD8,
+        ext_native_item_text_raw_continue=0x1C0DF94,
+        ext_native_item_grid_r8_continue=0x1C10A38,
+        ext_native_item_grid_r9_continue=0x1C10B38,
+        ext_native_hs_rec_setting_get_continue=0x1C364CC,
+        ext_native_convert_main_continue=0x3619814,
         ext_native_vdt_proxy_continue=0x35BD254,
         ext_native_s35_value_continue=0x1C7B2F8,
         ext_native_s35_restr_continue=0x1C7B218,
@@ -688,6 +870,19 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         ext_mpr_got_slot=0x5A58C30, ext_dlopen=0x1716310, ext_dlsym=0x17166A0,
         ext_open=0x1715170, ext_read=0x1715270, ext_write=0x17163C0,
         ext_fsync=0x17175B0, ext_close=0x17173F0, ext_rename=0x1714E50,
+        ext_osal_valloc_msg_wait=0x1718130, ext_osal_snd_msg=0x17169C0,
+        ext_osal_free_msg=0x1718450,
+        **({
+            'ext_imgdata_ctor': 0x1715380,
+            'ext_imgdata_dtor': 0x1715BC0,
+            'ext_create_img_param_ctor': 0x17172B0,
+            'ext_resmgr_create_image': 0x1715FD0,
+            'ext_imgdata_sys_get': 0x1714DD0,
+            'ext_gfximg_get_internal': 0x1715510,
+            'ext_bmp_write_lock': 0x1717830,
+            'ext_bmp_write_unlock': 0x1716D20,
+            'ext_imgdata_get_res_id': 0x1716900,
+        } if ext_icons else {}),
     )
     fixed_slots = EXT_SLOTS
     all_slots = fixed_slots + (('ext_wire', ext_wire_va, ext_wire_max, None),)
@@ -702,7 +897,11 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
             ''.join(f'{n} = {v:#x};\n' for n, v in symbols.items()) +
             'SECTIONS {\n' + ''.join(
                 f'.{n} {va:#x} : {{ *(.text.{n}) ' +
-                ('*(.data*) *(.rodata*) ' if n == 'ext_wire' else '') + '}\n' +
+                (
+                    '*(.data*) *(.rodata*) ' if n == 'ext_procam'
+                    else f'*(.{n}_rodata) ' if n in ('ext_wire', 'ext_hud_a', 'ext_hud_b', 'ext_m1_a', 'ext_m1_b', 'ext_init', 'ext_callbacks', 'ext_aux')
+                    else ''
+                ) + '}\n' +
                 f'ASSERT(SIZEOF(.{n}) <= {size:#x}, "{n} overflow")\n'
                 for n, va, size, _ in all_slots) +
             '/DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }\n}\n',
@@ -713,6 +912,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
              '-ffreestanding', '-fno-stack-protector', '-fno-asynchronous-unwind-tables',
              '-fno-unwind-tables', '-fno-jump-tables', '-Wall', '-Wextra', '-Werror',
              *(['-DRAW_PLUGIN'] if raw_plugin else []),
+             *(['-DEXT_MENU_ICONS'] if ext_icons else []),
              '-I', linux(tmp), '-I', linux(ABI_DIR),
              '-c', linux(AP_EXT_MENU_C), '-o', linux(obj)],
             ['aarch64-linux-gnu-ld', '-T', linux(ld), '-o', linux(binary), linux(obj)],
@@ -741,7 +941,10 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
                    for s in linked.iter_sections())
         syms = {s.name: s['st_value'] for s in linked.get_section_by_name('.symtab').iter_symbols()
                 if s.name.startswith('ext_')}
-        blobs = {n: linked.get_section_by_name('.' + n).data() for n, *_ in all_slots}
+        blobs = {
+            n: (sec.data() if (sec := linked.get_section_by_name('.' + n)) is not None else b'')
+            for n, *_ in all_slots
+        }
 
     def offset(va: int) -> int:
         s = next(s for s in loads if s['p_vaddr'] <= va < s['p_vaddr'] + s['p_filesz'])
@@ -770,6 +973,8 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         (0x18C4C38, 0x97F948AA, 'ext_set_string', True),
         (0x1C14748, 0xA9BE7BFD, 'ext_main_val_text', False),
         (0x1CD2F40, encode_bl(0x1CD2F40, 0x26D43FC), 'ext_file_format_confirm', True),
+        (0x1B492C4, encode_bl(0x1B492C4, 0x26D43FC), 'ext_file_format_confirm', True),
+        (0x1B4BF28, encode_bl(0x1B4BF28, 0x26D43FC), 'ext_file_format_confirm', True),
         (0x2649B78, 0xB9000014, 'ext_format_interlock', True),
         (0x18B48AC, 0xAA1503E3, 'ext_hud_text', True),
         (0x317AAF8, 0xAA1303E0, 'ext_boot_load', True),
@@ -782,9 +987,32 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         (0x1C0C09C, 0xD63F0280, 'ext_bb_list_items', True),
         (0x1C0C0B8, 0xD63F02E0, 'ext_bb_item_index_util', True),
         (0x1C02A2C, encode_bl(0x1C02A2C, 0x1C14F8C), 'ext_bb_item_index', True),
+        (0x1C02E48, encode_bl(0x1C02E48, 0x1C14F8C), 'ext_bb_item_index', True),
+        (0x1C15604, 0xF9404680, 'ext_bb_cancel_guard', True),
+        (0x1C1551C, encode_bl(0x1C1551C, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x1C026D0, encode_bl(0x1C026D0, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x1C0330C, encode_bl(0x1C0330C, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B0108, encode_bl(0x21B0108, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B3200, encode_bl(0x21B3200, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B4AC0, encode_bl(0x21B4AC0, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B4AF4, encode_bl(0x21B4AF4, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B4B14, encode_bl(0x21B4B14, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B4B60, encode_bl(0x21B4B60, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B4C1C, encode_bl(0x21B4C1C, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21B64DC, encode_bl(0x21B64DC, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21BAEFC, encode_bl(0x21BAEFC, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x21BE744, encode_bl(0x21BE744, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EB198, encode_bl(0x23EB198, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EBBE0, encode_bl(0x23EBBE0, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EC524, encode_bl(0x23EC524, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EC588, encode_bl(0x23EC588, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EC5A0, encode_bl(0x23EC5A0, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EC648, encode_bl(0x23EC648, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23EC728, encode_bl(0x23EC728, 0x1C153F8), 'ext_bb_selected_item', True),
+        (0x23ED3CC, encode_bl(0x23ED3CC, 0x1C153F8), 'ext_bb_selected_item', True),
         (0x2230C60, encode_bl(0x2230C60, 0x1C15704), 'ext_bb_item_at_index', True),
         (0x2231368, encode_bl(0x2231368, 0x1C153F8), 'ext_bb_selected_item', True),
-        (0x18A5AFC, 0xA9B97BFD, 'ext_main1_icon_tile', False),
+        ((0x18A5C74, 0xB9003E61, 'ext_main1_icon_hook', True) if ext_icons else (0x18A5AFC, 0xA9B97BFD, 'ext_main1_icon_tile', False)),
         (0x222122C, encode_bl(0x222122C, 0x1B32E30), 'ext_ctrl_select', True),
         (0x359F2CC, 0xA9BE7BFD, 'ext_format_input', False),
         (0x35F8DF8, 0x794077A0, 'ext_format_wire', False),
@@ -797,6 +1025,15 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         (0x1BA2D98, 0xAA1303E0, 'ext_s35_toggle', False),
         (0x361E568, encode_bl(0x361E568, 0x17185E0), 'ext_set_movie_rec_param', True),
         (0x361E65C, encode_bl(0x361E65C, 0x17185E0), 'ext_set_movie_rec_param', True),
+        (0x35BD1F8, 0xB9400E60, 'ext_vdt_rate_hook', False),
+        (0x2442310, 0xB940FA80, 'ext_hud_fps_hook', False),
+        (0x1C0F12C, 0x5282BB03, 'ext_item_visible_hook', False),
+        (0x1C10CD4, 0xA9BB7BFD, 'ext_item_text_hook', False),
+        (0x1C0DF90, 0x528566C3, 'ext_item_text_raw_hook', False),
+        (0x1C10A34, 0xA9BB7BFD, 'ext_item_grid_r8_hook', False),
+        (0x1C10B34, 0xA9BB7BFD, 'ext_item_grid_r9_hook', False),
+        (0x1C364C8, 0x2A1403E0, 'ext_hs_rec_setting_get_tail', False),
+        (0x3619810, 0xA94153F3, 'ext_convert_main_params_epilogue', False),
         (0x35BD250, 0xB9401260, 'ext_vdt_proxy_pin_fmt', False),
         (0x18B7C08, encode_bl(0x18B7C08, 0x183C8E0), 'ext_af_window_send', True),
         (0x1B374E0, encode_bl(0x1B374E0, 0x28F18F0), 'ext_dlg_menu_id_ptr', True),
@@ -815,13 +1052,32 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
             (0x1C4C7B4, 0xA9BD7BFD, 'ext_usb_restr_1120', False),
             (0x1C4C204, 0xA9BD7BFD, 'ext_usb_restr_1121', False),
             (0x1C0EC78, 0xF9404020, 'ext_leaf_caution_hook', False),
+            (0x351A738, 0xA9BA7BFD, 'ext_cl_send_ipc_hook', False),
+            (0x242F2D4, 0x12800000, 'ext_af_fn_icon_hook', False),
+            (0x242F454, 0x12800000, 'ext_af_osd_icon_hook', False),
+            (0x2E2F0F8, 0xA9BD7BFD, 'ext_af_sw_get_hook', False),
+            (0x2E35EE8, 0xA9B77BFD, 'ext_af_sw_set_hook', False),
         ) if raw_plugin else ()
+    ) + (
+        (
+            (0x18B470C, 0xB9003C01, 'ext_hud_icon_hook', True),
+        ) if ext_icons else ()
     )
     for va, expected, name, link in hooks:
         off = offset(va)
         got = struct.unpack_from('<I', raw, off)[0]
         assert got == expected, (name, hex(va), hex(got), hex(expected))
         struct.pack_into('<I', image, off, (encode_bl if link else encode_b)(va, syms[name]))
+
+    # Redirect ap_CreativeLook_MapSelToLookIdx (0x2E2FFE0) out-of-range branch from assert (0x2E3008C)
+    # to ST 8-slider slot 0 (0x2E2FFFC: mov w0, #0; ret) so custom .clk rows (val >= 0x20) open Sony's
+    # native 8-slider fine-tune panel (Screen 218) while leaving FL2 (slot 16) & FL3 (slot 17) untouched.
+    # libclk_core.so backs up and losslessly restores stock look + ST slot 0 sliders on enter/exit.
+    if raw_plugin:
+        clk_slot0_off = offset(0x2E2FFE0)
+        got_slot0 = struct.unpack_from('<I', raw, clk_slot0_off)[0]
+        assert got_slot0 == 0x54000568, ('clk_slot0', hex(got_slot0))
+        struct.pack_into('<I', image, clk_slot0_off, 0x540000E8)
 
     load1_idx = next(i for i, s in enumerate(elf.iter_segments())
                      if s['p_type'] == 'PT_LOAD' and s['p_vaddr'] == loads[1]['p_vaddr'])
@@ -840,15 +1096,17 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
         slots=[dict(name=n, va=hex(va), capacity=size, bytes=len(blobs[n])) for n, va, size, _ in all_slots],
         bss=[hex(EXT_BSS_VA), hex(EXT_BSS_END)],
         raw_page=1589, logical_menu=1567,
-        items=list(range(5593, 5600)), rows=7,
+        items=[5593, 5594, 5595, 5596, 5597, 5598, 5599, 5610], rows=8,
         hs58k=True,
         hs58k_profiles=dict(hs4k=dict(name='XAVC HS 5.8K>4K 1.2x', tag=0xA9, native_format=6),
                             shd=dict(name='XAVC S 5.8K>HD 1.2x', tag=0xAA, native_format=8)),
         s35_og_profile=dict(name='XAVC HS 4K 3:2 S35', tag=0xAB, native_format=6, width=3840, height=2560, mode='0x0822'),
         s35_35k_og_profile=dict(name='XAVC HS 3.5K OG (APS-C S35=On)', tag=0xA5, native_format=6, width=3456, height=2304, mode='0x0823'),
+        k32_100p_profile=dict(name='XAVC HS 3.2K 100p', tag=0xAC, native_format=6, width=3200, height=1792, fps=100, mode='0x5220'),
         restriction_callback=4231,
         hooks=len(hooks),
         raw_plugin=raw_plugin,
+        ext_menu_icons=ext_icons,
         av_cam_35k=av_meta,
         text=dict(
             title='0x0200fff1 (Extended Format)',
@@ -859,12 +1117,81 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True) -> tuple[bytes,
             hs58k_4k='0x0200fff5 (XAVC HS 5.8K>4K 1.2x)',
             hs58k_hd='0x0200fff6 (XAVC S 5.8K>HD 1.2x)',
             s35_og='0x0200fff7 (XAVC HS 4K 3:2 S35)',
+            k32_100p='0x0200fff8 (XAVC HS 3.2K 100p)',
         ),
     )
 
 
+def compile_libmpr_gyro_100p() -> tuple[bytes, dict[str, int]]:
+    """Compile pure-PIC 3.2K 100p LMB Gyro/RTMD hooks into libmpr.so dead slot sub_25D6D4."""
+    linux = to_wsl_path
+    symbols = dict(
+        mpr_lmb_peek_head=0xFD7DC,
+        mpr_lmb_peek_next=0xFD86C,
+        mpr_lmb_pop_head=0xFD968,
+        mpr_og_flag=0x45EE80,
+        mpr_ret_109cd8=0x109CD8,
+        mpr_ret_1093e4=0x1093E4,
+        mpr_ret_109408=0x109408,
+        mpr_ret_10a928=0x10A928,
+        mpr_skip_pop_10a92c=0x10A92C,
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        ld, obj, binary = tmp / 'gyro100p.ld', tmp / 'gyro100p.o', tmp / 'gyro100p.elf'
+        ld.write_text(
+            ''.join(f'{n} = {v:#x};\n' for n, v in symbols.items()) +
+            'SECTIONS {\n'
+            f'  .gyro100p {LIBMPR_GYRO_SLOT_VA:#x} : {{ *(.text.hooks) *(.text*) . = ALIGN(4); *(.rodata*) }}\n'
+            f'  ASSERT(SIZEOF(.gyro100p) <= {LIBMPR_GYRO_SLOT_MAX:#x}, "gyro100p overflow")\n'
+            '  .data : { *(.data*) }\n'
+            '  .bss  : { *(.bss*) *(COMMON) }\n'
+            '  ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "gyro100p must have zero .data/.bss")\n'
+            '  /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) *(.ARM*) }\n'
+            '}\n',
+            encoding='ascii',
+        )
+        commands = [
+            ['aarch64-linux-gnu-gcc', '-Os', '-fPIE', '-ffreestanding', '-fno-builtin',
+             '-fno-tree-loop-distribute-patterns', '-fno-stack-protector',
+             '-fno-asynchronous-unwind-tables', '-fno-unwind-tables', '-fno-jump-tables',
+             '-Wall', '-Wextra', '-Werror',
+             '-c', linux(LIBMPR_GYRO_100P_C), '-o', linux(obj)],
+            ['aarch64-linux-gnu-ld', '-T', linux(ld), '-o', linux(binary), linux(obj)],
+        ]
+        for command in commands:
+            res = subprocess.run(['wsl', '-d', DEFAULT_WSL_DISTRO, '--', *command],
+                                 capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(f'libmpr_gyro_100p build failed:\n{res.stdout}\n{res.stderr}')
+
+        object_elf = ELFFile(BytesIO(obj.read_bytes()))
+        allowed_relocs = (275, 277, 278, 280, 282, 283, 284, 285, 286, 299)
+        bad_relocs = [
+            (s.name, r['r_info_type'])
+            for s in object_elf.iter_sections() if s['sh_type'] == 'SHT_RELA'
+            for r in s.iter_relocations()
+            if r['r_info_type'] not in allowed_relocs
+        ]
+        assert not bad_relocs, bad_relocs
+
+        linked = ELFFile(BytesIO(binary.read_bytes()))
+        assert not any(s.num_relocations() for s in linked.iter_sections()
+                       if s['sh_type'] in ('SHT_REL', 'SHT_RELA'))
+        symtab = linked.get_section_by_name('.symtab')
+        undef = [s.name for s in symtab.iter_symbols() if s.name and s['st_shndx'] == 'SHN_UNDEF']
+        assert not undef, f'libmpr_gyro_100p unresolved symbols: {undef}'
+        assert all(not s['sh_size'] or not (s['sh_flags'] & 2) or s.name == '.gyro100p'
+                   for s in linked.iter_sections())
+        sec = linked.get_section_by_name('.gyro100p')
+        blob = sec.data()
+        assert 0 < len(blob) <= LIBMPR_GYRO_SLOT_MAX
+        syms = {s.name: s['st_value'] for s in symtab.iter_symbols() if s.name.startswith('mpr_')}
+        return blob, syms
+
+
 def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
-    """Statically build 3.5K OG recording + playback libmpr.so with PH1.p_memsz expanded."""
+    """Statically build 3.5K OG + 3.2K 100p Gyro/RTMD libmpr.so with PH1.p_memsz expanded."""
     assert sha(raw) == OFFICIAL_LIBMPR_SHA256, 'libmpr.so does not match official 6.02 baseline'
     elf = ELFFile(BytesIO(raw))
     loads = [s for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
@@ -893,6 +1220,27 @@ def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
         assert len(old_b) == len(new_b)
         assert image[off:off + len(old_b)] == old_b, ('libmpr preimage mismatch', p['va'])
         image[off:off + len(new_b)] = new_b
+
+    # Install 3.2K 100p LMB Gyro/RTMD unlock & 50 Hz -> 100 fps half-slot splitter in sub_25D6D4
+    gyro_blob, gyro_syms = compile_libmpr_gyro_100p()
+    slot_off = va2off(LIBMPR_GYRO_SLOT_VA)
+    assert image[slot_off:slot_off + 8] == bytes.fromhex(LIBMPR_GYRO_SLOT_PRE), (
+        'libmpr gyro slot preimage mismatch', image[slot_off:slot_off + 8].hex()
+    )
+    image[slot_off:slot_off + len(gyro_blob)] = gyro_blob
+    gyro_hook_specs = (
+        ('lmb_fps_gate',   0x109CD0, '1ff00071', 'mpr_hook_lmb_fps_gate'),
+        ('lmb_sync_vfc',   0x1093E0, '63c20191', 'mpr_hook_lmb_sync_vfc'),
+        ('fetch_lmb_100p', 0x109404, '5f1c0071', 'mpr_hook_fetch_lmb_100p'),
+        ('lmb_pop_100p',   0x10A924, '40d30191', 'mpr_hook_lmb_pop_100p'),
+    )
+    gyro_hooks = {}
+    for hname, hva, old_hex, sym_name in gyro_hook_specs:
+        hoff = va2off(hva)
+        assert image[hoff:hoff + 4] == bytes.fromhex(old_hex), (hname, hex(hva), image[hoff:hoff + 4].hex())
+        dst_va = gyro_syms[sym_name]
+        struct.pack_into('<I', image, hoff, encode_b(hva, dst_va))
+        gyro_hooks[hname] = {'va': hex(hva), 'target_va': hex(dst_va), 'symbol': sym_name}
 
     # Extend PT_LOAD[0].p_filesz/p_memsz 0x2E9E44 -> 0x2EA448 (covers 0x2E9E50..0x2EA447 caves; PT_LOAD[1] starts at vaddr 0x2FA448)
     load0_idx = next(i for i, s in enumerate(elf.iter_segments())
@@ -923,18 +1271,38 @@ def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
         'plan': LIBMPR_OG_PLAN.name,
         'plan_sha256': sha(LIBMPR_OG_PLAN.read_bytes()),
         'patches_applied': len(plan['patches']),
+        'gyro_100p': {
+            'source_sha256': sha(LIBMPR_GYRO_100P_C.read_bytes()),
+            'slot_va': hex(LIBMPR_GYRO_SLOT_VA),
+            'bytes': len(gyro_blob),
+            'capacity': LIBMPR_GYRO_SLOT_MAX,
+            'hooks': gyro_hooks,
+        },
     }
+
+
+def patch_appfw_battery_cert(raw: bytes) -> tuple[bytes, list[dict]]:
+    """Bypass soft certification_status==2 in infra_wrapper_upm_callback_battery_level (4 insns, 16 B)."""
+    image = bytearray(raw)
+    details = []
+    for name, va, old_u32, new_u32 in BATTERY_CERT_BYPASS_PATCHES:
+        cur = struct.unpack_from('<I', image, va)[0]
+        assert cur == old_u32, (name, hex(va), hex(cur), hex(old_u32))
+        struct.pack_into('<I', image, va, new_u32)
+        details.append({'name': name, 'va': hex(va), 'old': hex(old_u32), 'new': hex(new_u32)})
+    return bytes(image), details
 
 
 def build_ap(output: Path = DEFAULT_OUTPUT, *, appfw_src: Path = OFFICIAL_APPFW,
              libmpr_src: Path = OFFICIAL_LIBMPR, lut_storage: str = 'cert-link',
-             raw_plugin: bool = True) -> dict:
+             raw_plugin: bool = True, ext_icons: bool = True) -> dict:
     src_appfw = appfw_src.read_bytes()
     assert sha(src_appfw) == OFFICIAL_APPFW_SHA256, 'appFw.so does not match official 6.02 baseline'
     src_libmpr = libmpr_src.read_bytes()
 
     patched_appfw, lut_details = patch_appfw_custom_lut(src_appfw, lut_storage=lut_storage)
-    patched_appfw, ext_details = patch_appfw_ext_menu(patched_appfw, raw_plugin=raw_plugin)
+    patched_appfw, ext_details = patch_appfw_ext_menu(patched_appfw, raw_plugin=raw_plugin, ext_icons=ext_icons)
+    patched_appfw, batt_details = patch_appfw_battery_cert(patched_appfw)
     patched_libmpr, mpr_details = patch_libmpr_35k(src_libmpr)
 
     (output / 'lib').mkdir(parents=True, exist_ok=True)
@@ -964,6 +1332,7 @@ def build_ap(output: Path = DEFAULT_OUTPUT, *, appfw_src: Path = OFFICIAL_APPFW,
         },
         'custom_lut': lut_details,
         'extended_format': ext_details,
+        'battery_cert_bypass': batt_details,
         'libmpr_35k': mpr_details,
     }
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', 'utf-8')
@@ -978,12 +1347,14 @@ def main() -> int:
                         help='cert-link requires /usr/data/lut -> /cert/lut. No option migrates existing LUTs.')
     parser.add_argument('--raw-plugin', action=argparse.BooleanOptionalAction, default=True,
                         help='Load optional /log/librawrec.so -> /usr/lib/librawrec.so RAW6 plugin at boot (default: enabled; --no-raw-plugin to disable)')
+    parser.add_argument('--ext-icons', action=argparse.BooleanOptionalAction, default=True,
+                        help='Register all 7 custom bold Extended Format Menu/Fn icons at runtime (default: enabled; --no-ext-icons to disable)')
     args = parser.parse_args()
     output = args.output.resolve()
     if output.exists() and not args.overwrite:
         parser.error(f'output exists (pass --overwrite): {output}')
 
-    manifest = build_ap(output, lut_storage=args.lut_storage, raw_plugin=args.raw_plugin)
+    manifest = build_ap(output, lut_storage=args.lut_storage, raw_plugin=args.raw_plugin, ext_icons=args.ext_icons)
     lut = manifest['custom_lut']
     ext = manifest['extended_format']
     mpr = manifest['libmpr_35k']
@@ -995,6 +1366,7 @@ def main() -> int:
         'raw_plugin': manifest['raw_plugin'],
         'lut_storage': lut['storage'],
         'libmpr_sha256': mpr['output_sha256'],
+        'libmpr_gyro_100p': f"{mpr['gyro_100p']['bytes']}/{mpr['gyro_100p']['capacity']}",
         'ext_slots': {s['name']: f"{s['bytes']}/{s['capacity']}" for s in ext['slots']},
         'ext_hooks': ext['hooks'],
         'pt_load0_end': ext['pt_load0_end'],

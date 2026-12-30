@@ -18,6 +18,7 @@
 #define A7M4_WIRE_TAG_58K_HD      0xAAu       /* 1920x1080, mode 0x0882 PAL50 */
 #define A7M4_WIRE_TAG_S35_4K_32   0xABu       /* 3840x2560, mode 0x0822 PAL50 S35 4K 3:2 (1.395x) */
 #define A7M4_WIRE_TAG_S35_4K_OG   A7M4_WIRE_TAG_S35_4K_32 /* legacy alias */
+#define A7M4_WIRE_TAG_32K_100P    0xACu       /* 3200x1792, mode 0x5220 PAL100 2x2 (1.095x) */
 
 #define A7M4_LIBMPR_OG_FLAG_VA    0x0045EE80ULL
 #define A7M4_LIBMPR_PB_WH_VA      0x0045EE84ULL

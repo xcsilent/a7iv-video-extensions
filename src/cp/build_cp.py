@@ -30,6 +30,8 @@ from tools.common.binary_diff import sha256_bytes as sha
 from tools.common.paths import DEFAULT_WSL_DISTRO, to_wsl_path
 from tools.firmware.abi.abi_constants import (
     CP_BASE_VA as BASE,
+    CP_EXT_CODE_VA as EXT_CODE,
+    CP_EXT_CODE_BYTES as EXT_CODE_BYTES,
     CP_PROTOCOL_ABI as DEFAULT_ABI,
     CP_PROTOCOL_BUILD as HS58K_BUILD,
     CP_RAW_FMT_CTL_VA as RAW_FMT_CTL_VA,
@@ -41,6 +43,7 @@ from tools.firmware.abi.abi_constants import (
     CP_STREAM_USABLE_BYTES as STREAM_USABLE_BYTES,
     CP_TRACE_ABI as TRACE_ABI,
     CP_TRACE_BUILD as TRACE_BUILD,
+    CP_PIN_TRACE_BUILD, CP_PIN_TRACE_SLOTS, CP_PIN_TRACE_STRIDE, CP_DMM_VALID_SLOTS,
     OFFICIAL_CP_SHA256 as OFFICIAL_SHA,
 )
 
@@ -49,7 +52,7 @@ OFFICIAL_CP = ROOT / 'build/official/extracted/nflasha8/CPAPP-B.BIN'
 # Verified A7M4 6.02 initialized-data extension & .stream BSS reservation
 START = 0x1044110
 HELPER = 0x1044120
-CODE = 0x10441E0
+CODE = 0x1044220
 END = 0x1046000
 PAYLOAD = 0x1048000
 
@@ -74,6 +77,7 @@ HS58K_SITES = (
     ('k58_defaults_bridge', 0x2562E4, '45f22001'),
     ('k58_main_descriptor_bridge', 0x255988, '016845f22002'),
     ('k58_log_index_bridge', 0x89B9EA, '4cf2b061c0f20411'),
+    ('k58_lmb_100p_bridge', 0x476066, '8cf80110'),
 )
 PROFILES_SITES = (
     ("k60_profile_prepared_wh", 0x431890, True, "d0f88000"),
@@ -124,6 +128,14 @@ def check_official_layout(raw: bytes) -> None:
         raise ValueError(f'official CP segment layout mismatch: {tuple(map(hex, hdr))}')
     if raw[START - BASE:END - BASE] != bytes(END - START):
         raise ValueError('data-tail extension gap is not zero')
+    if raw[EXT_CODE - BASE:EXT_CODE + EXT_CODE_BYTES - BASE] != bytes(EXT_CODE_BYTES):
+        raise ValueError('extended RX code window (0x110000..0x128000) is not zero')
+    if struct.unpack_from('<I', raw, 0x5819A4 - BASE)[0] != 0xE3082000:
+        raise ValueError('native 0x5819A4 unmap low-halfword mismatch')
+    if struct.unpack_from('<I', raw, 0x5819B8 - BASE)[0] != 0xE3402012:
+        raise ValueError('native 0x5819B8 unmap high-halfword mismatch')
+    if struct.unpack_from('<5I', raw, 0x00D6EE9C - BASE) != (0x00108000, 0x00020000, 0x0, 0x00E81D5F, 0x00108000):
+        raise ValueError('native 0x00D6EE9C SOLID BOOT memory map descriptor mismatch')
     if raw[0x13CA78 - BASE:0x13CA82 - BASE].hex() != 'f0b503af2de9000f81b0':
         raise ValueError('native 0x13CA78 prologue mismatch')
     if raw[0x13CFE8 - BASE:0x13CFF2 - BASE].hex() != 'd4f8b81094f8ac5089b1':
@@ -138,9 +150,14 @@ CORE_BL_SITES = (
     ('k60_rc_prepare_call',          0x044A5A0, True, 0x4455A5),
     ('k60_preflight_channel_bridge', 0x044A5AE, True, 0x446D7D),
     ('k60_terminal_active_bridge',   0x0439990, True, 0xA1B5D3),
+    ('k60_terminal_active_hfr_bridge', 0x043363C, True, 0xA1B5D3),
     ('k60_sink_local',               0x0A20550, True, 0x13CA79),
     ('k60_sink_global',              0x0A20582, True, 0xA2305D),
     ('k60_sink_extra',               0x0A2073C, True, 0x44670D),
+    ('k60_splitee_pfr_guard',        0x06CE020, True, 0x6C943B),
+    ('k60_splitee_pfr_guard',        0x0246CC6, True, 0x6C943B),
+    ('k60_acquire_esram_guard',      0x0A24C02, True, 0x3EB7F5),
+    ('k60_acquire_esram_guard',      0x0A249E0, True, 0x3EB7F5),
 )
 
 CORE_HEX_SITES = (
@@ -165,6 +182,7 @@ CORE_HEX_SITES = (
     ('k60_ddx_load_bridge',            0x07D9EA6, True,  'fff7e4fa'),
     ('k60_ddx_table_update_bridge',    0x07DDA94, False, 'f0b503af'),
     ('k60_ddx_clear_user_bridge',      0x07DA8B2, True,  '02f01cf8'),
+    ('k60_ddx_find_index_bridge',      0x0319BD8, False, 'f0b503af'),
 )
 
 CACHE_KEY_SITES = (
@@ -184,12 +202,25 @@ MLUT_SITES = (
     ('k60_mlut_frame_bridge',        0x0A9520A, True,  'fef7f0fd'),
     ('k60_mlut_preserve_bridge',     0x0A97E7A, True,  'faf7c0fd'),
     ('k60_mlut_preserve_e8e_bridge', 0x0A97EA0, True,  'fbf79efd'),
+    ('k60_mlut_vef_off_bridge',      0x04B604E, True,  'def185f7'),
     ('k60_mlut_uipc_bridge',         0x0A64ACA, True,  '00f01bf8'),
+)
+
+CLK_SITES = (
+    ('k60_clk_cc1_bridge',           0x06A4E76, False, 'f0b503af'),
+    ('k60_clk_devgma_bridge',        0x03D0726, True,  '51f82210'),
+    ('k60_clk_devlmx_bridge',        0x06A3EFE, True,  '00f091fe'),
+    ('k60_clk_devlut_bridge',        0x06A0742, True,  '82f737f5'),
 )
 
 TRACE_SITES = (
     ('k60_cp_trace_selected', 0xA86D32, True, 0xA89C23),
     ('k60_cp_trace_final',    0xA86D7A, True, 0xA89B93),
+)
+
+PIN_TRACE_SITES = (
+    ('k60_trace_hfr_share', 0x4343AE, True, 0xA32839),
+    ('k60_trace_pin_send',  0x451AA2, True, 0x3EB4A5),
 )
 
 RAW_FMT_SITES = (
@@ -200,7 +231,10 @@ RAW_FMT_SITES = (
 def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
              build_id: int = DEFAULT_BUILD, overwrite: bool = False,
              distro: str = DEFAULT_WSL_DISTRO, event_trace: bool = False,
-             raw_fmt: bool = False) -> dict:
+             raw_fmt: bool = False, pin_trace: bool = False) -> dict:
+    if pin_trace != (build_id == CP_PIN_TRACE_BUILD) or (pin_trace and
+            (event_trace or raw_fmt or abi != DEFAULT_ABI)):
+        raise ValueError('Pin tracing requires its dedicated build identity and no other debug switches')
     if event_trace and (abi, build_id) == (DEFAULT_ABI, DEFAULT_BUILD):
         raise ValueError('The CP event trace build needs its own ABI and build identity')
     raw = OFFICIAL_CP.read_bytes()
@@ -221,6 +255,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         'profiles/cp_profiles.S',
         'hs58k/cp_hs58k_catalog.c', 'hs58k/cp_hs58k_hooks.S',
         'vfx_mlut/cp_vfx_mlut.c', 'vfx_mlut/cp_vfx_mlut_hooks.S',
+        'clk/cp_clk.c', 'clk/cp_clk_hooks.S',
     ]
 
     source_paths = [HERE / name for name in sources]
@@ -232,6 +267,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         HERE / 'hs58k/cp_hs58k_catalog.h',
         ABI_DIR / 'wire_format_abi.h',
         ABI_DIR / 'lut_uipc_abi.h',
+        ABI_DIR / 'clk_abi.h',
         ABI_DIR / 'cp_diag_abi.h',
     ]
     if event_trace:
@@ -244,7 +280,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         '-Oz', '-mcpu=cortex-a9', '-mthumb', '-mfloat-abi=soft', '-mgeneral-regs-only',
         '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables',
         '-fno-asynchronous-unwind-tables', '-fno-jump-tables', '-ffunction-sections',
-        '-fdata-sections', '-flto', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
+        '-fdata-sections', '-fmerge-all-constants', '-flto', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
         f'-DK60_RT_ABI={abi}u', f'-DK60_RT_BUILD={build_id}u',
         '-I', ABI_DIR, '-I', HERE / 'boot', '-I', HERE / 'splitee',
         '-I', HERE / 'hs58k', '-I', HERE / 'extras',
@@ -253,6 +289,14 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         cflags += ['-DK60_CP_EVENT_TRACE']
     if raw_fmt:
         cflags += ['-DK60_RAW_FMT_HOOK']
+    if pin_trace:
+        # GCC 14.2 Thumb layout for the instrumented build only. Keep the
+        # existing linker limits and the same size tests as the lean build.
+        cflags += ['-fno-tree-tail-merge', '-fno-reorder-blocks', '-fno-move-loop-invariants',
+                   '-fno-tree-dominator-opts', '-fno-tree-sra',
+                   '-DK60_PIN_TRACE', f'-DDMM_VALID_SLOTS={CP_DMM_VALID_SLOTS}',
+                   f'-DPIN_TRACE_SLOTS={CP_PIN_TRACE_SLOTS}',
+                   f'-DPIN_TRACE_STRIDE={CP_PIN_TRACE_STRIDE}']
     objs = []
     for path in source_paths:
         obj = res_dir / (path.name + '.o')
@@ -260,9 +304,12 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         run_tool('arm-none-eabi-gcc', ['-c', *cflags, '-o', obj, path], distro)
 
     bl_sites = CORE_BL_SITES + (TRACE_SITES if event_trace else ())
+    if pin_trace:
+        bl_sites += PIN_TRACE_SITES
     roots = [
         *(s[0] for s in HS58K_SITES),
         'k58_stage_bytes',
+        'k58_seamless_group_bridge',
         'k58_tune',
         'k822_ipl0_2_ptr',
         'k60_stream_query',
@@ -273,6 +320,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         *(s[0] for s in PROFILES_SITES),
         *(s[0] for s in CACHE_KEY_SITES),
         *(s[0] for s in MLUT_SITES),
+        *(s[0] for s in CLK_SITES),
         *(s[0] for s in (RAW_FMT_SITES if raw_fmt else ())),
     ]
     stream_code_limit = STREAM_RESERVED_TAIL_VA - STREAM
@@ -287,13 +335,15 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         '    *(.text.preflight_bridges) *(.text.stream_bridges) *(.text.terminal_hooks)\n'
         '    *(.text.sensor*) *(.text.stream_hooks) *(.text.stage2_stack)\n'
         '    *(.text.k58_hooks)\n'
-        f'    *(.text.rc_prepare) *(.text.pfr_dmm) *(.text.subout2_gate) *(.text.mode_preflight) *(.text.vfx_mlut_bridges) {trace_sec}\n'
+        f'    *(.text.rc_prepare) *(.text.pfr_dmm) *(.text.subout2_gate) *(.text.mode_preflight) *(.text.vfx_mlut_bridges) *(.text.clk_bridges) {trace_sec}\n'
         '    *(.text.vd_reference)\n'
         '  }\n'
-        f'  .stream {STREAM:#x} : {{ *(.text*) *(.rodata*) }}\n'
+        f'  .ext_code {EXT_CODE:#x} : {{ *(.text*) *(.rodata*) }}\n'
+        f'  .stream {STREAM:#x} : {{ *(.stream*) }}\n'
         f'  .bss {BINDING:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n'
         '  .data : { *(.data*) }\n'
         f'  ASSERT(ADDR(.text) + SIZEOF(.text) <= {END:#x}, "resident .text overflow")\n'
+        f'  ASSERT(SIZEOF(.ext_code) <= {EXT_CODE_BYTES:#x}, "resident .ext_code overflow")\n'
         f'  ASSERT(SIZEOF(.stream) <= {stream_code_limit:#x}, "resident .stream overflow")\n'
         '  ASSERT(SIZEOF(.bss) == 16 && ADDR(.bss) + SIZEOF(.bss) <= 0x156440c && SIZEOF(.data) == 0, "bss/data contract")\n'
         '  /DISCARD/ : { *(.ARM.attributes) *(.note*) *(.comment*) }\n'
@@ -318,7 +368,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         assert symbols['k60_stream_bound'] == BINDING, hex(symbols['k60_stream_bound'])
 
     blobs = {}
-    for sec in ('text', 'stream'):
+    for sec in ('text', 'ext_code', 'stream'):
         p = res_dir / f'{sec}.bin'
         run_tool('arm-none-eabi-objcopy', ['-O', 'binary', f'--only-section=.{sec}', elf_path, p], distro)
         blobs[sec] = p.read_bytes()
@@ -349,6 +399,15 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         (0x12814C, struct.pack('<I', 0x522000)),
         (0x574CE4, struct.pack('<I', 0xE304340C)),
         (0x1083EC, struct.pack('<I', 0xE3031FFF)),
+        # Keep 0x00110000..0x00128000 (.ext_code RX window) mapped and executable past
+        # both 0x581900 late unmap (shrink unmap[0] 0x0..0x128000 -> 0x0..0x110000) AND
+        # loc_5788D0 SOLID static memory map table 0x00D6EE60 entry [3] 'BOOT'
+        # (shrink BOOT.size 0x20000 -> 0x8000 so sub_5783E0 only maps 0x108000..0x10FFFF
+        # as RW+XN=1 and does not overwrite 0x110000..0x127FFF to non-executable 0x41F).
+        (0x5819A4, struct.pack('<I', 0xE3002000)),
+        (0x5819B8, struct.pack('<I', 0xE3402011)),
+        (0x00D6EEA0, struct.pack('<I', 0x00008000)),
+        (EXT_CODE, blobs['ext_code']),
         (START, bytes(extension)),
         (PAYLOAD, blobs['stream'] + bytes(STREAM_BYTES - len(blobs['stream']))),
     ]
@@ -358,7 +417,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         assert raw[va - BASE:va - BASE + 4] == before, (name, hex(va))
         edits.append((va, thumb_branch(va, symbols[name], is_bl)))
 
-    hex_sites = CORE_HEX_SITES + PROFILES_SITES + MLUT_SITES + (RAW_FMT_SITES if raw_fmt else ())
+    hex_sites = CORE_HEX_SITES + PROFILES_SITES + MLUT_SITES + CLK_SITES + (RAW_FMT_SITES if raw_fmt else ())
     for name, va, is_bl, old_hex in hex_sites:
         before = bytes.fromhex(old_hex)
         if len(before) != 4:
@@ -382,6 +441,43 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
     va = 0xC98314
     assert raw[va-BASE:va-BASE+4] == struct.pack('<I',0x89AA87)
     edits.append((va,struct.pack('<I',symbols['k58_stage_bytes']|1)))
+    va = 0xC9831C
+    assert raw[va-BASE:va-BASE+4] == struct.pack('<I',0x89ACCD)
+    edits.append((va,struct.pack('<I',symbols['k58_seamless_group_bridge']|1)))
+
+    # Hide private catalog indices 30..33 (0x0882/0x0822/0x0823/0x5220) from native
+    # cp_IMX710_IsModeSupported (0x89B4CC -> 0x89B4F2: CMP R0,#0xFF; IT NE -> CMP R0,#30; IT CC)
+    # so stock cp_BuildModePlanByDecisionType (21 call sites) never selects a naked 0x5220
+    # without our SplitEE vtable hooks.
+    va = 0x89B4F2
+    assert raw[va - BASE:va - BASE + 4] == bytes.fromhex('ff2818bf'), hex(va)
+    edits.append((va, bytes.fromhex('1e2838bf')))
+
+    # Register custom SplitEE output resolutions in the 3 unused ROM slots [13..15]
+    # of Sony's native STP picture table (0x0100C454 + r10*0x300, r9=1 progressive,
+    # r10=0..6 all 7 gamma/color-space groups) so pbl_stp_set_func_picture (0x4b0cfc)
+    # and sub_A8D834 accept 0x5220 (3200x1792), 0x0822 (3840x2560), and 0x0823 (3456x2304)
+    # natively instead of returning STP_ERR:-14.
+    stp_custom_wh = ((3200, 1792), (3840, 2560), (3456, 2304))
+    stp_empty_slot = b'\xff' * 8 + b'\x00' * 40
+    for r10 in range(7):
+        tbl_va = 0x0100C454 + r10 * 0x300
+        gamma_tail = raw[tbl_va - BASE + 6 * 0x30 + 36 : tbl_va - BASE + 6 * 0x30 + 48]
+        slot_va = tbl_va + 13 * 0x30
+        assert raw[slot_va - BASE : slot_va - BASE + 3 * 0x30] == stp_empty_slot * 3, hex(slot_va)
+        rows = bytearray()
+        for w, h in stp_custom_wh:
+            assert (w & 15) == 0 and (h & 15) == 0 and (h // 16) % 16 == 0
+            mb_x, mb_y = w // 16, h // 16
+            p2 = ((mb_y & ~3) << 6) + (mb_x >> 2)
+            rows += struct.pack(
+                '<18H',
+                w, h, w, h,
+                0, 1, 0, 1,        # allow 2-IP & 4-IP (matches stock 3840x2160/4096x2160)
+                5, 0, mb_x, mb_y,
+                180, 0, p2, mb_y // 16, 4, mb_y - 1,
+            ) + gamma_tail
+        edits.append((slot_va, bytes(rows)))
 
     # Apply non-overlapping edits and verify reversible patch invariant
     candidate = bytearray(raw)
@@ -401,7 +497,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
     spans.append((off, hi))
     changes.append({'va': hex(LENS_UNFILTERED_VA), 'file': hex(off),
                     'old_hex': LENS_UNFILTERED_OLD.hex(), 'new_hex': LENS_UNFILTERED_NEW.hex()})
-    hook_count = len(changes) - 7
+    hook_count = len(changes) - 18
     restored = bytearray(candidate)
     for c in changes:
         off = int(c['file'], 16)
@@ -410,6 +506,8 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
     assert restored == raw
 
     suffix = ('trace-' if event_trace else '') + ('rawfmt-' if raw_fmt else '')
+    if pin_trace:
+        suffix = 'pin-trace-'
     out_name = f'CPAPP-B.hs4k-lut-lean-{suffix}v{abi}.BIN'
     (out_dir / out_name).write_bytes(candidate)
     inputs[Path(__file__).resolve().relative_to(ROOT).as_posix()] = sha(Path(__file__).read_bytes())
@@ -438,6 +536,9 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         'text_va': hex(CODE),
         'text_bytes': len(blobs['text']),
         'text_reserved_bytes': END - CODE,
+        'ext_code_va': hex(EXT_CODE),
+        'ext_code_bytes': len(blobs['ext_code']),
+        'ext_code_reserved_bytes': EXT_CODE_BYTES,
         'stream_va': hex(STREAM),
         'stream_storage': hex(PAYLOAD),
         'stream_bytes': len(blobs['stream']),
@@ -445,7 +546,10 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         'stream_reserved_bytes': STREAM_BYTES,
         'hook_count': hook_count,
         'lens_unfiltered': True,
-        'parts': {'resident': {'symbols': symbols, 'bytes': len(blobs['text']), 'sha256': sha(blobs['text'])}},
+        'parts': {
+            'resident': {'symbols': symbols, 'bytes': len(blobs['text']), 'sha256': sha(blobs['text'])},
+            'ext_code': {'bytes': len(blobs['ext_code']), 'sha256': sha(blobs['ext_code'])},
+        },
         'changes': changes,
         'inputs': inputs,
         'format_profiles': [
@@ -464,7 +568,18 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
             sensor_scan=[4672,3114], receiver=[4672,3114], x_orig=1168, y_orig=778,
             ee_intermediate=[4336,2890], outputs=[[3456,2304]],
             fps=[50, 60], standard='PAL/NTSC'),
+        'k32_100p': dict(mode='0x5220', catalog_index=33, tags=[0xAC],
+            sensor_scan=[3200,1792], receiver=[3200,1792], x_orig=152, y_orig=268,
+            ee_intermediate=[3200,1792], outputs=[[3200,1792]],
+            fps=100, standard='PAL'),
     }
+    if pin_trace:
+        manifest['pin_trace'] = dict(
+            schema='slot-gen-v2', valid_slots=CP_DMM_VALID_SLOTS,
+            slots=CP_PIN_TRACE_SLOTS, stride=CP_PIN_TRACE_STRIDE,
+            address='hs4k_bound + diag.state_bytes',
+            extra_allocation_bytes=CP_PIN_TRACE_SLOTS * CP_PIN_TRACE_STRIDE,
+            hooks=[hex(site[1]) for site in PIN_TRACE_SITES])
     if event_trace:
         manifest['cp_event_trace'] = {
             'producer': 2, 'format': 'CPTRACE1', 'alignment': 64,
@@ -489,6 +604,7 @@ def main() -> int:
     parser.add_argument('--abi', type=int)
     parser.add_argument('--build-id', type=lambda s: int(s, 0))
     parser.add_argument('--event-trace', action='store_true', help='Include the optional CP task completion event ring')
+    parser.add_argument('--pin-trace', action='store_true', help='Trace Pin 0 and HFR references by DMM slot')
     parser.add_argument('--raw-fmt', action='store_true',
                         help='Include dynamic Layer 1 RAW format override hook at 0x43AF50 (ctl at 0x1567FF0)')
     parser.add_argument('--overwrite', action='store_true')
@@ -498,17 +614,20 @@ def main() -> int:
     if args.raw_fmt:
         default_out = (ROOT / 'build/dev/cp-hs58k-trace-rawfmt') if args.event_trace else RAWFMT_OUT
         default_build = RAWFMT_BUILD if not args.event_trace else TRACE_BUILD
+    if args.pin_trace:
+        default_out, default_build = ROOT / 'build/dev/cp-pin-trace', CP_PIN_TRACE_BUILD
     m = build_cp(args.output or default_out,
                  abi=default_abi if args.abi is None else args.abi,
                  build_id=default_build if args.build_id is None else args.build_id,
                  overwrite=args.overwrite, event_trace=args.event_trace,
-                 raw_fmt=args.raw_fmt)
+                 raw_fmt=args.raw_fmt, pin_trace=args.pin_trace)
     print(json.dumps({
         'profile': m['profile'],
         'protocol_abi': m['protocol_abi'],
         'protocol_build': m['protocol_build'],
         'cp_sha256': m['cp_sha256'],
         'text_bytes': f"{m['text_bytes']}/{m['text_reserved_bytes']}",
+        'ext_code_bytes': f"{m['ext_code_bytes']}/{m['ext_code_reserved_bytes']}",
         'stream_bytes': f"{m['stream_bytes']}/{m['stream_usable_bytes']} (reserved {m['stream_reserved_bytes']})",
         'hook_count': m['hook_count'],
     }, indent=2))

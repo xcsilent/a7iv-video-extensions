@@ -32,7 +32,7 @@
 ## 三、基于官方 6.02 本地离线重建并封装全量 SD 包
 
 1. **选定本地打包版本变体**：向用户说明打包包头版本号选择：
-   - **常规版（`6.03`）**：升级后机身显示 `6.03`；
+   - **常规版（`6.04`）**：升级后机身显示 `6.04`；
    - **回官方版（固定 `6.01`）**：功能组件完全相同，因版本号低于官方 `6.02` 且恢复原厂更新校验器，后续可直接经相机菜单安装未修改的 Sony 官方 `6.02` 退回原厂（需机身仍能进入更新菜单）。
 2. **主动提醒并确认是否选择加入「开放 SSH」功能（默认关闭）**：
    - 在封装全量包之前，Agent **必须主动向用户说明并询问**是否选择在本地全量包中加入开放 SSH 功能：
@@ -47,14 +47,14 @@
    （高级用户亦可按 [src/README.md](src/README.md) 使用交叉编译器从 `src/` 源码自行构建 `CPAPP-B.BIN`、`appFw.so` 与 `libmpr.so`。）
 5. **本地封装全量 `BODYDATA.DAT`（含 `nflasha15` LUT 软链强制注入与校验）**：参照 Erlla 固定版本仓库的全量固件构建说明，以官方 6.02 明文镜像为底包：
    - 替换 `dev/nflasha8` 内的 `CPAPP-B.BIN`，以及 `dev/nflasha15` 内的 `lib/appFw.so` 与 `lib/libmpr.so`（保持为普通文件）；
-   - **推荐一并注入视频 sRAW 插件（`librawrec.so` + `librawrec_core.so`）**：两份 `.so` 为 100% 原创开源代码（不含 Sony 专有二进制），已直接内置于 [patch/raw-rec/](patch/raw-rec/)，运行 `python patch/apply.py` 会自动校验 SHA-256 并一并输出至 `--out` 目录（亦可按 [src/raw_rec/build_raw_rec.py](src/raw_rec/build_raw_rec.py) 本地交叉编译）。封装时将两份 `.so` 与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机只读 `/usr/lib/`），无 SSH 机身刷完完整 SD 包即可开箱使用 `RAW Rec` 与 `Setup > USB` 菜单；若未注入这两份 `.so`，不影响正常开机、6 档扩展格式与自定义 3D-LUT（仅隐藏 `RAW Rec` 菜单）；
+   - **推荐一并注入全部 4 份原生开源插件（`liba7iv_loader.so` + `librawrec.so` + `libclk.so` + `libaf.so`）**：四份 `.so` 均为 100% 原创开源代码（不含任何 Sony 专有二进制），已直接内置于 [patch/plugins/](patch/plugins/)，运行 `python patch/apply.py` 会自动校验 SHA-256 并一并输出至 `--out` 目录（亦可分别按 `src/{plugin_loader,raw_rec,clk,af_plugin}/` 本地交叉编译）。封装时将四份 `.so` 与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机只读 `/usr/lib/`，**切勿放 `/log`**），无 SSH 机身刷完完整 SD 包即可开箱使用 `RAW Rec`、创意外观+（`.clk`）与自定义对焦模型（`.afm`）；若按需省略其中业务插件，不影响正常开机、7 档扩展格式、Cine EI 与自定义 3D-LUT；
    - **可选开放 SSH 注入与校验（仅当用户明确选择加入时执行）**：使用本仓库内置脚本与 `patch/optional-ssh/{bootin.elf.json,libnss_ssh.so.2.json}` 完成本地生成、注入与 `e2fsck -fn` + 5 文件 SHA-256 全量回读校验（由用户交互输入密码，绝不硬编码凭据）：
      ```sh
      python tools/build_optional_ssh.py prepare --base "official-6.02" --out "xavc-optional-ssh"
      python tools/build_optional_ssh.py inject --nflasha15 "<path/to/nflasha15>" --ssh-dir "xavc-optional-ssh"
      ```
    - **强制写入并校验 `dev/nflasha15` 的 LUT 符号链接**：本版 `appFw.so` 采用 `cert-link` 方案（原厂 `/usr/data/lut` 字符串保持不动以守护共享 `AAA` 图层 ID），必须在 `dev/nflasha15`（ext2）内创建符号链接 **`data/lut -> /cert/lut`**（例如在 Linux/WSL 中执行 `debugfs -w -R "symlink data/lut /cert/lut" <nflasha15>`，若已存在旧节点须先清理再重建），随后运行 `e2fsck -fn <nflasha15>` 与 `debugfs -R "stat data/lut" <nflasha15>`，确认文件系统无错、节点类型为 `symlink` 且目标精确为 `/cert/lut`。**严禁修改、打包或覆盖 `dev/nflasha12`（`/cert` 单机校准分区）**，`appFw.so` 会在开机时自动在机身原 `/cert` 下创建 `/cert/lut` 与 `/cert/lut/AAA`；
-   - 更新 `dev/nflasha5` 暖启动标记（`WBI2 → WBI3`）与 `part_image.sum` 校验和，按所选变体写入包头版本（`6.03` 或 `6.01`）并重算头 CRC，最后重新封装加密并签名生成完整的 `BODYDATA.DAT`（须为 `757,480,856` 字节），并对最终 DAT 做离线解包、分区 CRC 及 `dev/nflasha15` 内 `data/lut -> /cert/lut` 符号链接复检。**严禁将 BIN 或 SO 改名为 DAT，也不采用 CP 单刷分步方案。**
+   - 更新 `dev/nflasha5` 暖启动标记（`WBI2 → WBI3`）与 `part_image.sum` 校验和，按所选变体写入包头版本（`6.04` 或 `6.01`）并重算头 CRC，最后重新封装加密并签名生成完整的 `BODYDATA.DAT`（须为 `757,480,856` 字节），并对最终 DAT 做离线解包、分区 CRC 及 `dev/nflasha15` 内 `data/lut -> /cert/lut` 符号链接复检。**严禁将 BIN 或 SO 改名为 DAT，也不采用 CP 单刷分步方案。**
 
 ---
 
@@ -68,7 +68,7 @@
 3. **一步刷入与冷启动验收**：
    - 指导用户将最终 `BODYDATA.DAT` 拷入格式化后的备用 SD 卡根目录，插入卡槽 1，通过相机菜单执行软件更新，全程切勿断电或拔卡。
    - 出现报错、进度长时间停滞或异常重启时，保留屏幕提示与现场信息，立即暂停重试。
-   - 更新完整结束后，指导用户**正常关机 → 断开所有外接电源与 USB → 拆装电池冷启动**。开机后先核对「版本」显示，再用备用卡依次验证：扩展格式菜单（含 PAL 50p 下 5.8K>4K / 5.8K>HD / S35 4K 3:2、4K Full、3.5K OG、3.5K HD）、短片录制与停录、3.5K OG / S35 4K 3:2 机内回放、自定义 LUT 开关、外接 USB-C SSD 视频 sRAW（如已打包 `librawrec*.so`）及电脑解码。
+   - 更新完整结束后，指导用户**正常关机 → 断开所有外接电源与 USB → 拆装电池冷启动**。开机后先核对「版本」显示，再用备用卡依次验证：7 档扩展格式菜单（含 PAL 下 5.8K>4K / 5.8K>HD / S35 4K 3:2 / 3.2K 100p、4K Full、3.5K OG、3.5K HD）、短片录制与停录、3.5K OG / S35 4K 3:2 机内回放、自定义 LUT 与 Cine EI 开关、创意外观+（`.clk`）、自定义对焦模型（`.afm`）、外接 USB-C SSD 视频 sRAW（如已打包 `patch/plugins/*.so`）及电脑解码。
    - 提醒用户：本全量包会写回原厂更新校验器；若打包安装了「回官方 `6.01`」，后续如需退回原厂，可用 Sony 官方 6.02 `BODYDATA.DAT` 经相机菜单更新并冷启动验证。
 
 ---

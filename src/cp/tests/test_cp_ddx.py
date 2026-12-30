@@ -77,7 +77,7 @@ class MainlineDdxTests(unittest.TestCase):
 
         # Bind hs4k_state at 0x02680000 (ddx runtime sits at end: state_bytes - 88)
         self.state_va = 0x02680000
-        self.state_bytes = 47800 if self.meta.get('s35_35k_og') else (46344 if self.meta.get('s35_og') else 44888)
+        self.state_bytes = 49256 if self.meta.get('k32_100p') else (47800 if self.meta.get('s35_35k_og') else (46344 if self.meta.get('s35_og') else 44888))
         self.ddx_va = self.state_va + self.state_bytes - 88
         self.mu.mem_write(self.state_va, bytes(self.state_bytes))
         self.put(self.state_va + 56, self.state_bytes)
@@ -416,6 +416,127 @@ class MainlineDdxTests(unittest.TestCase):
         self.invoke_load_site()
         self.assertEqual(len(self.dma_calls), 2)
         self.assertEqual(self.get(cache), (26 << 20) | (26 << 8) | 2)
+
+    def test_ddx_find_index_0x319bd8_custom_and_stock(self):
+        logged = []
+        tbl_obj = 0x02650000
+        self.mu.mem_write(tbl_obj, bytes(0x2100))
+        self.put(tbl_obj + 0x20E8, 1)  # initialized state != 2
+        self.put(tbl_obj + 0x14, 4)    # 4 native entries in defdet.bin index table
+        # Entry 0: stock SplitEE 0x0880 side=2 -> table_index = 7
+        # Entries 1..3: stock single-EE 0x5002 (FHD/S&Q 100p/120p) with r2=0x00, 0x08, 0x10 -> 11, 12, 13
+        self.mu.mem_write(tbl_obj + 0x18 + 0 * 8, struct.pack('<IBBH', 0x0880, 0x02, 0, 7))
+        self.mu.mem_write(tbl_obj + 0x18 + 1 * 8, struct.pack('<IBBH', 0x5002, 0x00, 0, 11))
+        self.mu.mem_write(tbl_obj + 0x18 + 2 * 8, struct.pack('<IBBH', 0x5002, 0x08, 0, 12))
+        self.mu.mem_write(tbl_obj + 0x18 + 3 * 8, struct.pack('<IBBH', 0x5002, 0x10, 0, 13))
+
+        def on_log(uc, _pc, _sz, _ud):
+            logged.append((uc.reg_read(arm.UC_ARM_REG_R0), uc.reg_read(arm.UC_ARM_REG_R1)))
+            uc.reg_write(arm.UC_ARM_REG_R0, 0)
+            uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+
+        h = self.mu.hook_add(UC_HOOK_CODE, on_log, begin=0xA32386, end=0xA32386)
+        try:
+            # 1) Custom SplitEE modes (r2 == 1 or r2 == 2) return 0x12C directly at 0x319BD8
+            for mode in (0x5002, 0x5220, 0x0882, 0x0822, 0x0823):
+                for side in (1, 2):
+                    logged.clear()
+                    rc = self.call(0x319BD8, (tbl_obj, mode, side))
+                    self.assertEqual(rc, 0x12C, f'expected 0x12C for ({mode:#x}, {side}), got {rc:#x}')
+                    self.assertEqual(logged, [], f'expected no log for custom ({mode:#x}, {side})')
+
+            # 1b) A-1: Stock single-EE 0x5002 (r2=0x00, 0x08, 0x10) MUST fall through to native scan!
+            for r2_flag, exp_idx in ((0x00, 11), (0x08, 12), (0x10, 13)):
+                logged.clear()
+                rc = self.call(0x319BD8, (tbl_obj, 0x5002, r2_flag))
+                self.assertEqual(rc, exp_idx, f'stock 0x5002 r2={r2_flag:#x} must return native idx {exp_idx}, got {rc:#x}')
+                self.assertEqual(logged, [])
+
+            # 2) Stock mode hit runs native scan and returns exact table_index=7 with no log
+            logged.clear()
+            self.assertEqual(self.call(0x319BD8, (tbl_obj, 0x0880, 0x02)), 7)
+            self.assertEqual(logged, [])
+
+            # 3) Stock mode miss runs native scan, returns 0x12C, and preserves native 0xA32386 log
+            logged.clear()
+            self.assertEqual(self.call(0x319BD8, (tbl_obj, 0x0AE0, 0x02)), 0x12C)
+            self.assertEqual(logged, [(0x319C64, 0x0AE0)])
+        finally:
+            self.mu.hook_del(h)
+
+    def test_5220_splitee_2x2_dynamic_window_and_invalidation(self):
+        self.install_native_sources()
+        f_pts = codec.decode_ddx(self.sources[0].table(0))
+        u_pts = codec.decode_ddx(self.sources[1].table(0))
+        wins_5220 = {1: (152, 268, 1760, 1792), 2: (1600, 268, 1752, 1792)}
+        ddx58k_va = self.ddx_va - 400
+
+        for side, exp_idx in ((1, 33), (2, 34)):
+            x0, y0, ww, hh = wins_5220[side]
+            self.setup_request(side=side, mode=0x5220)
+            self.mu.mem_write(self.win, struct.pack('<HHii', hh, ww, y0, x0))
+            allocs_before = len(self.allocs)
+            cleans_before = len(self.cache_cleans)
+            self.invoke_load_site()
+            self.assertEqual(len(self.allocs), allocs_before + 2)   # scratch + permanent DMA
+            self.assertEqual(len(self.cache_cleans), cleans_before + 1)
+            d = struct.unpack('<5I6H', self.loader_calls[-1][1])
+            self.assertEqual(d[0], (exp_idx << 20) | (exp_idx << 8) | 2)
+            self.assertEqual(d[5:], (0x10, x0, y0, ww, hh, 54))
+            for k, pts in enumerate((f_pts, u_pts)):
+                logical = codec.encode_ddx(codec.project(pts, 2, 2, wins_5220[side]))
+                dma = codec.pad_sentinels(logical, 16)
+                self.assertEqual(d[3 + k], len(logical))
+                self.assertEqual(self.read(d[1 + k], len(dma)), dma)
+
+            # Second identical call reuses cached tables with zero extra alloc/cache-clean
+            self.setup_request(side=side, mode=0x5220)
+            self.mu.mem_write(self.win, struct.pack('<HHii', hh, ww, y0, x0))
+            self.invoke_load_site()
+            self.assertEqual(len(self.allocs), allocs_before + 2)
+            self.assertEqual(len(self.cache_cleans), cleans_before + 1)
+
+        self.assertEqual(self.get(ddx58k_va + 4), 4)  # select_hits
+        self.assertEqual(self.get(ddx58k_va + 8), 0)  # last_err
+        for slot in (6, 7):
+            self.assertEqual(self.get(ddx58k_va + 16 + slot * 48), 2)  # READY
+
+        # P1-8: Dynamic window change on 0x5220 side 1 MUST rebuild table and defer freeing
+        # old_alloc until AFTER 0x7D9473 finishes (never premature UAF, never permanent 192 KB leak).
+        old_alloc_s1 = self.get(ddx58k_va + 16 + 6 * 48 + 4)
+        new_win_s1 = (160, 260, 1752, 1800)
+        self.setup_request(side=1, mode=0x5220)
+        self.mu.mem_write(self.win, struct.pack('<HHii', new_win_s1[3], new_win_s1[2], new_win_s1[1], new_win_s1[0]))
+        self.invoke_load_site()
+        new_alloc_s1 = self.get(ddx58k_va + 16 + 6 * 48 + 4)
+        self.assertNotEqual(new_alloc_s1, old_alloc_s1)
+        self.assertEqual(self.get(ddx58k_va + 16 + 6 * 48), 2)  # READY with new window
+        d_new = struct.unpack('<5I6H', self.loader_calls[-1][1])
+        self.assertEqual(d_new[5:], (0x10, new_win_s1[0], new_win_s1[1], new_win_s1[2], new_win_s1[3], 54))
+        # Old buffer is held in retired_alloc across the first 0x7D9473 return, not prematurely freed
+        self.assertNotIn(old_alloc_s1, self.frees)
+        self.assertEqual(self.get(ddx58k_va + 12), old_alloc_s1)
+        # On the next 0x7D9473 cycle, retired old_alloc_s1 is cleanly freed with zero leak
+        self.setup_request(side=1, mode=0x5220)
+        self.mu.mem_write(self.win, struct.pack('<HHii', new_win_s1[3], new_win_s1[2], new_win_s1[1], new_win_s1[0]))
+        self.invoke_load_site()
+        self.assertIn(old_alloc_s1, self.frees)
+        self.assertEqual(self.get(ddx58k_va + 12), 0)
+
+        # Out-of-bounds or unaligned windows must bypass cleanly
+        for bad_win in ((152, 268, 3400, 1792), (152, 600, 1760, 1800), (154, 268, 1760, 1792)):
+            self.setup_request(side=1, mode=0x5220)
+            self.mu.mem_write(self.win, struct.pack('<HHii', bad_win[3], bad_win[2], bad_win[1], bad_win[0]))
+            before = self.read(self.desc, 32)
+            self.invoke_load_site()
+            self.assertEqual(self.read(self.desc, 32), before)
+
+        # Pixel Mapping clear invalidates 0x5220 slots 6 & 7 without freeing permanent DMA
+        dma_ptrs = [self.get(ddx58k_va + 16 + slot * 48 + 4) for slot in (6, 7)]
+        self.call(0x7DA8B2, (), stop=0x7DA8B6)
+        for slot, ptr in zip((6, 7), dma_ptrs):
+            self.assertEqual(self.get(ddx58k_va + 16 + slot * 48), 3)  # DISABLED
+            self.assertNotIn(ptr, self.frees)
 
 
 if __name__ == '__main__':

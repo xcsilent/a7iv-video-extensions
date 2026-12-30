@@ -139,8 +139,14 @@ static void rawrec_on_rec_frame_evf(void *presenter, ui_upd1_fn orig) {
 static uint32_t resolve_effective_mode_key(double fps, uint32_t cached_mode_key) {
     if (g_appfw_base) {
         uint32_t ext_sel = read_active_ext_sel();
-        if (ext_sel >= 1U && ext_sel <= 3U) return 0x5002U;
+        if (ext_sel == 2U) {
+            uint32_t s35_og = *(const volatile uint32_t *)(g_appfw_base + 0x8F60004U);
+            return (s35_og == 1U) ? 0x0823U : 0x5002U;
+        }
+        if (ext_sel == 1U || ext_sel == 3U) return 0x5002U;
         if (ext_sel == 4U || ext_sel == 5U) return 0x0882U;
+        if (ext_sel == 6U) return 0x0822U;
+        if (ext_sel == 7U) return 0x5220U;
         uint32_t fmt = *(const volatile uint32_t *)(g_appfw_base + 0x7FEAED0U);
         if (fmt == 8U || fmt == 10U) return 0x0B20U;
         if (fmt == 6U || fmt == 7U || fmt == 9U) {
@@ -160,13 +166,13 @@ static void update_menu_row_gates(void) {
     uint32_t ccb = g_cached_cap_bytes;
     double fps = compute_strict_target_fps();
     uint32_t eff_mode = resolve_effective_mode_key(fps, cmk);
-    uint32_t w, h, aw, ah;
-    resolve_mode_geom(eff_mode, &w, &h, &aw, &ah);
+    uint32_t w = 0U, h = 0U, aw = 0U, ah = 0U;
+    int geom_ok = resolve_mode_geom(eff_mode, &w, &h, &aw, &ah);
 
-    uint32_t raw6_bytes  = (w * h + 63U) & ~63U;
-    uint32_t raw16_bytes = (w * h * 2U + 63U) & ~63U;
-    double need6_mbs  = (double)(raw6_bytes  + SRAW_FRAME_HDR_BYTES) * fps / 1e6;
-    double need16_mbs = (double)(raw16_bytes + SRAW_FRAME_HDR_BYTES) * fps / 1e6;
+    uint32_t raw6_bytes  = geom_ok ? ((w * h + 63U) & ~63U) : 0U;
+    uint32_t raw16_bytes = geom_ok ? ((w * h * 2U + 63U) & ~63U) : 0U;
+    double need6_mbs  = geom_ok ? ((double)(raw6_bytes  + SRAW_FRAME_HDR_BYTES) * fps / 1e6) : 0.0;
+    double need16_mbs = geom_ok ? ((double)(raw16_bytes + SRAW_FRAME_HDR_BYTES) * fps / 1e6) : 0.0;
     uint32_t cap_limit = (ccb > 0U && eff_mode == cmk && ccb < MAX_FRAME_BYTES) ? ccb : MAX_FRAME_BYTES;
 
     int r6_ok = 0, r16_ok = 0;
@@ -175,7 +181,7 @@ static void update_menu_row_gates(void) {
 #else
     const int ssd_en = 1;
 #endif
-    if (ssd_en && !is_ext_mode_raw_blocked(read_active_ext_sel())) {
+    if (geom_ok && ssd_en && !is_ext_mode_raw_blocked(read_active_ext_sel())) {
         store_compute_menu_gates(need6_mbs, need16_mbs, raw6_bytes, raw16_bytes, cap_limit, &r6_ok, &r16_ok);
     }
 #if !RAWREC_ENABLE_RAW16
@@ -273,7 +279,7 @@ static void raw_menu_confirm(uint32_t item) {
         __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_lock(&g_ctl_mu);
-    if (g_ctl_cv_init) pthread_cond_signal(&g_ctl_cv);
+    rawrec_watcher_wake_locked();
     pthread_mutex_unlock(&g_ctl_mu);
     rawrec_kick_ui();
 }
@@ -333,7 +339,7 @@ static void ssd_bench_menu_confirm(uint32_t item) {
         __atomic_store_n(&g_ssd_ui_bench_pending, 1, __ATOMIC_RELEASE);
 #endif
         __atomic_store_n(&g_bench_req, 1, __ATOMIC_RELEASE);
-        if (g_ctl_cv_init) pthread_cond_signal(&g_ctl_cv);
+        rawrec_watcher_wake_locked();
         queued = 1;
     }
     pthread_mutex_unlock(&g_ctl_mu);
@@ -585,7 +591,7 @@ static uint64_t rawrec_on_key_event(int handle, void *ev_ptr) {
                 if (!__atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) &&
                     !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
                     __atomic_store_n(&g_btn_start_req, 1, __ATOMIC_RELEASE);
-                    if (g_ctl_cv_init) pthread_cond_signal(&g_ctl_cv);
+                    rawrec_watcher_wake_locked();
                 }
                 pthread_mutex_unlock(&g_ctl_mu);
                 g_swallow_movie_up = 1;

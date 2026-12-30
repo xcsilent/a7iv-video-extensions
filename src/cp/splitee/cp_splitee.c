@@ -3,6 +3,7 @@
  * family recipe, and 3840x2160 UHD RC geometry projection for ILCE-7M4 6.02.
  */
 #include "cp_splitee.h"
+#include "cp_hs58k_catalog.h"
 #include "cp_mem_utils.h"
 #include <stddef.h>
 
@@ -21,19 +22,22 @@ static u32 word(const void *p) { return *(volatile const u32 *)p; }
 static unsigned half(const void *p) { return *(const volatile uint16_t *)p; }
 static u32 at(u32 a) { return *(volatile const u32 *)(uintptr_t)a; }
 
+__attribute__((noinline)) int k60_stream_mode(u32 mode) {
+    return mode == 0x5002u || mode == 0x5220u || mode == 0x882u || (mode & ~1u) == 0x822u;
+}
+
 __attribute__((noinline)) int k60_s2_native_span(const void *p, u32 n) {
     uintptr_t a = (uintptr_t)p;
     return !(a & 3u) && n <= 0x520000u && a >= 0x1046000u && a <= 0x15643fcu - n;
 }
 
+extern int k60_slot_index(u32 o);
+extern u32 k60_selected_src(u32 c);
+
 __attribute__((noinline)) int k60_s2_live_slot(const void *p) {
-    for (u32 i = 0; i < 12u; ++i) {
-        if ((uintptr_t)p == 0x143f724u + i * 0x1608u) {
-            return *(volatile const u32 *)p == 0xd34cb4u &&
-                   *(volatile const u32 *)((const u8 *)p + 4u) != 0u;
-        }
-    }
-    return 0;
+    return k60_slot_index((u32)(uintptr_t)p) >= 0 &&
+           *(volatile const u32 *)p == 0xd34cb4u &&
+           *(volatile const u32 *)((const u8 *)p + 4u) != 0u;
 }
 
 static __attribute__((noinline)) int span_any(const void *p, u32 n) {
@@ -78,7 +82,7 @@ uint32_t k60_split5002_build(struct k60_split5002_pair *p,
         /* Populate stock cam14/cam26 descriptor pointers (+0x250 control36)
          * so dynamic Layer 2 rect reconfig (0x6CE7A2: breathing/zoom/Active SS) never derefs NULL. */
         u32 desc = desc_base + i * K60_SPLIT_CONFIG_SIZE;
-        copy(p->config[i] + 4u, (const u8 *)&desc, 4u);
+        *(u32 *)(p->config[i] + 4u) = desc;
     }
     copy(p->request, in->request, K60_SPLIT_REQUEST_SIZE);
     __asm__ volatile("dmb ish" ::: "memory");
@@ -140,37 +144,37 @@ uint32_t k60_family_build(struct k60_split5002_family *f, const u8 *r) {
     f->aspect[0] = at(0x123dcf4u);
     f->aspect[1] = at(0x123dcf8u);
     u32 mode = word(r + 0x20u);
-    u32 wh_tgt = 4352u | (2904u << 16);
-    if (mode == 0x882u) {
-        /* One immutable 4K intermediate for both final encoder profiles. HD
-         * uses the existing RC downsampler after the 5.76K -> 4K EE stage. */
-        if (half(r+0x50) != 5760 || half(r+0x62) != 3240 ||
-            word(r+0x24) < 300u || word(r+0x24) > 2000u || word(r+0x28) < 2000u || word(r+0x28) > 12000u)
+    u32 tw = 4352u, th = 2904u, split = 0u;
+    for (u32 i = 0; i < 4u; ++i) {
+        if (mode != k82x_specs[i].mode) continue;
+        if (half(r + 0x50) != k82x_specs[i].w || half(r + 0x62) != k82x_specs[i].h)
             return K60_SPLIT_INVALID;
-        wh_tgt = 3840u | (2160u << 16);
-    } else if ((mode & ~1u) == 0x822u) {
-        /* 0x0822 (5024x3350, 1.395x) & 0x0823 (4672x3114, 1.50x) S35 3:2 -> 4336x2890
-         * SplitEE intermediate (fits PFR 3.16 MB, 4x4 sub_div matches stock 0x0821). */
-        u32 ew = (mode == 0x822u) ? 5024u : 4672u;
-        u32 eh = (mode == 0x822u) ? 3350u : 3114u;
-        if (half(r+0x50) != ew || half(r+0x62) != eh)
-            return K60_SPLIT_INVALID;
-        *(u32 *)(in->coefficients20 + 4u) = 0x00040004u;
-        wh_tgt = 4336u | (2890u << 16);
+        if (i == 0u) {
+            if (word(r + 0x24) < 300u || word(r + 0x24) > 2000u ||
+                word(r + 0x28) < 2000u || word(r + 0x28) > 12000u)
+                return K60_SPLIT_INVALID;
+            tw = 3840u; th = 2160u;
+        } else if (i == 3u) {
+            tw = 3200u; th = 1792u;
+        } else {
+            *(u32 *)(in->coefficients20 + 4u) = 0x00040004u;
+            tw = 4336u; th = 2890u;
+        }
+        split = ((tw >> 1) + 63u) & ~63u;
+        break;
     }
-    in->target[0] = (uint16_t)wh_tgt;
-    in->target[1] = (uint16_t)(wh_tgt >> 16);
+    in->target[0] = (uint16_t)tw;
+    in->target[1] = (uint16_t)th;
 
     u32 rc = k60_split5002_build(&f->pair, in);
     if (!rc && (f->aspect[0] != at(0x123dcf4u) || f->aspect[1] != at(0x123dcf8u)))
         rc = K60_SPLIT_INVALID;
     for (u32 side = 0; !rc && side < 2u; ++side) {
         const u8 *p = f->pair.config[side];
-        if (mode != 0x5002u) {
-            const uint16_t *g = (const uint16_t *)(p+0xa24);
-            u32 split = (mode == 0x882u) ? 1920u : 2176u;
+        if (split) {
+            const uint16_t *g = (const uint16_t *)(p + 0xa24);
             if (g[0] != (side ? split : 0u) || g[1] ||
-                g[2] != (side ? in->target[0] - split : split) || g[3] != in->target[1])
+                g[2] != (side ? tw - split : split) || g[3] != th)
                 rc = K60_SPLIT_INVALID;
             continue;
         }
@@ -187,7 +191,7 @@ uint32_t k60_family_build(struct k60_split5002_family *f, const u8 *r) {
     return 0;
 }
 
-int k60_family_matches(const struct k60_split5002_family *f, const u8 *r) {
+__attribute__((noinline)) int k60_family_matches(const struct k60_split5002_family *f, const u8 *r) {
     return f &&
            __atomic_load_n(&f->publication, __ATOMIC_ACQUIRE) == K60_FAMILY_READY &&
            equal(f->pair.request, r, K60_SPLIT_REQUEST_SIZE);
@@ -260,7 +264,7 @@ uint32_t k60_split5002_prepare_rc_reuse(const struct k60_split5002_pair *p,
     const u8 *context = (const u8 *)(uintptr_t)word((const u8 *)bundle + 12);
     if (!span_any(context, 0xae8))
         return K60_SPLIT_INVALID;
-    const u8 *selected = context + (word(context + 0x77c) ? 0x20 : 0x6a8);
+    const u8 *selected = (const u8 *)(uintptr_t)k60_selected_src((u32)(uintptr_t)context);
     if (source != selected)
         return K60_SPLIT_INVALID;
 

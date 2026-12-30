@@ -409,7 +409,10 @@ static void *adt_audio_rec_thread(void *arg) {
 
             while (!ctx->audio.stop_audio) {
                 void *raw = NULL;
-                if (g_api.osal_rcv_tmo(recv_mbx, &raw, 0) == 0 && raw) {
+                uint64_t t_rcv0 = now_ns();
+                /* Blocking 10 ms mailbox receive eliminates 500 Hz nanosleep polling; keep 2 ms
+                 * spin-guard fallback if OSAL returns immediately on an error. */
+                if (g_api.osal_rcv_tmo(recv_mbx, &raw, 10) == 0 && raw) {
                     const unsigned char *p = adt_unwrap_payload(raw);
                     uint16_t cmd = (uint16_t)p[2] | ((uint16_t)p[3] << 8);
                     if (cmd == 0x2001U) {
@@ -524,8 +527,10 @@ static void *adt_audio_rec_thread(void *arg) {
                                                    t_audio_start_ns, first_aud_vfc, first_aud_sub,
                                                    first_aud_vfc_valid, &rem_trim_bytes, &synced);
                     }
-                    struct timespec slp = { 0, 2000000L }; /* 2 ms */
-                    nanosleep(&slp, NULL);
+                    if (now_ns() - t_rcv0 < 2000000ULL) {
+                        struct timespec slp = { 0, 2000000L }; /* 2 ms fallback */
+                        nanosleep(&slp, NULL);
+                    }
                 }
             }
 
@@ -551,7 +556,8 @@ static void *adt_audio_rec_thread(void *arg) {
             uint64_t d_stop = now_ns() + 800000000ULL;
             while (got_acks < need_acks && now_ns() < d_stop) {
                 void *raw = NULL;
-                if (g_api.osal_rcv_tmo(recv_mbx, &raw, 0) == 0 && raw) {
+                uint64_t t_rcv0 = now_ns();
+                if (g_api.osal_rcv_tmo(recv_mbx, &raw, 10) == 0 && raw) {
                     const unsigned char *p = adt_unwrap_payload(raw);
                     uint16_t cmd = (uint16_t)p[2] | ((uint16_t)p[3] << 8);
                     if (cmd == 0x2001U) {
@@ -562,7 +568,7 @@ static void *adt_audio_rec_thread(void *arg) {
                         }
                     }
                     (void)g_api.osal_free(recv_mbx, raw);
-                } else {
+                } else if (now_ns() - t_rcv0 < 2000000ULL) {
                     struct timespec slp = { 0, 2000000L };
                     nanosleep(&slp, NULL);
                 }

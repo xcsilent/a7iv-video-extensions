@@ -23,7 +23,7 @@ mod gyro;
 mod dng;
 
 use dng::{decode_frame_to_dng, dng_frame_file_size};
-use gyro::{clip_has_gyro, generate_gcsv_bytes};
+use gyro::{clip_has_gyro, default_readout_ms, generate_gcsv_bytes};
 use parking_lot::{Condvar, Mutex};
 use sraw::{parse_sraw, read_exact_at, sanitize_companion_filename, FrameEntry, SrawMetadata};
 use std::collections::{HashMap, VecDeque};
@@ -62,7 +62,8 @@ impl ClipInfo {
         }
         self.gcsv_cache
             .get_or_init(|| {
-                match generate_gcsv_bytes(&self.file, &self.meta, &self.entries, "XYZ", 0.0) {
+                let readout_ms = default_readout_ms(&self.meta);
+                match generate_gcsv_bytes(&self.file, &self.meta, &self.entries, "XYZ", readout_ms) {
                     Ok(Some(gen)) => Some(Arc::new(gen.bytes)),
                     Ok(None) => None,
                     Err(e) => {

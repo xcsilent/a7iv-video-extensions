@@ -179,6 +179,8 @@ static int handle_rec(
 
     p2_gyro_state_t p2_gyro;
     p2_gyro_init(&p2_gyro);
+    (void)p2_gyro_probe_delay(&p2_gyro, probe_phys, va_probe, mode_key, fps_num, fps_den);
+    uint32_t gyro_poll_div = p2_gyro_poll_interval_frames(fps_num, fps_den, p2_gyro.lmb_delay);
     sraw_index_t sraw_idx;
     sraw_index_init(&sraw_idx);
     uint64_t clip_uid = 0ULL;
@@ -310,10 +312,17 @@ static int handle_rec(
     uint64_t first_frame_ns = 0ULL, last_frame_ns = 0ULL;
     uint64_t bytes_at_10s = 0ULL, ns_at_10s = 0ULL;
     uint64_t frames_captured = 0ULL, dmm_drops = 0ULL, dma_errors = 0ULL;
+    uint64_t total_probes = 0ULL;
+    uint64_t prev_trig_ns = 0ULL;
+    uint64_t est_period_ns = 0ULL;
+    uint32_t adaptive_warmup = 3U;
     double sum_dma_ms = 0.0, max_dma_ms = 0.0;
     int expected_slot = -1;
     int last_trigger_slot = -1;
     uint32_t next_dmm_slot = 0U;
+    unsigned char drop_gyro_buf[P2_GYRO_INLINE_MAX];
+    uint8_t drop_gyro_slots = 0U;
+    uint16_t drop_gyro_bytes = 0U;
     struct timespec poll_slp = { 0, pcidma_direct ? 150000L : 400000L }; /* 0.15 ms direct / 0.4 ms fallback */
 
     g_led_cur_on = -1;
@@ -369,6 +378,7 @@ static int handle_rec(
         int triggered_slot = -1;
         uint64_t poll_t = now_ns();
         if (!dual_slot) {
+            ++total_probes;
             if (fast_cp_ddr_read(pcidma_fd, slot_addr[0], probe_phys, PROBE_BYTES) == 0) {
                 uint64_t h = fnv1a_64(va_probe, PROBE_BYTES);
                 if (h != prev_head[0]) {
@@ -378,6 +388,7 @@ static int handle_rec(
             }
         } else if (expected_slot >= 0 && (poll_t - last_trigger_ns) < 120000000ULL) {
             int s = expected_slot;
+            ++total_probes;
             if (fast_cp_ddr_read(pcidma_fd, slot_addr[s], probe_phys, PROBE_BYTES) == 0) {
                 uint64_t h = fnv1a_64(va_probe, PROBE_BYTES);
                 if (h != prev_head[s]) {
@@ -387,6 +398,7 @@ static int handle_rec(
             }
         } else {
             for (int s = 0; s < 2; ++s) {
+                ++total_probes;
                 if (fast_cp_ddr_read(pcidma_fd, slot_addr[s], probe_phys, PROBE_BYTES) != 0) continue;
                 uint64_t h = fnv1a_64(va_probe, PROBE_BYTES);
                 if (h != prev_head[s]) {
@@ -436,6 +448,21 @@ static int handle_rec(
         pthread_mutex_unlock(&pipe.mu);
         if (chosen_slot < 0) {
             ++dmm_drops;
+            adaptive_warmup = 3U;
+            prev_trig_ns = 0ULL;
+            /* Keep tight-headroom (D>=3 / <=35p) LMB ring drained across a dropped video frame
+             * so delta never exceeds max_backtrack (3..4 slots) and loses a 20 ms IMU slot. */
+            if (frames_captured > 0ULL && gyro_poll_div == 1U &&
+                drop_gyro_bytes < (uint16_t)(sizeof(drop_gyro_buf) - 64U)) {
+                uint8_t ds = 0U;
+                uint16_t db = 0U;
+                uint32_t d_ts = (uint32_t)((poll_t - first_frame_ns) / 1000ULL);
+                (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)frames_captured, d_ts,
+                                          drop_gyro_buf + drop_gyro_bytes,
+                                          (uint32_t)(sizeof(drop_gyro_buf) - drop_gyro_bytes), &ds, &db);
+                drop_gyro_slots = (uint8_t)(drop_gyro_slots + ds);
+                drop_gyro_bytes = (uint16_t)(drop_gyro_bytes + db);
+            }
             continue;
         }
 
@@ -454,6 +481,19 @@ static int handle_rec(
                 pthread_cond_signal(&pipe.cv_slot_free);
                 pthread_mutex_unlock(&pipe.mu);
                 ++dmm_drops;
+                adaptive_warmup = 3U;
+                prev_trig_ns = 0ULL;
+                if (frames_captured > 0ULL && gyro_poll_div == 1U &&
+                    drop_gyro_bytes < (uint16_t)(sizeof(drop_gyro_buf) - 64U)) {
+                    uint8_t ds = 0U;
+                    uint16_t db = 0U;
+                    uint32_t d_ts = (uint32_t)((poll_t - first_frame_ns) / 1000ULL);
+                    (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)frames_captured, d_ts,
+                                              drop_gyro_buf + drop_gyro_bytes,
+                                              (uint32_t)(sizeof(drop_gyro_buf) - drop_gyro_bytes), &ds, &db);
+                    drop_gyro_slots = (uint8_t)(drop_gyro_slots + ds);
+                    drop_gyro_bytes = (uint16_t)(drop_gyro_bytes + db);
+                }
                 continue;
             }
         }
@@ -511,13 +551,25 @@ static int handle_rec(
         job.p1         = f_p1;
         job.gyro_slots = 0U;
         job.gyro_bytes = 0U;
-        /* Poll CP LMB IMU every 3rd frame (~50 ms at 60p << 167 ms 10-slot LMB ring) to cut CP-IPC
-         * overhead 3x on the VSYNC critical path with zero sample loss (each slot has hardware ts). */
-        if (frames_captured == 0ULL || (frames_captured % 3ULL) == 0ULL) {
+        if (drop_gyro_bytes > 0U) {
+            memcpy(job.gyro_buf, drop_gyro_buf, drop_gyro_bytes);
+            job.gyro_slots = drop_gyro_slots;
+            job.gyro_bytes = drop_gyro_bytes;
+            drop_gyro_slots = 0U;
+            drop_gyro_bytes = 0U;
+        }
+        /* Poll CP LMB IMU at the delay-matched frame divider (1 at <=35p / D>=3, 2 at 50/60p,
+         * 3 at 100/120p) so delta stays strictly <= max_backtrack with zero live-slot reads. */
+        if (frames_captured == 0ULL || (frames_captured % (uint64_t)gyro_poll_div) == 0ULL) {
+            uint8_t ns = 0U;
+            uint16_t nb = 0U;
             job.lmb_seq = p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe,
                                               (uint32_t)frames_captured, frame_ts_us,
-                                              job.gyro_buf, sizeof(job.gyro_buf),
-                                              &job.gyro_slots, &job.gyro_bytes);
+                                              job.gyro_buf + job.gyro_bytes,
+                                              (uint32_t)(sizeof(job.gyro_buf) - job.gyro_bytes),
+                                              &ns, &nb);
+            job.gyro_slots = (uint8_t)(job.gyro_slots + ns);
+            job.gyro_bytes = (uint16_t)(job.gyro_bytes + nb);
         } else {
             job.lmb_seq = p2_gyro.last_lmb_seq;
         }
@@ -538,6 +590,22 @@ static int handle_rec(
         last_trigger_slot = triggered_slot;
         ++frames_captured;
 
+        /* Update conservative frame-period estimate for two-stage adaptive VSYNC sleep. */
+        if (prev_trig_ns > 0ULL && poll_t > prev_trig_ns) {
+            uint64_t dt = poll_t - prev_trig_ns;
+            if (dt >= 8000000ULL && dt <= 50000000ULL) {
+                if (est_period_ns == 0ULL || dt < est_period_ns) {
+                    est_period_ns = dt;
+                } else if (dt < (est_period_ns * 3ULL) / 2ULL) {
+                    est_period_ns = (est_period_ns * 7ULL + dt) / 8ULL;
+                }
+            }
+        }
+        prev_trig_ns = poll_t;
+        if (adaptive_warmup > 0U) {
+            --adaptive_warmup;
+        }
+
         if (ts - last_report_ns >= 2000000000ULL) {
             double el = (double)(ts - start_ns) * 1e-9;
             double mbs = el > 0.0 ? ((double)cur_written_bytes / (el * 1e6)) : 0.0;
@@ -548,6 +616,26 @@ static int handle_rec(
                 ctx.file_path, el, frames_captured, drops_rep,
                 (double)used_now / (1024.0 * 1024.0), ring_mb, mbs);
             last_report_ns = ts;
+        }
+
+        /* Stage-1 coarse sleep: sleep out up to 75% of estimated frame period (leaving >= 4 ms
+         * guard window before next VSYNC) in <= 5 ms stop-responsive chunks, then resume fine
+         * 150 us polling near VSYNC. Cuts idle PCIe probe rate 5-10x at 24p/30p with zero jitter. */
+        if (adaptive_warmup == 0U && est_period_ns >= 8000000ULL) {
+            uint64_t wake_off = (est_period_ns * 3ULL) / 4ULL;
+            if (est_period_ns > 4000000ULL && wake_off > est_period_ns - 4000000ULL) {
+                wake_off = est_period_ns - 4000000ULL;
+            }
+            uint64_t target_ns = poll_t + wake_off;
+            while (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+                   !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+                uint64_t now_c = now_ns();
+                if (now_c >= target_ns) break;
+                uint64_t rem = target_ns - now_c;
+                if (rem > 5000000ULL) rem = 5000000ULL;
+                struct timespec cslp = { 0, (long)rem };
+                nanosleep(&cslp, NULL);
+            }
         }
     }
 
@@ -568,6 +656,30 @@ static int handle_rec(
     rawrec_kick_ui();
 
     uint64_t t_stop0 = now_ns();
+    /* Final P2 gyro tail drain IMMEDIATELY after capture loop exits (BEFORE pthread_join(copy_tid),
+     * stop beep, WAV or ring flush so slow-card copy_tid backpressure can never overrun LMB ring). */
+    unsigned char tail_gyro_buf[P2_GYRO_INLINE_MAX];
+    uint8_t tail_gyro_slots = 0U;
+    uint16_t tail_gyro_bytes = 0U;
+    if (drop_gyro_bytes > 0U) {
+        memcpy(tail_gyro_buf, drop_gyro_buf, drop_gyro_bytes);
+        tail_gyro_slots = drop_gyro_slots;
+        tail_gyro_bytes = drop_gyro_bytes;
+        drop_gyro_slots = 0U;
+        drop_gyro_bytes = 0U;
+    }
+    if (frames_captured > 0ULL && tail_gyro_bytes < (uint16_t)(sizeof(tail_gyro_buf) - 64U)) {
+        uint8_t ts_s = 0U;
+        uint16_t ts_b = 0U;
+        uint32_t tail_ts_us = (uint32_t)((now_ns() - first_frame_ns) / 1000ULL);
+        (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)frames_captured, tail_ts_us,
+                                  tail_gyro_buf + tail_gyro_bytes,
+                                  (uint32_t)(sizeof(tail_gyro_buf) - tail_gyro_bytes),
+                                  &ts_s, &ts_b);
+        tail_gyro_slots = (uint8_t)(tail_gyro_slots + ts_s);
+        tail_gyro_bytes = (uint16_t)(tail_gyro_bytes + ts_b);
+    }
+
     /* Drain all in-flight DMM slots through copy thread before stopping writer */
     pthread_mutex_lock(&pipe.mu);
     pipe.done = 1;
@@ -580,17 +692,6 @@ static int handle_rec(
     pthread_mutex_destroy(&pipe.mu);
     pthread_cond_destroy(&pipe.cv_job);
     pthread_cond_destroy(&pipe.cv_slot_free);
-
-    /* Final P2 gyro tail drain right after capture ends (BEFORE stop beep / WAV / ring flush
-     * so LMB 10-slot ring never overruns during clip finalization). */
-    unsigned char tail_gyro_buf[P2_GYRO_INLINE_MAX];
-    uint8_t tail_gyro_slots = 0U;
-    uint16_t tail_gyro_bytes = 0U;
-    if (frames_captured > 0ULL) {
-        uint32_t tail_ts_us = (uint32_t)((now_ns() - first_frame_ns) / 1000ULL);
-        (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)pipe.frames_copied, tail_ts_us,
-                                  tail_gyro_buf, sizeof(tail_gyro_buf), &tail_gyro_slots, &tail_gyro_bytes);
-    }
 
     if (audio_thread_started) {
         ctx.audio.stop_audio = 1;
@@ -817,6 +918,7 @@ static int handle_rec(
         led_set_tally(0);
     }
 
+    /* Note: write_status() runs before pcie_link_boost_end(), so pcie_gen records pre_boost -> active_rec. */
     write_status(
         "state=%s op=rec sraw_v=3 fhdr=%u hdr_ok=%d indx_ok=%d uid=%016" PRIx64 " file=%s wav_file=%s wav_ok=%d wav_spill=%d wav_bytes=%" PRIu64
         " wav_target=%" PRIu64 " tc=%02x:%02x:%02x:%02x bext_ref=%" PRIu64 " audio_pkts=%u audio_drops=%u"
@@ -825,9 +927,9 @@ static int handle_rec(
         " audio_errs=%u/%u t_close_ms=%.1f/%.1f/%.1f/%.1f/%.1f"
         " p1_iso=%u p1_ss=%u/%u p1_f=%.2f p1_fl=%.1f p1_ev=%+.1f p1_wb=m%u/%uK"
         " gyro_ok=%d gyro_slots=%u gyro_samples=%u gyro_bytes=%" PRIu64 " gyro_hz=%u tail_slots=%u"
-        " fps_rat=%u/%u ps_inhibit=%d/%d drive=%c mrec=%d pg=%d mode=0x%04x raw_fmt=%u geom=%ux%u frame_bytes=%u"
+        " fps_rat=%u/%u ps_inhibit=%d/%d pcie_gen=%u->%u drive=%c mrec=%d pg=%d mode=0x%04x raw_fmt=%u geom=%ux%u frame_bytes=%u"
         " dmm_slots=%u pcidma_direct=%d rt_ok=%d usbstor=%d/%d qd2=%d xhci_cpu=%s max_sec_kb=%u/%u ring_mb=%u io_chunk=%u elapsed_s=%.3f frames_captured=%" PRIu64
-        " frames_written=%" PRIu64 " dmm_drops=%" PRIu64 " ring_drops=%" PRIu64 " dma_errors=%" PRIu64
+        " frames_written=%" PRIu64 " dmm_drops=%" PRIu64 " ring_drops=%" PRIu64 " dma_errors=%" PRIu64 " probes_pf=%.1f"
         " achieved_fps=%.3f avg_dma_ms=%.3f max_dma_ms=%.3f avg_copy_ms=%.3f max_copy_ms=%.3f"
         " io_writes=%" PRIu64 " avg_4m_ms=%.2f max_4m_ms=%.2f sd_mbs=%.2f sd_mbs_10s=%.2f sd_mbs_tail=%.2f first_drop_s=%.1f"
         " total_bytes=%" PRIu64 " io_error=%d io_error_rc=%d close_rc=0x%08x\n",
@@ -846,9 +948,11 @@ static int handle_rec(
         (double)p1_clip_snap.ev_x100 * 0.01, (unsigned)p1_clip_snap.wb_mode, (unsigned)p1_clip_snap.wb_kelvin,
         gyro_ok, p2_gyro.calib.slot_count, p2_gyro.calib.total_samples, p2_gyro.total_bytes, p2_gyro.calib.hz_gyro,
         (unsigned)tail_gyro_slots,
-        fps_num, fps_den, g_upm_rc_mss_stop, g_upm_rc_aps_ng, drive, enter_rc, pg_rc, mode_key, raw_fmt ? raw_fmt : 6U, width, height, frame_bytes,
+        fps_num, fps_den, g_upm_rc_mss_stop, g_upm_rc_aps_ng, g_pcie_orig_gen, g_pcie_rec_gen, drive, enter_rc, pg_rc, mode_key, raw_fmt ? raw_fmt : 6U, width, height, frame_bytes,
         dmm_slots, pcidma_direct, rt_ok, (int)usbstor_pid, usbstor_rt, ctx.qd2_used, xhci_irq_cpu, st_end.max_sectors_kb, st_end.max_hw_sectors_kb, ring_mb, WRITER_MIN_IO_CHUNK, total_s, frames_captured, frames_written,
-        dmm_drops, pipe.ring_drops, dma_errors, fps, avg_dma_ms, max_dma_ms, avg_copy_ms, max_copy_ms,
+        dmm_drops, pipe.ring_drops, dma_errors,
+        frames_captured > 0ULL ? ((double)total_probes / (double)frames_captured) : 0.0,
+        fps, avg_dma_ms, max_dma_ms, avg_copy_ms, max_copy_ms,
         ctx.io_writes, avg_io_ms, ctx.max_sd_ms, sd_mbs, sd_mbs_10s, sd_mbs_tail, first_drop_s,
         ctx.read_pos + eof_extra_bytes, ctx.io_error, ctx.io_error_rc, (unsigned)close_rc);
 

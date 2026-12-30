@@ -960,7 +960,7 @@ static int store_request_ssd_enabled(int on) {
     __atomic_store_n(&g_ssd_toggle_pending, 1, __ATOMIC_RELEASE);
     ssd_sync_bridge_lock(on);
     pthread_mutex_lock(&g_ctl_mu);
-    if (g_ctl_cv_init) pthread_cond_signal(&g_ctl_cv);
+    rawrec_watcher_wake_locked();
     pthread_mutex_unlock(&g_ctl_mu);
     rawrec_kick_ui();
     return 0;
@@ -1188,7 +1188,7 @@ static void store_poll_idle(void) {
 static uint64_t store_poll_interval_ns(void) {
     int st = __atomic_load_n(&g_ssd_ui_state, __ATOMIC_ACQUIRE);
     int en = __atomic_load_n(&g_ssd_ui_enabled, __ATOMIC_ACQUIRE);
-    if (!en && st == SSD_ST_OFF) return 1000000000ULL;
+    if (!en && st == SSD_ST_OFF) return UINT64_MAX;
     if (st == SSD_ST_READY) return 250000000ULL;
     return 200000000ULL;
 }
@@ -1218,17 +1218,11 @@ static void store_on_suspend(void) {
     pthread_mutex_unlock(&g_ssd_mu);
 }
 
-static void store_load_host_state(const rawrec_host_ctx_t *host) {
+static void store_init_state(void) {
     pthread_mutex_lock(&g_ssd_mu);
     store_resolve_apis();
-    int is_hot_reload = (host && host->reload_gen > 1U) ? 1 : 0;
     int enabled = 0;
-
-    if (is_hot_reload) {
-        enabled = host->slot_mounted[0] ? 1 : 0;
-    } else {
-        (void)ssd_cfg_load(&enabled);
-    }
+    (void)ssd_cfg_load(&enabled);
 
     g_ssd_enabled = enabled;
     __atomic_store_n(&g_ssd_want_enabled, enabled, __ATOMIC_RELEASE);
@@ -1246,22 +1240,7 @@ static void store_load_host_state(const rawrec_host_ctx_t *host) {
         return;
     }
 
-    /* Check if DWC3 Host + block device already alive (hot-reload survival without power-cycling SSD!) */
-    ssd_fusb_info_t fi;
-    if (is_hot_reload && ssd_read_fusb(&fi) == 0 && fi.vbus_port1 == 1 && fi.drd_host == 1) {
-        g_ssd_host_active = 1;
-        g_ssd_state = SSD_ST_READY;
-        if (ssd_scan_devices_locked()) {
-            if (host->slot_measured_mbs[0] > 0.0) {
-                g_ssd_status.speed_mbs = host->slot_measured_mbs[0];
-            }
-            ssd_publish_ui_snapshot_locked();
-            pthread_mutex_unlock(&g_ssd_mu);
-            return;
-        }
-    }
-
-    /* Cold boot (or hot-reload while waiting): arm Beets DRP/Host + 5 s settle re-arm */
+    /* Cold boot: arm Beets DRP/Host + 5 s settle re-arm */
     g_ssd_host_active = 0;
     g_ssd_last_port_rc = ssd_buspwr_set_role(USB_BUSPWR_ROLE_DRP_HOST);
     if (g_ssd_last_port_rc < 0) {
@@ -1273,25 +1252,6 @@ static void store_load_host_state(const rawrec_host_ctx_t *host) {
         }
     }
     ssd_reset_status_locked();
-    pthread_mutex_unlock(&g_ssd_mu);
-}
-
-static void store_save_host_state(rawrec_host_ctx_t *host) {
-    if (!host) return;
-    pthread_mutex_lock(&g_ssd_mu);
-    host->slot_mounted[0] = g_ssd_enabled ? 1 : 0;
-    host->slot_mounted[1] = (int)g_ssd_state;
-    host->slot_measured_mbs[0] = (g_ssd_status_init && g_ssd_status.ready && g_ssd_status.speed_mbs > 0.0)
-                                     ? g_ssd_status.speed_mbs
-                                     : -1.0;
-    pthread_mutex_unlock(&g_ssd_mu);
-}
-
-static void store_shutdown(void) {
-    pthread_mutex_lock(&g_ssd_mu);
-    __atomic_store_n(&g_ssd_ui_bench_pending, 0, __ATOMIC_RELEASE);
-    if (g_ssd_exfat.mounted) exfat_unmount(&g_ssd_exfat);
-    /* Preserve active USB Host across hot-reload so dlclose/dlopen never power-cycles SSD. */
     pthread_mutex_unlock(&g_ssd_mu);
 }
 
@@ -1381,10 +1341,11 @@ static void store_get_status(raw_store_status_t *out) {
 }
 
 /* Hardware sustainable throughput ceiling on ILCE-7M4:
- *   - PCIe CP->AP DMA physical limit ~590 MB/s
- *   - USB 3.2 Gen 2 (10 Gbps) BOT exFAT O_DIRECT measured 565 MB/s -> 510 MB/s usable ceiling
+ *   - PCIe Gen3 CP->AP DMA auto-switched during REC (live-verified ~2,888 MB/s; no longer the bottleneck)
+ *   - USB 3.2 Gen 2 (10 Gbps) bus ceiling ~950 MB/s (once SSD Speed Test runs, actual sustained write
+ *     speed * SSD_BENCH_MARGIN dynamically clamps max_mbs to the attached enclosure/SSD capability)
  *   - USB 3.0 (5 Gbps) -> 350 MB/s; USB 2.0 (480 Mbps) -> 35 MB/s */
-#define SSD_MAX_USB31_MBS 510.0
+#define SSD_MAX_USB31_MBS 950.0
 #define SSD_MAX_USB30_MBS 350.0
 #define SSD_MAX_USB20_MBS  35.0
 #define SSD_BENCH_MARGIN   0.92

@@ -124,6 +124,8 @@ static int mock_get_ltm(sony_localtime_t *out) {
 
 /* Mock CP LMB 10-slot IMU ring */
 static unsigned char g_mock_ctl[64];
+static unsigned char g_mock_dly_ctl[64];
+static int g_mock_dly_enable = 1;
 static unsigned char g_mock_ring[CP_LMB_SLOT_COUNT * CP_LMB_SLOT_BYTES];
 static unsigned char g_probe_buf[4096];
 
@@ -174,6 +176,11 @@ static int mock_dma_transfer(int dir, uint64_t src, uint64_t dst, uint32_t len) 
     assert(len <= sizeof(g_probe_buf));
     if (src == (uint64_t)CP_LMB_RING_CTL_AL_VA) {
         memcpy(g_probe_buf, g_mock_ctl, len);
+        return 0;
+    }
+    if (src == (uint64_t)CP_LMB_DLY_CTL_AL_VA) {
+        if (!g_mock_dly_enable) return -1;
+        memcpy(g_probe_buf, g_mock_dly_ctl, len);
         return 0;
     }
     uint64_t ring_start = (uint64_t)CP_LMB_RING_BASE_VA;
@@ -230,45 +237,85 @@ int main(int argc, char **argv) {
     assert(tc120 == 0x09301524U); /* 0.400 s * 60 = 24 frames */
     assert(bref120 > 0ULL);
 
-    /* 1b. Verify P2 gyro recovery across >=15-slot gap AND 24-bit lmb_seq wrap (never permanently locks up) */
+    /* 1b. Verify P2 gyro delay probing, dynamic fin_idx / max_backtrack (D=2 & D=4),
+     * poll divider coordination, overrun recovery & 24-bit lmb_seq wrap. */
     {
         p2_gyro_state_t g_gap;
         p2_gyro_init(&g_gap);
-        fill_mock_lmb_slot(7U, 0xFFFFFEU, 111, 8172);
-        put_u32_le(g_mock_ctl + 0x28U, 0U); /* fin_idx = 7 -> seq 0xFFFFFE */
+        assert(g_gap.lmb_delay == 2U && p2_gyro_fin_lag(&g_gap) == 4U && p2_gyro_max_backtrack(&g_gap) == 5U);
+
+        /* Verify live CP delay probe (0x014B06D8) and DMA-failure fallback */
+        put_u16_le(g_mock_dly_ctl + 0x18U, 4U);
+        g_mock_dly_enable = 1;
+        assert(p2_gyro_probe_delay(&g_gap, 0x410000000ULL, g_probe_buf, 0x0880U, 25000U, 1000U) == 4U);
+        assert(p2_gyro_fin_lag(&g_gap) == 6U && p2_gyro_max_backtrack(&g_gap) == 3U);
+        assert(p2_gyro_poll_interval_frames(25000U, 1000U, 4U) == 1U);
+        assert(p2_gyro_poll_interval_frames(50000U, 1000U, 2U) == 2U);
+        assert(p2_gyro_poll_interval_frames(100000U, 1000U, 2U) == 3U);
+
+        g_mock_dly_enable = 0;
+        assert(p2_gyro_probe_delay(&g_gap, 0x410000000ULL, g_probe_buf, 0x0880U, 25000U, 1000U) == 4U);
+        assert(p2_gyro_probe_delay(&g_gap, 0x410000000ULL, g_probe_buf, 0x0821U, 25000U, 1000U) == 3U);
+        assert(p2_gyro_probe_delay(&g_gap, 0x410000000ULL, g_probe_buf, 0x5002U, 50000U, 1000U) == 2U);
+        g_mock_dly_enable = 1;
+
+        /* D=2 (fin_lag=4, fin_idx=(cur+6)%10, max_back=5): poison slot 7 (tc_collo_notify_lmb) & slot 1 (guard) */
+        fill_mock_lmb_slot(6U, 0xFFFFFEU, 111, 8172);
+        fill_mock_lmb_slot(7U, 0xDEAD01U, 999, 8172);
+        put_u32_le(g_mock_ctl + 0x28U, 0U); /* cur=0 -> fin_idx=6 -> seq 0xFFFFFE (must NOT read slot 7!) */
         unsigned char gb[P2_GYRO_INLINE_MAX];
         uint8_t gs = 0U;
         uint16_t gby = 0U;
         uint32_t s0 = p2_gyro_poll_inline(&g_gap, 0x410000000ULL, g_probe_buf, 0U, 0U, gb, sizeof(gb), &gs, &gby);
         assert(s0 == 0xFFFFFEU && gs == 1U && gby > 0U);
 
-        /* Jump +20 slots across 24-bit wrap (0xFFFFFE -> 0x000012): fill 7 newest finalized slots 0x0C..0x12 */
-        for (uint32_t k = 0U; k < 7U; ++k) {
-            uint32_t slot_i = (1U + k) % CP_LMB_SLOT_COUNT; /* slots 1..7 */
-            fill_mock_lmb_slot(slot_i, 0x00000CU + k, (int16_t)(200 + k), 8172);
+        /* Jump +20 slots across 24-bit wrap (0xFFFFFE -> 0x000012): fill 5 newest safe finalized slots 2..6 */
+        fill_mock_lmb_slot(1U, 0x00000DU, 999, 8172); /* guard slot (cur+1)%10 must NOT be read */
+        for (uint32_t k = 0U; k < 5U; ++k) {
+            fill_mock_lmb_slot(2U + k, 0x00000EU + k, (int16_t)(200 + k), 8172);
         }
-        put_u32_le(g_mock_ctl + 0x28U, 0U); /* fin_idx = 7 -> seq 0x000012 */
+        put_u32_le(g_mock_ctl + 0x28U, 0U); /* fin_idx = 6 -> seq 0x000012 */
         gs = 0U; gby = 0U;
         uint32_t s1 = p2_gyro_poll_inline(&g_gap, 0x410000000ULL, g_probe_buf, 20U, 333333U, gb, sizeof(gb), &gs, &gby);
-        assert(s1 == 0x000012U && gs == 7U && gby > 0U);
+        assert(s1 == 0x000012U && gs == 5U && gby > 0U);
 
-        /* Next contiguous slot 0x000013 must continue seamlessly */
-        fill_mock_lmb_slot(8U, 0x000013U, 300, 8172);
-        put_u32_le(g_mock_ctl + 0x28U, 1U); /* fin_idx = 8 -> seq 0x000013 */
+        /* Next contiguous slot 0x000013 (slot 7 when cur=1) must continue seamlessly */
+        fill_mock_lmb_slot(7U, 0x000013U, 300, 8172);
+        put_u32_le(g_mock_ctl + 0x28U, 1U); /* fin_idx = 7 -> seq 0x000013 */
         gs = 0U; gby = 0U;
         uint32_t s2 = p2_gyro_poll_inline(&g_gap, 0x410000000ULL, g_probe_buf, 21U, 350000U, gb, sizeof(gb), &gs, &gby);
         assert(s2 == 0x000013U && gs == 1U && gby > 0U);
 
+        /* D=4 (0x0880 2V 25p: fin_lag=6, fin_idx=(cur+4)%10, max_back=3): must read slots 2..4 only! */
+        p2_gyro_state_t g_d4;
+        p2_gyro_init(&g_d4);
+        p2_gyro_set_delay(&g_d4, 4U);
+        fill_mock_lmb_slot(4U, 50U, 111, 8172);
+        fill_mock_lmb_slot(5U, 51U, 999, 8172); /* un-finalized tc_collo_notify_lmb slot for D=4! */
+        put_u32_le(g_mock_ctl + 0x28U, 0U); /* cur=0 -> fin_idx=4 */
+        gs = 0U; gby = 0U;
+        assert(p2_gyro_poll_inline(&g_d4, 0x410000000ULL, g_probe_buf, 0U, 0U, gb, sizeof(gb), &gs, &gby) == 50U);
+        assert(gs == 1U && gby > 0U);
+        /* Overrun jump +10 slots -> caps at max_back=3 (slots 2,3,4 = seq 58,59,60), skipping guard slot 1 */
+        fill_mock_lmb_slot(1U, 57U, 999, 8172);
+        fill_mock_lmb_slot(2U, 58U, 210, 8172);
+        fill_mock_lmb_slot(3U, 59U, 211, 8172);
+        fill_mock_lmb_slot(4U, 60U, 212, 8172);
+        put_u32_le(g_mock_ctl + 0x28U, 0U);
+        gs = 0U; gby = 0U;
+        assert(p2_gyro_poll_inline(&g_d4, 0x410000000ULL, g_probe_buf, 5U, 200000U, gb, sizeof(gb), &gs, &gby) == 60U);
+        assert(gs == 3U && gby > 0U);
+
         /* Exact 24-bit wrap to fin_seq == 0x000000 while have_seq == 1 must NOT be skipped */
-        fill_mock_lmb_slot(6U, 0xFFFFFFU, 150, 8172);
-        fill_mock_lmb_slot(7U, 0x000000U, 160, 8172);
+        fill_mock_lmb_slot(5U, 0xFFFFFFU, 150, 8172);
+        fill_mock_lmb_slot(6U, 0x000000U, 160, 8172);
         p2_gyro_state_t g_wrap0;
         p2_gyro_init(&g_wrap0);
-        put_u32_le(g_mock_ctl + 0x28U, 9U); /* fin_idx = 6 -> seq 0xFFFFFF */
+        put_u32_le(g_mock_ctl + 0x28U, 9U); /* cur=9 -> fin_idx=5 -> seq 0xFFFFFF */
         gs = 0U; gby = 0U;
         assert(p2_gyro_poll_inline(&g_wrap0, 0x410000000ULL, g_probe_buf, 0U, 0U, gb, sizeof(gb), &gs, &gby) == 0xFFFFFFU);
         assert(gs == 1U && gby > 0U);
-        put_u32_le(g_mock_ctl + 0x28U, 0U); /* fin_idx = 7 -> seq 0x000000 */
+        put_u32_le(g_mock_ctl + 0x28U, 0U); /* cur=0 -> fin_idx=6 -> seq 0x000000 */
         gs = 0U; gby = 0U;
         assert(p2_gyro_poll_inline(&g_wrap0, 0x410000000ULL, g_probe_buf, 1U, 20000U, gb, sizeof(gb), &gs, &gby) == 0x000000U);
         assert(gs == 1U && gby > 0U);
@@ -313,12 +360,12 @@ int main(int argc, char **argv) {
     sraw_index_init(&idx);
     assert(idx.entries != NULL && !idx.oom);
 
-    /* Populate ring slots 7, 8, 9, 0, 1 with sequential lmb_seq 100..104 */
-    fill_mock_lmb_slot(7U, 100U, 660, 8172); /* gx-bias = +655 (~+10 deg/s), ay-off = +8192 (+1.0g) */
-    fill_mock_lmb_slot(8U, 101U, 660, 8172);
-    fill_mock_lmb_slot(9U, 102U, -650, 8172);
-    fill_mock_lmb_slot(0U, 103U, 5, 8172);
-    fill_mock_lmb_slot(1U, 104U, 105, 8172); /* tail slot drained at stop */
+    /* Populate ring slots 6, 7, 8, 9, 0 with sequential lmb_seq 100..104 (D=2 -> fin_idx=(cur+6)%10) */
+    fill_mock_lmb_slot(6U, 100U, 660, 8172); /* gx-bias = +655 (~+10 deg/s), ay-off = +8192 (+1.0g) */
+    fill_mock_lmb_slot(7U, 101U, 660, 8172);
+    fill_mock_lmb_slot(8U, 102U, -650, 8172);
+    fill_mock_lmb_slot(9U, 103U, 5, 8172);
+    fill_mock_lmb_slot(0U, 104U, 105, 8172); /* tail slot drained at stop */
 
     /* 4. Emit full SRAW v3 file (64x32 format-16 16-bit Bayer, 3 frames + inline gyro + A7M4INDX + tail gyro) */
     const uint32_t W = 64U, H = 32U;
@@ -1411,8 +1458,19 @@ int main(void) {
         assert len(data_rows) == 200, f"Expected 200 gyro samples (inline+tail), got {len(data_rows)}"
         assert any(l == "orientation,XYZ" for l in lines[:hdr_idx])
         assert any(l.startswith("lensprofile,FE 28-70mm F2.8 GM") for l in lines[:hdr_idx])
-        # Slot 0 sample 0: gx=660-5=655, gy=-3-(-3)=0, gz=2-2=0, ax=10-10=0, ay=8172-(-20)=8192, az=5-5=0
+        assert any(l == "frame_readout_time,8.910" for l in lines[:hdr_idx]), lines[:hdr_idx]
+        # Verify default_readout_ms across key sensor modes (PAL & NTSC)
+        assert dec.default_readout_ms({"mode_key": 0x5002, "fps_num": 50000, "fps_den": 1000}) == 11.563
+        assert dec.default_readout_ms({"mode_key": 0x5002, "fps_num": 60000, "fps_den": 1001}) == 11.551
+        assert dec.default_readout_ms({"mode_key": 0x5220, "fps_num": 100000, "fps_den": 1000}) == 8.961
+        assert dec.default_readout_ms({"mode_key": 0x0880, "fps_num": 25000, "fps_den": 1000}) == 26.727
+        assert dec.default_readout_ms({"mode_key": 0x0880, "fps_num": 30000, "fps_den": 1001}) == 26.734
+        assert dec.default_readout_ms({"mode_key": 0x0821, "fps_num": 50000, "fps_den": 1000}) == 13.012
+        assert dec.default_readout_ms({"mode_key": 0x0821, "fps_num": 60000, "fps_den": 1001}) == 12.996
+        # Slot 0 sample 0: Sony sub_19A36C t0 = vsub - vidx*dt - dly = 250 - 4*500 - 1056 = -2806 us
+        # gx=660-5=655, gy=-3-(-3)=0, gz=2-2=0, ax=10-10=0, ay=8172-(-20)=8192, az=5-5=0
         r0 = data_rows[0].split(",")
+        assert r0[0] == "-2806", r0
         assert r0[1:4] == ["655", "0", "0"], r0
         assert abs(float(r0[5]) - 8192.0) < 0.01, r0
         # Tail slot (slot 4, sample 160): gx=105-5=100
@@ -1575,6 +1633,9 @@ static double g_cached_need6_mbs = 0.0, g_cached_need16_mbs = 0.0, g_cached_targ
 static pthread_mutex_t g_ctl_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_ctl_cv;
 static int g_ctl_cv_init = 0;
+static void rawrec_watcher_wake_locked(void) {
+    if (g_ctl_cv_init) pthread_cond_broadcast(&g_ctl_cv);
+}
 static pthread_mutex_t g_menu_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_kick_cnt = 0;
 static char g_last_status[512];
@@ -1586,8 +1647,9 @@ static void rawrec_kick_ui(void);
 static double compute_strict_target_fps(void) { return 50.0; }
 static uint32_t read_active_ext_sel(void) { return 2U; }
 static int is_ext_mode_raw_blocked(uint32_t s) { return (s == 1U || s == 3U); }
-static void resolve_mode_geom(uint32_t mk, uint32_t *w, uint32_t *h, uint32_t *aw, uint32_t *ah) {
+static int resolve_mode_geom(uint32_t mk, uint32_t *w, uint32_t *h, uint32_t *aw, uint32_t *ah) {
     (void)mk; *w = 3520U; *h = 2336U; *aw = 3504U; *ah = 2336U;
+    return 1;
 }
 
 static uint64_t now_ns(void) {
@@ -1660,7 +1722,6 @@ int main(int argc, char **argv) {
     (void)store_build_next_clip_path; (void)store_enter_rec; (void)store_exit_rec;
     (void)store_async_write_supported; (void)store_plan_direct_write;
     (void)store_exec_direct_plan; (void)store_truncate_file; (void)store_ensure_dir;
-    (void)store_save_host_state; (void)store_shutdown;
 
     /* 1. SCSI display-name seam & truncation tests */
     char nm[32];
@@ -1694,11 +1755,8 @@ int main(int argc, char **argv) {
     }
 
     /* 3. Cold boot default OFF + Option A1 interlock (RAW Rec greyed out & forced OFF while SSD External Rec is OFF) */
-    rawrec_host_ctx_t host;
-    memset(&host, 0, sizeof(host));
-    host.reload_gen = 1U;
     g_raw_mode = 1;
-    store_load_host_state(&host);
+    store_init_state();
     assert(g_raw_mode == 0);
     assert(ssd_en_menu_get() == 0U && ssd_ro_menu_restr() == 1U && ssd_bench_menu_restr() == 1U);
     assert(raw_menu_restr() == 1U);
@@ -1752,6 +1810,47 @@ int main(int argc, char **argv) {
     rawrec_format_ssd_str(7U, 0, 0, dbuf, sizeof(dbuf), &s); assert(strcmp(s, "10 Gbps") == 0);
     rawrec_format_ssd_str(8U, 0, 0, dbuf, sizeof(dbuf), &s); assert(strcmp(s, "Not Tested") == 0);
 
+    /* 5b. 10 Gbps dynamic speed gate (PCIe Gen3 2.89 GB/s removes Gen1 590 MB/s cap):
+     *     Untested 10 Gbps allows up to 950 MB/s (3.2K 100p / 4K S35 / 3.5K OG S35 / 4K OG S35 / 5.8K 1.2x 50p),
+     *     while still rejecting >950 MB/s and >20 MiB DMM frames; once benched, clamps to speed_mbs * 0.92. */
+    {
+        int o6 = 0, o16 = 0;
+        store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0); /* 3.2K 100p */
+        store_compute_menu_gates(727.4, 1454.9, 14548608U, 29097216U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0); /* 3.5K OG S35 50p */
+        store_compute_menu_gates(841.5, 1683.0, 16830400U, 33660800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0); /* 4K OG S35 50p */
+        store_compute_menu_gates(933.1, 1866.2, 18662400U, 37324800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0); /* 5.8K 1.2x 50p */
+        store_compute_menu_gates(960.0, 1920.0, 18662400U, 37324800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0); /* > 950 MB/s bus cap */
+        store_compute_menu_gates(697.0, 1394.0, 27878400U, 55756800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0); /* 7K FF exceeds 20 MiB DMM unit */
+
+        /* Benchmarked at 660.0 MB/s -> 607.2 MB/s usable: allows 3.2K 100p (573.4), blocks 4K S35 50p (613.9) */
+        __atomic_store_n(&g_ssd_ui_speed_x100, 66000U, __ATOMIC_RELAXED);
+        store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0);
+        store_compute_menu_gates(613.9, 1227.8, 12278016U, 24556032U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0);
+
+        /* Benchmarked at 600.0 MB/s -> 552.0 MB/s usable: allows 3.5K OG 60p (493.4), blocks 3.2K 100p (573.4) */
+        __atomic_store_n(&g_ssd_ui_speed_x100, 60000U, __ATOMIC_RELAXED);
+        store_compute_menu_gates(493.4, 986.8, 8222720U, 16445440U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0);
+        store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0);
+
+        /* Benchmarked above 10 Gbps ceiling (1100 MB/s -> 1012 MB/s) still clamps at 950 MB/s */
+        __atomic_store_n(&g_ssd_ui_speed_x100, 110000U, __ATOMIC_RELAXED);
+        store_compute_menu_gates(933.1, 1866.2, 18662400U, 37324800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 0);
+        store_compute_menu_gates(960.0, 1920.0, 18662400U, 37324800U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0);
+        __atomic_store_n(&g_ssd_ui_speed_x100, 0U, __ATOMIC_RELAXED);
+    }
+
     /* 6. Run async speed test confirm + execute real 16 MiB exFAT write bench -> displays "XXX MB/s" */
     ssd_bench_menu_confirm(RAWREC_SSD_ITEM_BENCH_GO);
     assert(g_bench_req == 1 && ssd_bench_menu_restr() == 1U);
@@ -1793,6 +1892,13 @@ int main(int argc, char **argv) {
     get_mock_file(root, "/proc/udm/usb_portMonitor", rbuf, sizeof(rbuf)); assert(strncmp(rbuf, "4", 1) == 0);
     assert(ssd_read_fusb(&fi) == 0 && fi.orientation == 0 && fi.drd_host == 1);
     rawrec_format_ssd_str(7U, 0, 0, dbuf, sizeof(dbuf), &s); assert(strcmp(s, "5 Gbps") == 0);
+    {
+        int o6 = 0, o16 = 0;
+        store_compute_menu_gates(156.5, 313.1, 3130560U, 6261120U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 1 && o16 == 1);
+        store_compute_menu_gates(411.1, 822.3, 8222720U, 16445440U, MAX_FRAME_BYTES, &o6, &o16);
+        assert(o6 == 0 && o16 == 0); /* 5 Gbps remains capped at 350 MB/s */
+    }
 
     /* 10. Warm Suspend & Resume (CLOCK_BOOTTIME jump > 800 ms) */
     g_power_off_active = 1;
@@ -1816,6 +1922,8 @@ int main(int argc, char **argv) {
     store_poll_idle();
     store_get_status(&st);
     assert(st.ssd_enabled == 0 && st.ssd_state == SSD_ST_OFF);
+    /* P2-6: fully OFF state MUST return UINT64_MAX so watcher poll() sleeps with -1 (0 Hz wakeup) */
+    assert(store_poll_interval_ns() == UINT64_MAX);
     get_mock_file(root, "/mock/buspwr_role", rbuf, sizeof(rbuf)); assert(strncmp(rbuf, "1", 1) == 0);
     assert(ssd_cfg_load(&en) == 0 && en == 0);
 
@@ -1854,11 +1962,605 @@ int main(int argc, char **argv) {
         ssd_out = _run_exe_args(args.wsl_distro, ssd_exe, [mock_root])
         assert "SSD_FSM_HARNESS_OK" in ssd_out, ssd_out
 
-        # 7b. Regression guard: shell_init_row_clean() MUST clear row_tpl's +0x72 XAVC HS 4K dialog ID (0x000B -> 0x0055)
-        shell_src_text = (RAW_REC_SRC / "rawrec_shell.c").read_text(encoding="utf-8")
-        assert "r[28] = 0x00550029U;" in shell_src_text, "Missing +0x72 dialog-clear regression guard in rawrec_shell.c!"
+        # 7b. Regression guard: a7iv_sony_menu.h row sanitizer MUST clear +0x72 XAVC HS 4K dialog ID (0x000B -> 0x0055)
+        #     and monolithic librawrec.so MUST have zero hot-reload supervisor thread (no rawrec_shell.c).
+        sony_menu_h = (ROOT / "tools/firmware/plugin_loader/include/a7iv_sony_menu.h").read_text(encoding="utf-8")
+        assert "0x00550029U" in sony_menu_h and "r[28] = A7IV_SONY_ROW_SAFE_R28;" in sony_menu_h, (
+            "Missing +0x72 dialog-clear regression guard in a7iv_sony_menu.h!"
+        )
+        rawrec_core_text = (RAW_REC_SRC / "rawrec_core.c").read_text(encoding="utf-8")
+        assert "a7iv_menu_init_row_clean(" in rawrec_core_text, "rawrec_core.c must use a7iv_menu_init_row_clean()"
+        assert "a7iv_plugin_init(" in rawrec_core_text, "rawrec_core.c must export a7iv_plugin_init()"
 
-    print("PASS: raw_rec offline P0/P1/P2 + DNG EXIF + Gyroflow GCSV + exFAT 1.00 + USB SSD FSM regression verified!")
+        # 8. P1-5: Real rawrec_cp_ctrl.c + rawrec_ui.c mode geometry, ext_sel=0..7, s35_og_val, 100p FPS & fail-closed gate
+        p15_src = Path(td) / "p15_geom_gate_harness.c"
+        p15_exe = Path(td) / "p15_geom_gate_harness"
+        p15_src.write_text(
+            r"""
+#define _GNU_SOURCE
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include <assert.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "rawrec_abi.h"
+#include "rawrec_store.h"
+
+#define RAWREC_ENABLE_INTERNAL_MEDIA 0
+#define RAWREC_ENABLE_RAW16 0
+#define SRAW_FRAME_HDR_BYTES 64U
+#define MAX_FRAME_BYTES (20U * 1024U * 1024U - 4096U)
+#define AP_DMM_PHYS_MIN 0x40000000ULL
+#define AP_DMM_PHYS_MAX 0xC0000000ULL
+#define RAW_RESTR_ENABLED  4230U
+#define RAW_RESTR_DISABLED 4234U
+
+typedef int (*sen_dma_transfer_fn)(int, uint64_t, uint64_t, uint32_t);
+typedef uint64_t (*dmm_alloc_fn)(uint32_t, uint32_t *);
+typedef int (*dmm_free_fn)(uint32_t);
+typedef struct {
+    int sencore_ok;
+    sen_dma_transfer_fn dma_transfer;
+    dmm_alloc_fn dmm_alloc;
+    dmm_free_fn dmm_free;
+} api_t;
+
+static api_t g_api = { 0, NULL, NULL, NULL };
+static uintptr_t g_appfw_base = 0;
+static int g_bridge_attached = 0;
+static uint64_t (*g_row_objs_ptr)[16] = NULL;
+static volatile int g_raw_mode = 0, g_raw6_ok = 0, g_raw16_ok = 0;
+static volatile int g_rec_active = 0, g_storage_busy = 0, g_stop_req = 0;
+static volatile int g_btn_start_req = 0, g_bench_req = 0;
+static volatile int g_power_off_active = 0, g_core_shutdown = 0;
+static volatile int g_ssd_ui_enabled = 1, g_ssd_ui_ready = 1, g_ssd_ui_bench_pending = 0;
+static volatile int g_ssd_ui_usb_mbps = 10000;
+static volatile uint32_t g_ssd_ui_speed_x100 = 0U;
+static volatile int g_ui_rec_show = 0, g_ui_ssd_missing = 0;
+static volatile uint32_t g_ui_rec_sec = 0, g_ui_frame_dim = 0;
+static volatile uint64_t g_ui_rec_start_ns = 0;
+static volatile int g_swallow_movie_up = 0, g_swallow_menu_up = 0, g_swallow_pb_up = 0;
+static volatile uint32_t g_key_calls = 0, g_key_hist_idx = 0;
+static volatile uint32_t g_key_hist_phy[4], g_key_hist_w1[4], g_key_hist_st[4];
+static uint32_t g_cached_mode_key = 0x5002U, g_cached_cap_bytes = 0U;
+static double g_cached_need6_mbs = 0.0, g_cached_need16_mbs = 0.0, g_cached_target_fps = 50.0;
+static char g_last_warn[64];
+static pthread_mutex_t g_ctl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_menu_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void rawrec_watcher_wake_locked(void) {}
+static void write_status(const char *fmt, ...) { (void)fmt; }
+static void rawrec_kick_ui(void);
+static void led_flash_error(int n) { (void)n; }
+static void resolve_apis(void) {}
+static int is_movie_liveview(void);
+static int store_prepare_button_rec(char *d, int *s, char e[48]) { (void)d; (void)s; (void)e; return -1; }
+static void store_finish_button_rec(void) {}
+static void store_build_next_clip_path(char d, int s, char *p, int *is_sd) {
+    (void)d; (void)s; if (p) p[0] = '\0'; if (is_sd) *is_sd = 0;
+}
+static void upm_sleep_inhibit_begin(void) {}
+static void upm_sleep_inhibit_end(void) {}
+static void pcie_link_boost_begin(uint32_t target_gen) { (void)target_gen; }
+static void pcie_link_boost_end(void) {}
+static int handle_rec(char d, int is_sd, uint32_t s1, uint32_t s0, uint32_t s2, uint32_t fb,
+                      uint32_t mk, uint32_t w, uint32_t h, uint32_t aw, uint32_t ah,
+                      const char *cp, uint32_t af) {
+    (void)d;(void)is_sd;(void)s1;(void)s0;(void)s2;(void)fb;(void)mk;(void)w;(void)h;(void)aw;(void)ah;(void)cp;(void)af;
+    return 0;
+}
+static void store_get_status(raw_store_status_t *st) { if (st) { memset(st, 0, sizeof(*st)); st->speed_mbs = 560.0; } }
+static void store_get_ssd_ui_snap(raw_ssd_ui_snap_t *s) { if (s) memset(s, 0, sizeof(*s)); }
+static int store_request_ssd_enabled(int en) { (void)en; return 0; }
+/* Simulate a benchmark-clamped 510 MB/s SSD to verify UI menu gating for high-bitrate modes. */
+static void store_compute_menu_gates(double n6, double n16, uint32_t r6, uint32_t r16, uint32_t cap, int *o6, int *o16) {
+    *o6  = (r6  <= cap && n6  <= 510.0) ? 1 : 0;
+    *o16 = (r16 <= cap && n16 <= 510.0) ? 1 : 0;
+}
+static uint32_t get_u32_le(const unsigned char *p) { return (uint32_t)p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24); }
+static uint64_t get_u64_le(const unsigned char *p) { return (uint64_t)get_u32_le(p) | ((uint64_t)get_u32_le(p+4)<<32); }
+static void do_capture(uint64_t a, uint64_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g, uint32_t h, uint32_t i, char j, int k, double l, uint32_t m, uint32_t n) {
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;(void)j;(void)k;(void)l;(void)m;(void)n;
+}
+static uint64_t now_ns(void) { return 0ULL; }
+static const char *ssd_state_name(int s) { (void)s; return "READY"; }
+
+#include "rawrec_cp_ctrl.c"
+#include "rawrec_ui.c"
+
+static void set_u32(uint8_t *base, uint32_t off, uint32_t val) {
+    *(volatile uint32_t *)(base + off) = val;
+}
+
+int main(void) {
+    uint8_t *fake_base = mmap(NULL, 0x09000000U, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(fake_base != MAP_FAILED);
+    g_appfw_base = (uintptr_t)fake_base;
+
+    /* 1. Direct resolve_mode_geom checks for 0x0822, 0x0823, 0x5220 & unknown fail-closed */
+    uint32_t w, h, aw, ah;
+    assert(resolve_mode_geom(0x0822U, &w, &h, &aw, &ah) == 1 && w == 5024U && h == 3350U && aw == 5024U && ah == 3350U);
+    assert(resolve_mode_geom(0x0823U, &w, &h, &aw, &ah) == 1 && w == 4672U && h == 3114U && aw == 4672U && ah == 3114U);
+    assert(resolve_mode_geom(0x5220U, &w, &h, &aw, &ah) == 1 && w == 3200U && h == 1792U && aw == 3200U && ah == 1792U);
+    assert(resolve_mode_geom(0xDEADU, &w, &h, &aw, &ah) == 0 && w == 0U && h == 0U);
+    assert(resolve_mode_geom(0x0000U, &w, &h, &aw, &ah) == 0);
+
+    /* 2. Sweep ext_sel = 0..7 + s35_og_val in PAL (vid_std=1, fmt=6, hs_rate=1) */
+    set_u32(fake_base, 0x8003548U, 1U); /* PAL */
+    set_u32(fake_base, 0x7FEAED0U, 6U); /* XAVC HS 4K */
+    set_u32(fake_base, 0x7FEAF48U, 1U); /* 50p */
+    set_u32(fake_base, 0x7FEAF98U, 1U); /* HD 50p */
+
+    /* sel=2 + s35_og_val=0 -> 3.5K OG FF (0x5002 @ 50p = 411.1 MB/s <= 510 -> ALLOWED) */
+    set_u32(fake_base, 0x8F60008U, 2U);
+    set_u32(fake_base, 0x8F60004U, 0U);
+    assert(read_active_ext_sel() == 2U);
+    assert(fabs(compute_strict_target_fps() - 50.0) < 1e-6);
+    assert(resolve_effective_mode_key(50.0, 0x5002U) == 0x5002U);
+    update_menu_row_gates();
+    assert(g_raw6_ok == 1);
+
+    /* sel=2 + s35_og_val=1 -> 3.5K OG S35 (0x0823 @ 50p = 727.4 MB/s > 510 -> BLOCKED!) */
+    set_u32(fake_base, 0x8F60004U, 1U);
+    assert(resolve_effective_mode_key(50.0, 0x5002U) == 0x0823U);
+    update_menu_row_gates();
+    assert(g_cached_need6_mbs > 720.0 && g_raw6_ok == 0);
+
+    /* sel=6 -> 4K OG S35 (0x0822 @ 50p = 841.5 MB/s > 510 -> BLOCKED!) */
+    set_u32(fake_base, 0x8F60008U, 6U);
+    set_u32(fake_base, 0x8F60004U, 0U);
+    assert(read_active_ext_sel() == 6U);
+    assert(fabs(compute_strict_target_fps() - 50.0) < 1e-6);
+    assert(resolve_effective_mode_key(50.0, 0x5002U) == 0x0822U);
+    update_menu_row_gates();
+    assert(g_cached_need6_mbs > 840.0 && g_raw6_ok == 0);
+
+    /* sel=7 -> 3.2K 100p (0x5220 @ 100p = 573.4 MB/s > 510 -> BLOCKED!) */
+    set_u32(fake_base, 0x8F60008U, 7U);
+    assert(read_active_ext_sel() == 7U);
+    assert(fabs(compute_strict_target_fps() - 100.0) < 1e-6);
+    assert(resolve_effective_mode_key(100.0, 0x5002U) == 0x5220U);
+    update_menu_row_gates();
+    assert(g_cached_need6_mbs > 570.0 && g_raw6_ok == 0);
+
+    /* Unknown mode_key with no ext_sel and unknown fmt -> fail-closed blocked! */
+    set_u32(fake_base, 0x8F60008U, 0U);
+    set_u32(fake_base, 0x7FEAED0U, 99U);
+    g_cached_mode_key = 0xBEEFU;
+    update_menu_row_gates();
+    assert(g_raw6_ok == 0 && g_raw16_ok == 0);
+
+    printf("P15_GEOM_GATE_HARNESS_OK\n");
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        _run_gcc(args.wsl_distro, p15_src, p15_exe, inc_dirs)
+        p15_out = _run_exe_args(args.wsl_distro, p15_exe, [])
+        assert "P15_GEOM_GATE_HARNESS_OK" in p15_out, p15_out
+
+        # 9. PCIe link speed auto-switch: /proc parser, live 3.2K 100p arbitration,
+        #    OSAL validation, FIFO-safe timeout/abort restore & idempotent shutdown guards
+        pcie_src = tmp / "pcie_switch_harness.c"
+        pcie_exe = tmp / "pcie_switch_harness"
+        pcie_proc = tmp / "mock_pcie_link_speed"
+        pcie_proc.write_text("1\n", encoding="utf-8")
+        pcie_src.write_text(
+            r"""
+#define _GNU_SOURCE
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include <assert.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define STATUS_PATH "/tmp/raw_rec_pcie_test_status"
+#define STATUS_TMP  "/tmp/raw_rec_pcie_test_status.tmp"
+
+typedef int (*osal_valloc_msg_wait_fn)(uint32_t dst_id, void **out_msg, uint32_t size, uint32_t flag);
+typedef int (*osal_set_msg_src_fn)(void *msg, uint32_t src_id);
+typedef int (*osal_snd_msg_fn)(uint32_t dst_id, void *msg);
+typedef int (*osal_rcv_msg_tmo_fn)(uint32_t mbx_id, void **out_msg, int32_t tmo);
+typedef int (*osal_free_msg_fn)(uint32_t mbx_id, void *msg);
+typedef int (*osal_dynamic_id_alloc_fn)(uint32_t, uint32_t, uint32_t *);
+typedef int (*osal_dynamic_id_free_fn)(uint32_t, uint32_t, uintptr_t);
+typedef uint64_t (*dmm_alloc_fn)(uint32_t, uint32_t *);
+typedef void (*dmm_free_fn)(uint32_t);
+typedef int (*sen_dma_transfer_fn)(int, uint64_t, uint64_t, uint32_t);
+typedef struct { int32_t on_off; int32_t pattern; int32_t param; char name[12]; } indctr_state_t;
+typedef void *(*indctr_get_instance_fn)(void);
+typedef int (*indctr_set_state_fn)(void *, int, indctr_state_t *);
+typedef void (*indctr_release_instance_fn)(void *);
+typedef int (*mpr_get_ltm_fn)(void *);
+typedef void (*df_ctor_fn)(void *);
+typedef void (*df_dtor_fn)(void *);
+typedef int (*df_msg_set_data_fn)(void *, void *, uint16_t);
+typedef int (*df_msg_set_u32_fn)(void *, uint32_t);
+typedef int (*df_sender_send_async_fn)(void *, uint32_t, void *);
+
+static const uint64_t CP_DDR_BUS_MIN   = 0x0500000000ULL;
+static const uint64_t CP_DDR_BUS_MAX   = 0x057E000000ULL;
+static const uint64_t CP_DDR_LOCAL_MIN = 0x0080000000ULL;
+static const uint64_t CP_DDR_LOCAL_MAX = 0x00FE000000ULL;
+static const uint32_t MAX_FRAME_BYTES  = (20U * 1024U * 1024U - 4096U);
+
+typedef struct {
+    dmm_alloc_fn dmm_alloc;
+    dmm_free_fn dmm_free;
+    sen_dma_transfer_fn dma_transfer;
+    indctr_get_instance_fn indctr_get;
+    indctr_set_state_fn indctr_set;
+    indctr_release_instance_fn indctr_rel;
+    mpr_get_ltm_fn get_ltm;
+    osal_dynamic_id_alloc_fn osal_dyn_alloc;
+    osal_dynamic_id_free_fn osal_dyn_free;
+    osal_valloc_msg_wait_fn osal_valloc;
+    osal_set_msg_src_fn osal_set_src;
+    osal_snd_msg_fn osal_snd;
+    osal_rcv_msg_tmo_fn osal_rcv_tmo;
+    osal_free_msg_fn osal_free;
+    df_ctor_fn df_msg_ctor;
+    df_dtor_fn df_msg_dtor;
+    df_msg_set_data_fn df_msg_set_data;
+    df_msg_set_u32_fn df_msg_set_src;
+    df_msg_set_u32_fn df_msg_set_reply;
+    df_ctor_fn df_sender_ctor;
+    df_dtor_fn df_sender_dtor;
+    df_sender_send_async_fn df_sender_send_async;
+    void *dl_sencore;
+    void *dl_mpr;
+    void *dl_df;
+    void *dl_osal;
+    int sencore_ok;
+    int led_ok;
+    int audio_api_ok;
+} api_t;
+
+static api_t g_api;
+static uintptr_t g_appfw_base = 0;
+static volatile int g_stop_req = 0;
+static volatile int g_power_off_active = 0;
+static volatile int g_core_shutdown = 0;
+static volatile int g_storage_busy = 0;
+static int g_led_cur_on = -1;
+static uint64_t g_led_last_toggle_ns = 0ULL;
+static char g_last_warn[96] = "none";
+static pthread_mutex_t g_ctl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_ctl_cv;
+static int             g_ctl_cv_init = 0;
+
+static int g_mock_movie_mode = 1;
+static uint32_t g_mock_ext_sel = 0U;
+
+static int is_movie_menu_mode(void) { return g_mock_movie_mode; }
+static uint32_t read_active_ext_sel(void) { return g_mock_ext_sel; }
+static void store_resolve_apis(void) {}
+
+#include "rawrec_sys.c"
+
+static uint32_t g_mock_osal_buf[4];
+static uint32_t g_sent_gens[16];
+static int g_sent_count = 0;
+static int g_free_count = 0;
+static int g_valloc_fail_rc = 0;
+static int g_snd_fail_rc = 0;
+static int g_auto_apply_delay_ms = -1; /* >=0: background thread applies sent gen to proc file */
+static char g_proc_file_path[512];
+
+static void write_proc_text(const char *txt) {
+    int fd = open(g_proc_file_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(fd >= 0);
+    if (txt && txt[0]) {
+        assert(write(fd, txt, strlen(txt)) == (ssize_t)strlen(txt));
+    }
+    close(fd);
+}
+
+typedef struct {
+    int delay_ms;
+    uint32_t gen;
+} delayed_apply_t;
+
+static void *delayed_apply_thread(void *arg) {
+    delayed_apply_t *da = (delayed_apply_t *)arg;
+    struct timespec slp = { da->delay_ms / 1000, (long)(da->delay_ms % 1000) * 1000000L };
+    nanosleep(&slp, NULL);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%u\n", da->gen);
+    write_proc_text(buf);
+    free(da);
+    return NULL;
+}
+
+static void *delayed_stop_thread(void *arg) {
+    int delay_ms = *(int *)arg;
+    struct timespec slp = { delay_ms / 1000, (long)(delay_ms % 1000) * 1000000L };
+    nanosleep(&slp, NULL);
+    __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static int mock_osal_valloc(uint32_t dst_id, void **out_msg, uint32_t size, uint32_t flag) {
+    assert(dst_id == UPM_QID_PCIE_SPEED);
+    assert(size == sizeof(uint32_t));
+    assert(flag == 1U);
+    if (g_valloc_fail_rc != 0) {
+        *out_msg = NULL;
+        return g_valloc_fail_rc;
+    }
+    g_mock_osal_buf[0] = 0U;
+    *out_msg = &g_mock_osal_buf[0];
+    return 0;
+}
+
+static int mock_osal_snd(uint32_t dst_id, void *msg) {
+    assert(dst_id == UPM_QID_PCIE_SPEED);
+    assert(msg == &g_mock_osal_buf[0]);
+    if (g_snd_fail_rc != 0) return g_snd_fail_rc;
+    uint32_t gen = *(uint32_t *)msg;
+    assert(g_sent_count < 16);
+    g_sent_gens[g_sent_count++] = gen;
+    if (g_auto_apply_delay_ms >= 0) {
+        delayed_apply_t *da = (delayed_apply_t *)malloc(sizeof(*da));
+        assert(da != NULL);
+        da->delay_ms = g_auto_apply_delay_ms;
+        da->gen = gen;
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, delayed_apply_thread, da) == 0);
+        pthread_detach(tid);
+    }
+    return 0;
+}
+
+static int mock_osal_free(uint32_t mbx_id, void *msg) {
+    assert(mbx_id == UPM_QID_PCIE_SPEED);
+    assert(msg == &g_mock_osal_buf[0]);
+    ++g_free_count;
+    return 0;
+}
+
+static uint64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static void reset_test_state(uint8_t *fake_base) {
+    g_sent_count = 0;
+    g_free_count = 0;
+    g_valloc_fail_rc = 0;
+    g_snd_fail_rc = 0;
+    g_auto_apply_delay_ms = -1;
+    g_stop_req = 0;
+    g_power_off_active = 0;
+    g_core_shutdown = 0;
+    g_mock_movie_mode = 1;
+    g_mock_ext_sel = 0U;
+    g_pcie_boost_held = 0;
+    g_pcie_power_off_seen = 0;
+    g_pcie_orig_gen = 0U;
+    g_pcie_orig_ext_gen2 = 0U;
+    g_pcie_rec_gen = 0U;
+    g_pcie_target_gen = 0U;
+    strcpy(g_last_warn, "none");
+    *(volatile uint32_t *)(fake_base + APPFW_EXT_STATE_PCIE_GEN2) = 0U;
+    g_api.osal_valloc = mock_osal_valloc;
+    g_api.osal_snd    = mock_osal_snd;
+    g_api.osal_free   = mock_osal_free;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    snprintf(g_proc_file_path, sizeof(g_proc_file_path), "%s", argv[1]);
+    g_pcie_proc_path_override = g_proc_file_path;
+
+    uint8_t *fake_base = mmap(NULL, 0x09000000U, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(fake_base != MAP_FAILED);
+    g_appfw_base = (uintptr_t)fake_base;
+
+    /* 1. /proc text parser coverage */
+    assert(pcie_parse_link_speed_text("3\n") == 3U);
+    assert(pcie_parse_link_speed_text("1") == 1U);
+    assert(pcie_parse_link_speed_text("  2 \r\n") == 2U);
+    assert(pcie_parse_link_speed_text("link_speed=3 link_width=4\n") == 3U);
+    assert(pcie_parse_link_speed_text("link_speed=1\n") == 1U);
+    assert(pcie_parse_link_speed_text("Gen2\n") == 2U);
+    assert(pcie_parse_link_speed_text("PCIe Gen 3 x4\n") == 3U);
+    assert(pcie_parse_link_speed_text("gen1") == 1U);
+    assert(pcie_parse_link_speed_text("") == 0U);
+    assert(pcie_parse_link_speed_text(NULL) == 0U);
+    assert(pcie_parse_link_speed_text("0\n") == 0U);
+    assert(pcie_parse_link_speed_text("4\n") == 0U);
+    assert(pcie_parse_link_speed_text("10\n") == 0U);
+    assert(pcie_parse_link_speed_text("2.5 GT/s\n") == 0U);
+    assert(pcie_parse_link_speed_text("unknown\n") == 0U);
+    assert(pcie_parse_link_speed_text("link_speed=4\n") == 0U);
+    assert(pcie_parse_link_speed_text("oxygen2\n") == 0U);
+
+    /* 2. Restore arbitration matrix */
+    assert(pcie_choose_restore_gen(1U, 1U, 1U, 7U) == 2U); /* 3.2K 100p TOCTOU */
+    assert(pcie_choose_restore_gen(1U, 1U, 1U, 0U) == 2U); /* pcie_gen2 still set */
+    assert(pcie_choose_restore_gen(2U, 1U, 1U, 7U) == 2U); /* normal 3.2K 100p */
+    assert(pcie_choose_restore_gen(1U, 0U, 0U, 7U) == 2U); /* sel==7 conservative Gen2 */
+    assert(pcie_choose_restore_gen(2U, 1U, 0U, 0U) == 1U); /* exited 3.2K 100p mid-rec */
+    assert(pcie_choose_restore_gen(2U, 1U, 0U, 2U) == 1U); /* switched 3.2K 100p -> 3.5K OG */
+    assert(pcie_choose_restore_gen(2U, 0U, 0U, 0U) == 2U); /* native Sony Gen2 movie tier preserved */
+    assert(pcie_choose_restore_gen(1U, 0U, 1U, 7U) == 2U); /* entered 3.2K 100p mid-rec */
+    assert(pcie_choose_restore_gen(0U, 0U, 0U, 0U) == 1U); /* proc unreadable fallback */
+
+    /* 3. OSAL parameter, null-pointer, valloc-fail & snd-fail checks never set held */
+    reset_test_state(fake_base);
+    assert(upm_send_pcie_link_speed(0U) == -1);
+    assert(upm_send_pcie_link_speed(4U) == -1);
+    g_api.osal_snd = NULL;
+    assert(upm_send_pcie_link_speed(3U) == -2);
+    g_api.osal_snd = mock_osal_snd;
+
+    write_proc_text("1\n");
+    g_valloc_fail_rc = -4;
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 0 && g_free_count == 0 && g_sent_count == 0);
+    g_valloc_fail_rc = 0;
+
+    g_snd_fail_rc = -5;
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 0 && g_free_count == 1 && g_sent_count == 0);
+    assert(g_pcie_orig_gen == 1U && g_pcie_rec_gen == 1U);
+    pcie_link_boost_end();
+    assert(g_sent_count == 0);
+
+    /* 4. Already at Gen3 -> no OSAL send, held stays 0 */
+    reset_test_state(fake_base);
+    write_proc_text("link_speed=3 link_width=4\n");
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 0 && g_sent_count == 0);
+    assert(g_pcie_orig_gen == 3U && g_pcie_rec_gen == 3U);
+    pcie_link_boost_end();
+    assert(g_sent_count == 0);
+
+    /* 5. Normal Gen1 -> Gen3 boost & Gen1 restore + idempotent 2nd end() */
+    reset_test_state(fake_base);
+    write_proc_text("1\n");
+    g_auto_apply_delay_ms = 20;
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 1 && g_sent_count == 1 && g_sent_gens[0] == 3U);
+    assert(g_pcie_orig_gen == 1U && g_pcie_rec_gen == 3U);
+    g_auto_apply_delay_ms = -1;
+    pcie_link_boost_end();
+    assert(g_pcie_boost_held == 0 && g_sent_count == 2 && g_sent_gens[1] == 1U);
+    pcie_link_boost_end(); /* 2nd call must be strict no-op */
+    assert(g_sent_count == 2);
+
+    /* 6. 3.2K 100p TOCTOU end-to-end: proc still reads 1 at REC start while pcie_gen2==1 -> restores 2 */
+    reset_test_state(fake_base);
+    write_proc_text("1\n");
+    *(volatile uint32_t *)(fake_base + APPFW_EXT_STATE_PCIE_GEN2) = 1U;
+    g_mock_ext_sel = 7U;
+    g_auto_apply_delay_ms = 15;
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 1 && g_pcie_orig_gen == 1U && g_pcie_rec_gen == 3U);
+    g_auto_apply_delay_ms = -1;
+    pcie_link_boost_end();
+    assert(g_pcie_boost_held == 0 && g_sent_count == 2 && g_sent_gens[1] == 2U);
+
+    /* 7. Mid-recording exit from 3.2K 100p (pcie_gen2 1->0, sel 7->0) -> restores 1 */
+    reset_test_state(fake_base);
+    write_proc_text("Gen2\n");
+    *(volatile uint32_t *)(fake_base + APPFW_EXT_STATE_PCIE_GEN2) = 1U;
+    g_mock_ext_sel = 7U;
+    g_auto_apply_delay_ms = 15;
+    pcie_link_boost_begin(3U);
+    assert(g_pcie_boost_held == 1 && g_pcie_orig_gen == 2U && g_pcie_rec_gen == 3U);
+    *(volatile uint32_t *)(fake_base + APPFW_EXT_STATE_PCIE_GEN2) = 0U;
+    g_mock_ext_sel = 0U;
+    g_auto_apply_delay_ms = -1;
+    pcie_link_boost_end();
+    assert(g_pcie_boost_held == 0 && g_sent_count == 2 && g_sent_gens[1] == 1U);
+
+    /* 8. Poll timeout (350 ms) retains held=1 and STILL enqueues restore behind in-flight boost */
+    reset_test_state(fake_base);
+    write_proc_text("1\n");
+    uint64_t t0 = mono_ms();
+    pcie_link_boost_begin(3U);
+    uint64_t dt_tmo = mono_ms() - t0;
+    assert(dt_tmo >= 300ULL);
+    assert(g_pcie_boost_held == 1 && g_sent_count == 1 && g_sent_gens[0] == 3U);
+    assert(g_pcie_orig_gen == 1U && g_pcie_rec_gen == 1U);
+    assert(strncmp(g_last_warn, "pcie_boost_tmo_", 15) == 0);
+    pcie_link_boost_end();
+    assert(g_pcie_boost_held == 0 && g_sent_count == 2 && g_sent_gens[1] == 1U);
+
+    /* 9. Safety guards (power_off, latched power_off after 6s timeout, core_shutdown, Photo mode):
+     *    each skips send AND clears held (idempotent) */
+    for (int mode = 0; mode < 4; ++mode) {
+        reset_test_state(fake_base);
+        write_proc_text("1\n");
+        g_auto_apply_delay_ms = 10;
+        pcie_link_boost_begin(3U);
+        assert(g_pcie_boost_held == 1 && g_sent_count == 1);
+        g_auto_apply_delay_ms = -1;
+        if (mode == 0) g_power_off_active = 1;
+        else if (mode == 1) g_pcie_power_off_seen = 1; /* simulates rawrec_on_power_off 6.0 s timeout reset */
+        else if (mode == 2) g_core_shutdown = 1;
+        else g_mock_movie_mode = 0;
+        pcie_link_boost_end();
+        assert(g_pcie_boost_held == 0 && g_pcie_power_off_seen == 0 && g_pcie_orig_gen == 0U && g_sent_count == 1);
+        /* Clearing guard afterwards must NOT trigger a delayed stale restore */
+        g_power_off_active = 0;
+        g_core_shutdown = 0;
+        g_mock_movie_mode = 1;
+        pcie_link_boost_end();
+        assert(g_sent_count == 1);
+    }
+
+    /* 10. Mid-poll abort via g_stop_req exits early (<200 ms), skips handle_rec, still restores */
+    reset_test_state(fake_base);
+    write_proc_text("1\n");
+    int stop_delay_ms = 25;
+    pthread_t stop_tid;
+    assert(pthread_create(&stop_tid, NULL, delayed_stop_thread, &stop_delay_ms) == 0);
+    uint64_t t_abort = mono_ms();
+    pcie_link_boost_begin(3U);
+    uint64_t dt_abort = mono_ms() - t_abort;
+    pthread_join(stop_tid, NULL);
+    assert(dt_abort < 200ULL);
+    assert(g_pcie_boost_held == 1 && g_sent_count == 1 && g_sent_gens[0] == 3U);
+    int handle_rec_called = 0;
+    if (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+        handle_rec_called = 1;
+    }
+    assert(handle_rec_called == 0);
+    pcie_link_boost_end();
+    assert(g_pcie_boost_held == 0 && g_sent_count == 2 && g_sent_gens[1] == 1U);
+
+    printf("PCIE_SWITCH_HARNESS_OK\n");
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        _run_gcc(args.wsl_distro, pcie_src, pcie_exe, inc_dirs)
+        pcie_out = _run_exe_args(args.wsl_distro, pcie_exe, [pcie_proc])
+        assert "PCIE_SWITCH_HARNESS_OK" in pcie_out, pcie_out
+
+        # 9b. Wiring regression guards in rawrec_core.c, rawrec_cp_ctrl.c & rawrec_capture.c
+        core_src_text = (RAW_REC_SRC / "rawrec_core.c").read_text(encoding="utf-8")
+        sys_inc_pos = core_src_text.index('#include "rawrec_sys.c"')
+        assert core_src_text.index("static int is_movie_menu_mode(void);") < sys_inc_pos
+        assert core_src_text.index("static uint32_t read_active_ext_sel(void);") < sys_inc_pos
+        assert "g_pcie_power_off_seen" in core_src_text
+        cp_ctrl_text = (RAW_REC_SRC / "rawrec_cp_ctrl.c").read_text(encoding="utf-8")
+        b_idx = cp_ctrl_text.index("pcie_link_boost_begin(3U);")
+        h_idx = cp_ctrl_text.index("(void)handle_rec(")
+        e_idx = cp_ctrl_text.index("pcie_link_boost_end();")
+        assert b_idx < h_idx < e_idx
+        for guard_sym in ("g_stop_req", "g_power_off_active", "g_core_shutdown"):
+            assert guard_sym in cp_ctrl_text[b_idx:h_idx], guard_sym
+        cap_src_text = (RAW_REC_SRC / "rawrec_capture.c").read_text(encoding="utf-8")
+        assert "pcie_gen=%u->%u" in cap_src_text
+
+    print("PASS: raw_rec offline P0/P1/P2 + DNG EXIF + Gyroflow GCSV + exFAT 1.00 + USB SSD FSM + PCIe switch regression verified!")
     return 0
 
 

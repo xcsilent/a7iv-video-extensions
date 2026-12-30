@@ -12,6 +12,7 @@
 #define CP_SYSV_VFC_BLOCK_VA    0x01220800U /* +0x08: live 24-bit SysV VFC (ch5), +0x24: exact period_us */
 #define CP_PROISP_DLY_BLOCK_VA  0x00F436C0U /* +0x38: ProispDelay.Vfc (u16), +0x3A: ProispDelay.Sub960kHz (u16) */
 #define CP_LMB_RING_CTL_AL_VA   0x0140D580U /* 64 B aligned; +0x28 = 0x0140D5A8 write idx (0..9) */
+#define CP_LMB_DLY_CTL_AL_VA    0x014B06C0U /* 64 B aligned; +0x18 = 0x014B06D8 live LMB delay D (1..4) */
 #define CP_LMB_RING_BASE_VA     0x01A6167CU /* 10 x 2084 B LMB IMU ring (bytes 0..831 hold hdr + 4x180B 2000Hz bursts) */
 #define CP_LMB_SLOT_BYTES       2084U
 #define CP_LMB_SLOT_COUNT       10U
@@ -25,6 +26,7 @@ typedef struct {
     uint32_t last_lmb_seq;
     uint64_t total_bytes;
     int      have_seq;
+    uint8_t  lmb_delay;  /* Sony CP LMB delay D (0x014B06D8): 2=50/60p, 3=S35<=30p, 4=2V<=30p */
 } p2_gyro_state_t;
 
 static void p2_gyro_init(p2_gyro_state_t *g) {
@@ -34,6 +36,64 @@ static void p2_gyro_init(p2_gyro_state_t *g) {
     g->calib.scale_accel = 8192.0f;
     g->calib.dly_gyro_us = 1056;
     g->calib.ts_res_us = 1U;
+    g->lmb_delay = 2U;
+}
+
+static void p2_gyro_set_delay(p2_gyro_state_t *g, uint32_t d) {
+    if (!g) return;
+    if (d < 1U) d = 1U;
+    if (d > 4U) d = 4U;
+    g->lmb_delay = (uint8_t)d;
+}
+
+/* Sony lmb_ring_get_delayed_slot(D) writes tc_collo_notify_lmb metadata into
+ * (cur_idx + 9 - D) % 10. Reading 1 full slot behind that (lag = D + 2, clamped 3..6)
+ * eliminates both same-slot race (D=2) and premature reads (D=3/4). */
+static uint32_t p2_gyro_fin_lag(const p2_gyro_state_t *g) {
+    uint32_t d = g ? (uint32_t)g->lmb_delay : 2U;
+    uint32_t lag = d + 2U;
+    if (lag < 3U) lag = 3U;
+    if (lag > 6U) lag = 6U;
+    return lag;
+}
+
+/* Max finalized slots readable in one catch-up burst while leaving 1 guard slot
+ * ahead of live cur_idx so we NEVER read cur_idx or (cur_idx + 1) % 10. */
+static uint32_t p2_gyro_max_backtrack(const p2_gyro_state_t *g) {
+    uint32_t lag = p2_gyro_fin_lag(g);
+    return (CP_LMB_SLOT_COUNT > lag + 1U) ? (CP_LMB_SLOT_COUNT - lag - 1U) : 1U;
+}
+
+/* Coordinate video-frame poll divider with LMB ring rate & max_backtrack:
+ * - <=35p (or D>=3): 2 LMB slots/video frame, max_back=3..4 -> poll every 1 frame (delta=2).
+ * - 50/60p (D=2):    1 LMB slot/video frame,  max_back=5    -> poll every 2 frames (delta=2).
+ * - 100/120p:        0.5 LMB slot/video frame, max_back=5   -> poll every 3 frames (delta=1..2). */
+static uint32_t p2_gyro_poll_interval_frames(uint32_t fps_num, uint32_t fps_den, uint8_t lmb_delay) {
+    double fps = (fps_den > 0U) ? ((double)fps_num / (double)fps_den) : 25.0;
+    if (fps <= 35.0 || lmb_delay >= 3U) return 1U;
+    if (fps <= 75.0) return 2U;
+    return 3U;
+}
+
+/* Probe live CP LMB delay D from 0x014B06D8 once at capture start; fall back by mode/FPS. */
+static uint8_t p2_gyro_probe_delay(p2_gyro_state_t *g, uint64_t probe_phys, const unsigned char *va_probe,
+                                   uint32_t mode_key, uint32_t fps_num, uint32_t fps_den) {
+    if (!g) return 2U;
+    if (va_probe && g_api.dma_transfer &&
+        g_api.dma_transfer(0, (uint64_t)CP_LMB_DLY_CTL_AL_VA, probe_phys, 64U) == 0) {
+        uint16_t d = (uint16_t)va_probe[0x18U] | ((uint16_t)va_probe[0x19U] << 8);
+        if (d >= 1U && d <= 4U) {
+            p2_gyro_set_delay(g, d);
+            return g->lmb_delay;
+        }
+    }
+    double fps = (fps_den > 0U) ? ((double)fps_num / (double)fps_den) : 25.0;
+    if (fps <= 35.0) {
+        p2_gyro_set_delay(g, (mode_key == 0x0880U || mode_key == 0x08C0U || mode_key == 0x0820U) ? 4U : 3U);
+    } else {
+        p2_gyro_set_delay(g, 2U);
+    }
+    return g->lmb_delay;
 }
 
 /* Pack one 832-byte LMB slot prefix into out_buf + *used_io (28 B hdr + scnt * 12 B).
@@ -141,8 +201,11 @@ static uint32_t p2_gyro_poll_inline(p2_gyro_state_t *g, uint64_t probe_phys, con
     uint32_t cur_idx = get_u32_le(va_probe + 0x28U); /* 0x0140D5A8 */
     if (cur_idx >= CP_LMB_SLOT_COUNT) return g->last_lmb_seq;
 
-    /* 3 slots behind live write cursor is guaranteed finalized by both 400Hz packer and tc_collo_notify_lmb */
-    uint32_t fin_idx = (cur_idx + 7U) % CP_LMB_SLOT_COUNT;
+    /* Stay 1 full slot behind Sony's lmb_ring_get_delayed_slot(D) = (cur_idx + 9 - D) % 10
+     * so both the 400Hz SPI burst packer and tc_collo_notify_lmb have finished writing. */
+    uint32_t fin_lag = p2_gyro_fin_lag(g);
+    uint32_t max_back = p2_gyro_max_backtrack(g);
+    uint32_t fin_idx = (cur_idx + CP_LMB_SLOT_COUNT - fin_lag) % CP_LMB_SLOT_COUNT;
     unsigned char fin_slot[CP_LMB_SLOT_READ_BYTES];
     if (p2_gyro_dma_read_slot(probe_phys, va_probe, fin_idx, fin_slot) != 0) {
         return g->last_lmb_seq;
@@ -163,12 +226,12 @@ static uint32_t p2_gyro_poll_inline(p2_gyro_state_t *g, uint64_t probe_phys, con
     } else {
         uint32_t delta = (fin_seq - g->last_lmb_seq) & 0xFFFFFFU;
         if (delta > 0U && delta <= 0x7FFFFFU) {
-            if (delta > 7U) {
-                /* Ring overrun (>7 LMB slots elapsed since last poll): resync last_lmb_seq
-                 * to 7 slots before fin_seq so the 7 newest finalized slots are packed and
-                 * gyro capture NEVER permanently deadlocks after a stall or stop delay. */
-                g->last_lmb_seq = (fin_seq - 7U) & 0xFFFFFFU;
-                delta = 7U;
+            if (delta > max_back) {
+                /* Ring overrun (>max_back finalized slots elapsed since last poll): resync
+                 * last_lmb_seq to max_back slots before fin_seq so only guaranteed-safe
+                 * finalized slots are packed and gyro capture NEVER deadlocks or reads live slots. */
+                g->last_lmb_seq = (fin_seq - max_back) & 0xFFFFFFU;
+                delta = max_back;
             }
             unsigned char tmp_slot[CP_LMB_SLOT_READ_BYTES];
             for (uint32_t back = delta - 1U; back > 0U; --back) {
@@ -176,7 +239,7 @@ static uint32_t p2_gyro_poll_inline(p2_gyro_state_t *g, uint64_t probe_phys, con
                 if (p2_gyro_dma_read_slot(probe_phys, va_probe, sidx, tmp_slot) == 0) {
                     uint32_t sseq = get_u32_le(tmp_slot + 0U) >> 8;
                     uint32_t sd = (sseq - g->last_lmb_seq) & 0xFFFFFFU;
-                    if (sd >= 1U && sd <= 8U) {
+                    if (sd >= 1U && sd <= max_back + 1U) {
                         if (p2_gyro_pack_lmb_slot(g, tmp_slot, video_frame_idx, frame_ts_us, out_buf, safe_cap, &used) > 0U) {
                             g->last_lmb_seq = sseq;
                             nslots++;
@@ -185,7 +248,7 @@ static uint32_t p2_gyro_poll_inline(p2_gyro_state_t *g, uint64_t probe_phys, con
                 }
             }
             uint32_t fd = (fin_seq - g->last_lmb_seq) & 0xFFFFFFU;
-            if (fd >= 1U && fd <= 8U) {
+            if (fd >= 1U && fd <= max_back + 1U) {
                 if (p2_gyro_pack_lmb_slot(g, fin_slot, video_frame_idx, frame_ts_us, out_buf, safe_cap, &used) > 0U) {
                     g->last_lmb_seq = fin_seq;
                     nslots++;

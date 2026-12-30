@@ -6,6 +6,52 @@
 
 ---
 
+## 6.04 全特性源码、全分类差分与统一插件加载器（4 单体开源插件）同步（2026-12-30）
+
+同步 `main` 主分支全部新开发特性源码、零未归类项 JSON 差分清单及统一插件架构下的 4 份 100% 原创开源 `.so` 插件：
+
+### 本次重大同步
+
+1. **第 7 档扩展格式 `3.2K 100p`（`0x5220`，令牌 `0xAC`）与 100p 陀螺仪/RTMD 全链路**：
+   - 全画幅无裁切 `3200×1800` PAL 100p 10-bit 4:2:2 HEVC 录制（读出时间 `8.96 ms`，原生 `280M / 200M` 码率与剩余时长对齐），同步解锁 CP `k58_lmb_100p_bridge` + `libmpr.so` `libmpr_gyro_100p` 100p 陀螺仪/RTMD 封装与 `SRAW Studio`（`src/gyro.rs` / `src/bin/srawfs.rs`）各模式自动读出时长查表。
+   - 同步补齐 7 档扩展格式 28 枚原生菜单/HUD/Main1 图标与 Fn SubBelt / Screen 212 预览取消保护。
+2. **双原生 ISO `800 / 3200` Cine EI / Cine EI Quick 与副厂电池解限**：
+   - 在 `appFw.so`（`AP_LUT_EI_SLOT` / `AP_LUT_EI2_SLOT`、HAITA、Fn/HUD/Main1/自定义键解锁）与 `CPAPP-B.BIN` 硬件 `VFX MLUT EIGAIN` 完整实现双原生 ISO Cine EI 监看增益补偿（不改变录制 MP4 物理宽容度与噪点）。
+   - 新增 4 处副厂 NP-FZ100 电池认证绕过指令（`battery-bypass`，无弹窗且正常显示剩余电量）。
+3. **统一 AArch64 插件加载器与 4 份单体原生插件（均回归为 `v1`，统一装入 `/usr/lib/`）**：
+   - 公开 [src/plugin_loader/](src/plugin_loader/)、`src/raw_rec/`（重构为单体 `librawrec.so`，移除旧双文件 `librawrec_core.so`）、[src/clk/](src/clk/)（创意外观+ `.clk` 插件与转换/拟合套件）、[src/af_plugin/](src/af_plugin/)（自定义对焦模型 `.afm` 插件与 `pack_afm.py`）与 [src/sa07_af/](src/sa07_af/README.md)（CXD90057 SA07 离线训练与量化导出工具链，含 `Car 2026` 与 `Airplane 2026`）。
+   - 将旧 `patch/raw-rec/` 升级为 [patch/plugins/](patch/plugins/manifest.json)，`python patch/apply.py` 一键重建 3 份核心固件并校验输出全部 4 份原创开源插件。
+
+### 核心组件与原生插件校验信息（全分类，0 未归类项，`patch/apply.py` 逐字节验证通过）
+
+| 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `0d7ef7d9c2e6805dbabef91ba4e843b43fe2fbd62d197d6025ef2aa8bfe39537` | `1753` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `216ddefe0269c8ff525517602f2a878b05adb98a00e2d29851e0eb913ac2e91e` | `1411` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `2e2532d5051336a993a6ab66f3ce7224fef78cace5a603b0fd8be138071d31f4` | `278` |
+
+| 配套原生开源插件（封包至 `dev/nflasha15/lib/` 即 `/usr/lib/`） | 版本 | 大小 | SHA-256 |
+| --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) | `v1` | `143,736` B | `517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so) | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so) | `v1` | `79,840` B | `232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4` |
+
+---
+
+## 上线在线滤镜模型库 A7 IV Color & AF Lab（GitHub Pages）与文档焕新（2026-12-30）
+
+正式通过 GitHub Pages 发布 **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)** 纯静态在线站，并同步更新中英文首页文档：
+
+1. **A7 IV Color & AF Lab 在线滤镜与对焦模型库（[site/](site/README.md)）**：
+   - 收录 **208 套创意外观+（`.clk`）**（10 套作者转换官方富士 F-Log2 胶片模拟 + 166 套 Hearts-Ace `#m4` + 32 套 Erlla）及 **1:1 配套 17³ `S-Log3 → Rec.709` 视频 `.cube` LUT**，内置 Pyodide WebAssembly 纯浏览器本地双向格式转换器（`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`）与本地样张实时对比。
+   - 上架两套自定义对焦模型：**`Car 2026 · AED2 v1`**（`car_aed2_2026.afm`，`1,029,916 B`，SHA-256 `5555e8b3042ab354d1416555f139c291794d42da36579a753866ccdd459b6dd1`）与 **`Airplane 2026 · AED2 v1`**（`airplane_aed2_2026.afm`，`1,029,928 B`，SHA-256 `81e492cf49b5fa42d87fb94cfbd99c242ee4af03dc5e72234037ff4143f51dc6`），均采用 `AFM1 v1` 容器并提供取景器 HUD / 机内 Fn 融合菜单交互预览与离线训练评估指标面板。
+   - 新增 `.github/workflows/deploy-pages.yml` 自动部署流程，推送 `main` 即自动发布至 GitHub Pages。
+2. **中英文首页文档调整（[README.md](README.md) / [README_EN.md](README_EN.md)）**：
+   - 补齐 3.2K 100p、双原生 ISO Cine EI、创意外观+（`.clk` v1）、自定义对焦模型（`.afm`）、副厂电池解限说明与 SD / CFA 卡导入路径速查表，并直链在线滤镜模型库。
+
+---
+
 ## SRAW Studio v0.11 与 Android USB 工具箱 v0.21（2026-12-27）
 
 同步桌面工作站 **SRAW Studio `v0.11`** 与原生 **Android USB-C OTG 工具箱 `v0.21`** 的最新源码、安全加固与版本升级：

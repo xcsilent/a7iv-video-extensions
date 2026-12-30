@@ -2,7 +2,7 @@
 
 [简体中文](../extended-format.md) | English | [Back to README](../../README_EN.md)
 
-In **Movie** mode, a dedicated **Extended Format** submenu (6 profiles) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into both the Main-tab File Format list (Screen 749) and the **Fn menu / Custom Key File Format list (Screen 212)**. The camera remembers your selection across cold boots.
+In **Movie** mode, a dedicated **Extended Format** submenu (7 profiles with 28 native menu/HUD/Main1 icons) is added under `Shooting → Image Quality`, along with a live **Main1** overview tile and automatic merging into both the Main-tab File Format list (Screen 749) and the **Fn menu / Custom Key File Format list (Screen 212)**. The camera remembers your selection across cold boots.
 
 ## Usage & Profile Switching
 
@@ -16,7 +16,8 @@ In **Movie** mode, a dedicated **Extended Format** submenu (6 profiles) is added
 | Standard full-width UHD 16:9 widescreen editing | [XAVC HS 3.5K>4K FF](4k-full.md) | `3.5K>4K FF` | HEVC, 3840×2160, 16:9, 50p / 59.94p |
 | Multi-aspect reframing (16:9 + 9:16 vertical) | [XAVC HS 3.5K OG](open-gate.md) | `XAVC HS 3.5K OG` | HEVC, 3456×2304, 3:2, 50p / 59.94p |
 | Lightweight direct-delivery Full HD | [XAVC S 3.5K>HD FF](3k5-hd.md) | `3.5K>HD FF` | H.264, 1920×1080, 16:9, 50p / 59.94p |
-| S35 framing with true 4K 3:2 reframing (PAL) | [XAVC HS 4K 3:2 S35](s35-4k-32.md) | `4.7K>4K S35 OG` | HEVC, 3840×2560 (4.7K oversampled), 3:2, PAL 50p |
+| S35 framing with true 4K 3:2 reframing (PAL) | [XAVC HS 4K 3:2 S35](s35-4k-32.md) | `4K OG S35` | HEVC, 3840×2560 (5.0K `1.395×` oversampled), 3:2, PAL 50p |
+| Near-full-frame 100p slow motion + full gyro (PAL) | [XAVC HS 3.2K 100p](3k2-100p.md) | `3.2K 100p` | HEVC, 3200×1792 (`1.095×` crop), 16:9, PAL 100p (`280M/200M`) |
 
 3. **Bitrate & bit depth**: **Extended Format** selects the aspect ratio and codec family; **Record Setting** selects bitrate, chroma subsampling (4:2:2 / 4:2:0), and bit depth (10-bit / 8-bit). Switching from OG (HEVC) to HD (H.264) changes codec family—check **Record Setting** afterwards to confirm your target profile.
 4. **Return to stock formats**: Simply select any stock format in the native **File Format** menu (e.g., XAVC S 4K or XAVC HS 4K) to exit Extended Format immediately.
@@ -31,7 +32,7 @@ In **Movie** mode, a dedicated **Extended Format** submenu (6 profiles) is added
 | `appFw.so` · `0x1C09EE4`, `0x1C0C09C`, `0x1C0C0B8`, `0x1C02A2C`, `0x2230C60`, `0x2231368` | Merges all five extended formats into the Fn menu / Custom Key black-belt File Format list (Screen 212, menu 34), handling item enumeration, dial stepping, bidirectional index mapping, and initial selection highlight while keeping non-Movie modes strictly native. |
 | `appFw.so` · `0x18C4C38`, `0x18B48AC` | Hooks menu list labels, Main1 tile text, and live-view HUD format strings so the camera clearly distinguishes all five extended formats on screen. |
 | `appFw.so` · `0x1C9F054`, `0x1CD2F40`, `0x317AAF8` | Constrains selectable frame rates per profile (50p / 59.94p; blocks non-50p/60p on XAVC S HD profiles), clears the extended state when any stock format is confirmed, and safely restores saved state on cold boot. |
-| `appFw.so` · `0x35F8DF8`, `0x35E5474`, `0x35F2DE0` | Reuses stock XAVC HS 4K (`format = 6`) and XAVC S HD (`format = 8`) containers while appending format tokens (`0xA6..0xAA`) to the 20-byte `0x4000` AP→CP format message. |
+| `appFw.so` · `0x35F8DF8`, `0x35E5474`, `0x35F2DE0` | Reuses stock XAVC HS 4K (`format = 6`) and XAVC S HD (`format = 8`) containers while appending format tokens (`0xA5..0xAC`) to the 20-byte `0x4000` AP→CP format message. |
 | `CPAPP-B.BIN` · `0x30448A`, `0x3044F8`, `0x7D50FA`, `0xA21E3A` | Captures the extended token at `0x4000` parse start/end (supporting both NTSC `sysfr=0` and PAL `sysfr=1`), bumps generation epoch, and mirrors it into the VSYNC working snapshot. |
 | `CPAPP-B.BIN` · `0x449902`, `0x2411B8..0x241934` | Forces full pipeline/AF-grid rebuild whenever the extended token changes; `k60_preview_cache_key` mixes in the mode code to prevent `0x0882`/`0x5002` SplitEE cache collisions. |
 

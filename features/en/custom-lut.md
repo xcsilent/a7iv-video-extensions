@@ -8,7 +8,7 @@ Unlocks the α7 IV silicon's built-in **17×17×17 RGB hardware 3D-LUT engine (V
 
 ### Step 1: Import `.cube` Files
 
-1. Copy standard **17³ or 33³ `.cube`** files into `/PRIVATE/SONY/PRO/LUT/` on your SD card.
+1. Copy standard **17³ or 33³ `.cube`** files into `/PRIVATE/SONY/PRO/LUT/` on an **SD card**, or `/SONY/PRO/LUT/` on a **CFexpress Type A (CFA) card**.
 2. Open `Menu → Shooting → Image Quality → Manage User LUT` and import into any `User1–User16` slot.
 3. Imported LUTs are stored persistently inside the camera (`/cert/lut` via the `/usr/data/lut -> /cert/lut` symlink) and survive card swaps, power cycles, and battery removal (when packaging locally, follow [AGENTS_EN.md](../../AGENTS_EN.md) to create and verify `data/lut -> /cert/lut` in `dev/nflasha15`).
 

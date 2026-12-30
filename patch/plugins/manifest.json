@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "description": "100% original open-source on-camera AArch64 plugins (zero Sony binaries). Place all .so files in dev/nflasha15/lib/ (/usr/lib/).",
+  "files": [
+    {
+      "name": "liba7iv_loader.so",
+      "version": "v1",
+      "size": 7416,
+      "sha256": "27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d",
+      "target_path": "nflasha15/lib/liba7iv_loader.so",
+      "builder": "src/plugin_loader/build_loader.py",
+      "description": "Unified AArch64 plugin loader (loads librawrec.so, libclk.so, libaf.so from /usr/lib/)"
+    },
+    {
+      "name": "librawrec.so",
+      "version": "v1",
+      "size": 143736,
+      "sha256": "517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85",
+      "target_path": "nflasha15/lib/librawrec.so",
+      "builder": "src/raw_rec/build_raw_rec.py",
+      "description": "Monolithic USB-C SSD RAW6 / SRAW v3 recorder plugin"
+    },
+    {
+      "name": "libclk.so",
+      "version": "v1",
+      "size": 82368,
+      "sha256": "8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48",
+      "target_path": "nflasha15/lib/libclk.so",
+      "builder": "src/clk/build_clk_plugin.py",
+      "description": "Monolithic Custom Creative Look+ (.clk) plugin"
+    },
+    {
+      "name": "libaf.so",
+      "version": "v1",
+      "size": 79840,
+      "sha256": "232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4",
+      "target_path": "nflasha15/lib/libaf.so",
+      "builder": "src/af_plugin/build_af_plugin.py",
+      "description": "Monolithic Custom AF Subject Model (.afm / AED2 + BED) plugin"
+    }
+  ]
+}

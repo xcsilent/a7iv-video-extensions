@@ -59,6 +59,17 @@ k60_data_boot_helper:
     mov r3,#14
     ldr r12,=0x108768
     blx r12
+    /* Map 0x110000 (96 KB) -> independent RX extended code window (.ext_code).
+     * Caller's [SP+0x10] (at [sp,#0x50] after 64 B push) holds text PA:
+     * 0x128000 (DRAM) or 0xD0220000 (NOR XIP); subtracting 0x18000 yields
+     * 0x110000 (DRAM) or 0xD0208000 (NOR XIP) matching file 0x8000..0x20000. */
+    mov r0,#0x110000
+    mov r1,#0x18000
+    ldr r2,[sp,#0x50]
+    sub r2,r2,#0x18000
+    mov r3,#15
+    ldr r12,=0x108768
+    blx r12
     pop {r0,r1}
     msr apsr_nzcvqg,r0
     pop {r0-r12,lr}

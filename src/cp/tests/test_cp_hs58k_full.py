@@ -59,11 +59,19 @@ def call_fn(uc, va: int, *args, stack: int = 0x2060000, stop: int = 0x207f000, c
 def test_contract_and_layout(meta: dict, cp_bytes: bytes) -> bool:
     digest = hashlib.sha256(cp_bytes).hexdigest()
     assert digest == meta['cp_sha256']
-    assert meta['protocol_build'] == EXPECTED_BUILD
     has_rx1 = 'rx1' in meta
-    assert meta['hook_count'] == (69 if has_rx1 else 66), meta['hook_count']
+    if meta.get('pin_trace'):
+        assert not has_rx1 and meta['protocol_build'] == '0x4b3236f2'
+        assert meta['hook_count'] == 82
+        assert meta['pin_trace']['schema'] == 'slot-gen-v2'
+        assert meta['pin_trace']['valid_slots'] == 1023
+        assert meta['pin_trace']['hooks'] == ['0x4343ae', '0x451aa2']
+        assert meta['pin_trace']['stride'] == 36 and meta['pin_trace']['slots'] == 1024
+    else:
+        assert meta['protocol_build'] == EXPECTED_BUILD
+        assert meta['hook_count'] == (83 if has_rx1 else 80), meta['hook_count']
     assert meta['text_bytes'] < meta['text_reserved_bytes'] * 0.90
-    assert meta['stream_bytes'] < meta['stream_reserved_bytes'] * 0.90
+    assert meta['stream_bytes'] <= meta['stream_usable_bytes']
     if has_rx1:
         assert cp_bytes[0x1045880 - BASE:0x1045888 - BASE] == b'RXE5v001'
     return has_rx1
@@ -162,6 +170,7 @@ def run_full_suite(cp_dir: Path = CP_DIR):
         catalog = get(controller + 0x684)
         req_va = get(catalog + 16) + 30 * 348
         req = bytes(uc.mem_read(req_va, 348))
+        assert struct.unpack_from('<I', req, 0x00)[0] == 0  # 16:9 sensor readout aspect (LDC/RC)
         assert struct.unpack_from('<3I', req, 0x30) == (420, 3428, 0)
         assert struct.unpack_from('<2H', req, 0xf0) == (448, 702)
         assert struct.unpack_from('<2H', req, 0x154) == (1, 595)
@@ -169,8 +178,21 @@ def run_full_suite(cp_dir: Path = CP_DIR):
     assert reqs['0xa9'] == reqs['0xaa']
     req = reqs['0xa9']
 
-    # Real SplitEE k60_family_build check
+    # Stack-output mode-plan probe (e.g. 20ms streaming loop SP+0xF8): must populate
+    # plan via 0xa1c917 without mutating diag.selected/mode_epoch or vtable pointers.
     st = get(syms['k60_stream_bound'])
+    sel_before = get(st + 0x0c)
+    epoch_before = get(st + 0x14)
+    stack_out = 0x2069000
+    uc.mem_write(stack_out, bytes(0x80))
+    call_fn(uc, syms['k60_stream_select'], C, 11, 22, 0, 0, 0, 0, 0, 0, 0, stack_out)
+    assert get(stack_out) == 0x882, hex(get(stack_out))
+    assert get(st + 0x0c) == sel_before and get(st + 0x14) == epoch_before
+    assert get(stack_out + 0x2c) != syms['k60_stream_execute']
+    assert get(stack_out + 0x44) != syms['k60_stream_prepare']
+    assert get(stack_out + 0x58) != syms['k60_stream_clear']
+
+    # Real SplitEE k60_family_build check
     fam = st + 76
     uc.mem_write(0x1046100, req)
     put(fam, 1)
@@ -307,6 +329,9 @@ def run_full_suite(cp_dir: Path = CP_DIR):
     # 8. 0x0822 S35 4K 3:2 (5024x3350 -> 4336x2890 SplitEE -> 3840x2560 PAL50) + 0x0823 S35 3.5K 3:2 full verification
     s35_og_report = verify_s35_og_0822(cp_dir) if meta.get('s35_og') else None
 
+    # 9. Native Sony STP picture table (0x4B0CFC -> sub_A8D708 + sub_A8D7CA) for 0x5220/0x0822/0x0823
+    stp_report = verify_stp_picture_table(cp_dir)
+
     if has_rx1:
         # RXE5v001 zero-extra-MMIO ring check
         uc.mem_write(0x1567c00, bytes(512))
@@ -341,6 +366,7 @@ def run_full_suite(cp_dir: Path = CP_DIR):
         'preview_cache_key': cache_key_report,
         'pdaf_crop_offset': pdaf_offset_report,
         's35_og_0822': s35_og_report,
+        'stp_picture_table': stp_report,
     }
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / 'verification_final.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf8')
@@ -358,9 +384,9 @@ def verify_0882_ddx(cp_dir: Path) -> dict:
     stop, sp = 0x0207F000, 0x02060000
     factory_obj, user_obj = 0x012762A4, 0x01278394
     state_va = 0x02680000
-    state_bytes = 47800 if meta.get('s35_35k_og') else (46344 if meta.get('s35_og') else 44888)
+    state_bytes = 49256 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else (46344 if meta.get('s35_og') else 44888))
     ddx5002_va = state_va + state_bytes - 88
-    ddx58k_va = ddx5002_va - (304 if meta.get('s35_35k_og') else (208 if meta.get('s35_og') else 112))
+    ddx58k_va = ddx5002_va - (400 if meta.get('k32_100p') else (304 if meta.get('s35_35k_og') else (208 if meta.get('s35_og') else 112)))
     heap = [0x02700000]
     allocs, frees, cache_cleans, loader_calls, dma_calls = [], [], [], [], []
     native_loader = [False]
@@ -498,18 +524,25 @@ def verify_0882_ddx(cp_dir: Path) -> dict:
     d5002 = struct.unpack('<5I6H', loader_calls[-1][0])
     assert d5002[0] == ((25 << 20) | (25 << 8) | 2) and d5002[5] == 0x10 and d5002[10] == 54
 
-    # 4) Negative controls: stock modes, wrong flags, disabled key, unaligned x, mismatched window
+    # 4) Negative controls: stock modes, wrong flags, disabled key, unaligned x, out-of-bounds window
     for mode, side, wxywh, fl, key in (
         (0x0880, 1, (0, 366, 3816, 3958), 1, 0x12C12C02),
         (0x0821, 1, (1168, 1022, 2664, 2644), 1, 0x12C12C02),
         (0x0882, 1, windows_0882[1], 0x18, 0x12C12C02),
         (0x0882, 1, windows_0882[1], 1, 0xFFFF),
         (0x0882, 1, (449, 702, 3168, 3256), 1, 0x12C12C02),
-        (0x0882, 1, (452, 702, 3168, 3256), 1, 0x12C12C02),
+        (0x0882, 1, (452, 702, 6600, 3256), 1, 0x12C12C02),
     ):
         before = struct.pack('<5I6H', key, 0x01900000, 0x01956C10, 0, 0, *([0] * 6))
         invoke(mode, side, wxywh, flags=fl, key=key)
         assert loader_calls[-1][0] == before, (hex(mode), side, fl, hex(key))
+
+    # 4b) P1-8: Valid aligned window change on 0x0882 rebuilds DDX and defers old buffer free until after 0x7D9473
+    invoke(0x0882, 1, (452, 702, 3168, 3256), flags=1, key=0x12C12C02)
+    d_dyn = struct.unpack('<5I6H', loader_calls[-1][0])
+    assert d_dyn[0] == ((27 << 20) | (27 << 8) | 2) and d_dyn[5:] == (0, 452, 702, 3168, 3256, 1)
+    # Restore original side 1 window before step 5 native loader replay
+    invoke(0x0882, 1, windows_0882[1], flags=1, key=0x12C12C02)
 
     # 5) Real native 0x7D9472 direct DMA & cache hit replay
     native_loader[0] = True
@@ -527,13 +560,16 @@ def verify_0882_ddx(cp_dir: Path) -> dict:
     invoke(0x0882, 2, windows_0882[2])
     assert len(dma_calls) == 2  # native cache hit
 
-    # 6) Pixel Mapping invalidation at 0x7DA8B2 disables both sides without freeing DMA buffers
+    # 6) Pixel Mapping invalidation at 0x7DA8B2 disables both sides without freeing active DMA buffers
     native_loader[0] = False
+    frees_before_inval = len(frees)
+    s0_raw, s1_raw = get(ddx58k_va + 16 + 4), get(ddx58k_va + 16 + 48 + 4)
     assert run_at(0x7DA8B2, (), end=0x7DA8B6) == 0x33445566
     s0_state = get(ddx58k_va + 16)
     s1_state = get(ddx58k_va + 16 + 48)
     assert (s0_state, s1_state) == (3, 3), (s0_state, s1_state)
-    assert len(frees) == 1  # only 0x5002 scratch was ever freed; permanent DMA buffers stay alive
+    assert len(frees) == frees_before_inval == 3  # 0x5002 scratch + 2 retired window rebuilds; active DMA buffers stay alive
+    assert s0_raw not in frees and s1_raw not in frees
     before = struct.pack('<5I6H', 0x12C12C02, 0x01900000, 0x01956C10, 0, 0, *([0] * 6))
     invoke(0x0882, 1, windows_0882[1])
     assert loader_calls[-1][0] == before
@@ -560,7 +596,7 @@ def verify_preview_cache_key_distinct(cp_dir: Path) -> dict:
     def get(addr):
         return struct.unpack('<I', mu.mem_read(addr, 4))[0]
 
-    mu.mem_write(state_va, bytes(47800))
+    mu.mem_write(state_va, bytes(49256))
     put(syms['k60_stream_bound'], state_va)
     put(state_va + 24076, 1)            # s->slots[0].ready = 1
     put(fam_va, 0x46355031)             # K60_FAMILY_READY
@@ -675,6 +711,123 @@ def verify_pdaf_crop_offset(cp_dir: Path) -> dict:
     }
 
 
+def verify_pin_trace(uc, st, owner, syms):
+    # Run the two patched BL instructions, with only their native callees stubbed.
+    def put(p, *vals):
+        uc.mem_write(p, struct.pack('<' + 'I' * len(vals), *vals))
+
+    def read(p):
+        return struct.unpack('<I', uc.mem_read(p, 4))[0]
+
+    table, outer = 0x2900000, 0x2a00000
+    idx, gen, seq = 1022, 7, 3974
+    handle = 0x8000 | (gen << 10) | idx
+    stamp = seq << 5 | gen
+    d = owner + 0x180
+    base = st + read(st + 56)
+    slot = base + 36 * idx
+    assert read(st + 56) == 49256 and bytes(uc.mem_read(slot, 36)) == bytes(36)
+    put(slot + 36, 0xABCDEF00)
+    put(0x1472ABC, table)
+    put(table + 64 * idx, 1274, seq, gen << 24 | 1, 1)
+    put(d, handle, 0x10001, 1274, 0, 0x10000, 0, 0x700000)
+    put(outer, 0x8abc, 1, 920320)
+    put(0x11de7d0, 1274, handle)
+    put(0x14270ec + 40, 3)
+    put(0x1451710, 1)
+    put(owner + 0x320, 0)
+    args = 0x2c00400
+    cfg = args + 56 + 40
+    put(args, 0, 0x11de518, cfg, cfg - 1)
+    put(cfg + 20, d)
+    put(cfg + 0x44, 0x07000c80, 0, 0x07000c80, 0, 2, 1)
+    put(cfg + 0x84, 100)
+    put(cfg + 0xbc, owner + 0x4bc)
+    put(0x11de518 + 0x40, 0xfb4104)
+    assert call_fn(uc, syms['k60_metadata_filter'], owner, 0x4341ad, 0, args) == 2
+    assert read(slot) == stamp and read(slot + 4) == 0x4341ad | 1 << 25 | 1 << 27 | 1 << 29
+    calls = []
+    reply = {0xa32838: 0xfffffffb, 0x3eb4a4: 0xffffffe8}
+    transfer = True
+    reuse = False
+
+    def native(mu, pc, size, data):
+        assert mu.reg_read(arm.UC_ARM_REG_SP) % 8 == 0
+        a, b, c, f = [mu.reg_read(arm.UC_ARM_REG_R0 + i) for i in range(4)]
+        calls.append((pc, a, b, c))
+        if pc == 0xa328c8:
+            assert (b, c, f) == (d, 1, 5)
+            mu.mem_write(a, bytes(mu.mem_read(d, 80)))
+        elif pc == 0x13ca78:
+            assert a == 0 and b == 0x11de518 and c == cfg
+            assert read(read(cfg + 20)) == handle and mu.mem_read(f, 1)[0] == 1
+            if reuse:
+                put(table + 64 * idx + 8, (gen + 1) << 24)
+            if not transfer:
+                mu.mem_write(f, bytes(1))
+        mu.reg_write(arm.UC_ARM_REG_R0, reply.get(pc, 0))
+        mu.reg_write(arm.UC_ARM_REG_PC, mu.reg_read(arm.UC_ARM_REG_LR))
+
+    hooks = [uc.hook_add(UC_HOOK_CODE, native, begin=pc, end=pc)
+             for pc in (0xa32838, 0x3eb4a4, 0xa328c8, 0x13ca78, 0xa329a2)]
+    def run_bl(site, *params):
+        for i, v in enumerate(params):
+            uc.reg_write(arm.UC_ARM_REG_R0 + i, v)
+        uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
+        uc.emu_start(site | 1, site + 4, count=5000)
+        assert uc.reg_read(arm.UC_ARM_REG_PC) == site + 4
+        assert uc.reg_read(arm.UC_ARM_REG_SP) == 0x2060000
+        return uc.reg_read(arm.UC_ARM_REG_R0)
+
+    try:
+        assert call_fn(uc, syms['k60_native_preview_yc_writer'], 0, 0x11de518, cfg) == 0
+        assert read(cfg + 20) == d and read(slot + 8) == stamp
+        assert run_bl(0x4343ae, d, 1, 5) == 0xfffffffb
+        assert run_bl(0x451aa2, 0, outer, 0) == 0xffffffe8
+        assert calls[-2:] == [(0xa32838, d, 1, 5), (0x3eb4a4, 0, outer, 0)]
+        assert struct.unpack('<6I', uc.mem_read(slot + 12, 24)) == (
+            stamp, 0xfffffffb, stamp, 0xffffffe8, 0x8abc, 3)
+        before = bytes(uc.mem_read(slot, 36))
+        put(outer, 0x1111)
+        assert run_bl(0x451aa2, 1, outer, 0) == 0xffffffe8
+        put(table + 64 * idx + 8, (gen + 1) << 24)
+        assert run_bl(0x451aa2, 0, outer, 0) == 0xffffffe8
+        assert bytes(uc.mem_read(slot, 36)) == before
+        reply.clear()
+        for unit, generation, state in ((729, gen, 1), (1274, gen + 32, 1),
+                                        (1274, gen, 0), (1274, gen, 4)):
+            put(table + 64 * idx, unit, seq, generation << 24, state)
+            assert run_bl(0x4343ae, d, 1, 5) == 0
+            assert run_bl(0x451aa2, 0, outer, 0) == 0
+            assert bytes(uc.mem_read(slot, 36)) == before
+        # Reserved low-ten-bit index. Even a plausible adjacent record is out of range.
+        put(table + 64 * 1023, 1274, seq, gen << 24, 1)
+        put(d, handle + 1)
+        put(0x11de7d4, handle + 1)
+        assert run_bl(0x4343ae, d, 1, 5) == 0
+        assert run_bl(0x451aa2, 0, outer, 0) == 0
+        assert bytes(uc.mem_read(slot + 36, 36)) == struct.pack('<I32x', 0xABCDEF00)
+        put(d, handle)
+        put(table + 64 * idx, 1274, seq, gen << 24, 1)
+        put(slot + 8, 0)
+        transfer = False
+        assert call_fn(uc, syms['k60_native_preview_yc_writer'], 0, 0x11de518, cfg) == 0
+        assert calls[-1][0] == 0xa329a2 and read(slot + 8) == 0
+        transfer = reuse = True
+        assert call_fn(uc, syms['k60_native_preview_yc_writer'], 0, 0x11de518, cfg) == 0
+        assert read(slot + 8) == stamp
+        put(table + 64 * idx, 729, seq + 1, gen << 24, 1)
+        put(d + 8, 729)
+        put(0x11de7d0, 729, handle)
+        assert run_bl(0x4343ae, d, 1, 5) == 0
+        assert run_bl(0x451aa2, 0, outer, 0) == 0
+        assert struct.unpack('<6I', uc.mem_read(slot + 12, 24)) == (
+            stamp + 32, 0, stamp + 32, 0, 0x1111, 3)
+    finally:
+        for h in hooks:
+            uc.hook_del(h)
+
+
 def verify_s35_og_0822(cp_dir: Path) -> dict:
     """Comprehensive Unicorn verification of 0x0822 S35 4K 3:2 (5024x3350 -> 3840x2560) & 0x0823 S35 3.5K 3:2 (4672x3114 -> 3456x2304)."""
     uc, meta, _, syms = load_cp_uc(cp_dir)
@@ -700,10 +853,15 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         mu.reg_write(arm.UC_ARM_REG_R0, val & 0xFFFFFFFF)
         mu.reg_write(arm.UC_ARM_REG_PC, mu.reg_read(arm.UC_ARM_REG_LR))
 
+    cur_mode, cur_wh = [0x822], [0x0A000F00]
+    trace_allocations = []
     def native(mu, pc, _n, _ud):
         r0, r1, r2, r3 = (mu.reg_read(getattr(arm, f'UC_ARM_REG_R{i}')) for i in range(4))
         if pc == 0x580498:
             p = heap[0]
+            if meta.get('pin_trace') and r0 == 49256 + 36 * 1024:
+                trace_allocations.append(p)
+                mu.mem_write(p, b'\xa5' * r0)
             heap[0] = (heap[0] + r0 + 7) & ~7
             ret(mu, p)
         elif pc in (0x580538, 0x56DED8, 0xA1FAE0, 0x431158, 0x8C5838):
@@ -719,22 +877,32 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         elif pc == 0x4455A4:
             mu.mem_write(r1, bytes(80))
             put(r1, 1)
-            put(r1 + 72, 0x0A000F00)
+            put(r1 + 72, cur_wh[0])
             ret(mu, 0)
         elif pc == 0x446D7C:
-            # Verify Pin 1..3 1920x1080 -> 1728x1152 unification occurred during call
+            # Verify Pin 1..3 1920x1080 -> 1728x1152 unification ONLY for 3:2 OG,
+            # and idle Pin 3 (c+0xC10) 1920x1080 dedup override ONLY for 0x5220!
             p1 = struct.unpack('<3I', mu.mem_read(ctx + 0xBF0, 12))
-            assert p1 == (1, 1728, 1152), p1
+            p3 = struct.unpack('<3I', mu.mem_read(ctx + 0xC10, 12))
+            exp_p1 = (1, 1920, 1080) if cur_mode[0] == 0x5220 else (1, 1728, 1152)
+            assert p1 == exp_p1, (hex(cur_mode[0]), p1)
+            if cur_mode[0] == 0x5220:
+                assert p3 == (1, 1920, 1080), p3
             mu.mem_write(r1, b'\x01' + bytes(127))
-            put(ctx + 0xB3C, 0x0A000F00)
+            put(ctx + 0xB3C, cur_wh[0])
             put(ctx + 0xB48, 2)
+            put(ctx + 0xB34 + 100, 4 if cur_mode[0] == 0x5220 else 2)
             ret(mu, 0)
         elif pc == 0x4311F0:
             mu.mem_write(owner + 0x4BC, bytes(mu.mem_read(source + 0xF0, 348)))
-            for off, v in ((0, 0xD34CB4), (4, 1), (0x4B8, 0x822), (0x11A0, 3),
-                           (0x1204, 2), (0x1208, 2), (0x8F4, 1), (376, 729)):
+            want_meta = 4 if cur_mode[0] == 0x5220 else 3
+            want_isp = 4 if cur_mode[0] == 0x5220 else 2
+            for off, v in ((0, 0xD34CB4), (4, 1), (0x4B8, cur_mode[0]), (0x11A0, want_meta),
+                           (0x1204, 2), (0x1208, want_isp), (0x8F4, 1),
+                           (368, 2), (376, 729), (480, 2), (488, 661),
+                           (592, 2), (600, 661), (704, 2), (712, 729)):
                 put(owner + off, v)
-            put(ctx + 0xB3C, 0x0A000F00)
+            put(ctx + 0xB3C, cur_wh[0])
             put(ctx + 0xB48, 2)
             ret(mu, owner + 0x460)
         elif pc == 0x585FB8:
@@ -787,8 +955,9 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
 
     # 2. Verify row 31 (0x0822) & row 32 (0x0823) requests & staging delta on col 14
     cat = get(controller + 0x684)
-    assert get(cat + 4) == 33 and get(get(cat + 8) + 31 * 4) == 0x822 and get(get(cat + 8) + 32 * 4) == 0x823
+    assert get(cat + 4) == 34 and get(get(cat + 8) + 31 * 4) == 0x822 and get(get(cat + 8) + 32 * 4) == 0x823 and get(get(cat + 8) + 33 * 4) == 0x5220
     req = bytes(uc.mem_read(get(cat + 16) + 31 * 348, 348))
+    assert struct.unpack_from('<I', req, 0x00)[0] == 2  # 3:2 sensor readout aspect (LDC/RC)
     assert struct.unpack_from('<I', req, 0x20)[0] == 0x822
     assert struct.unpack_from('<H', req, 0x4C)[0] == 12
     assert struct.unpack_from('<H', req, 0x50)[0] == 5024
@@ -814,12 +983,16 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     put(ctx + 0xB2C, 0x0A000F00)
     put(ctx + 0xBF0, 1, 1920, 1080)
     assert call_fn(uc, syms['k60_rc_prepare_bound'], C, ctx + 0xAE4) == 0
+    # Idle Pin 3 (ctx+0xC10) must be temporarily overridden to 1920x1080 during 0x446D7C and restored after
+    uc.mem_write(ctx + 0xC10, struct.pack('<3I', 0, 0, 0))
+    put(0x1451710 + 12, 0)
     assert call_fn(uc, syms['k60_preflight_channels'], C, ctx + 0xB34) == 0
+    assert struct.unpack('<3I', uc.mem_read(ctx + 0xC10, 12)) == (0, 0, 0)
     assert struct.unpack('<3I', uc.mem_read(ctx + 0xBF0, 12)) == (1, 1920, 1080)
     assert call_fn(uc, syms['k60_stream_prepare'], owner, 0) == owner + 0x460
 
     st = get(syms['k60_stream_bound'])
-    assert get(st + 56) == 47800
+    assert get(st + 56) == 49256
     fam = st + 76
     cfg0, cfg1 = fam + 604 + 4 + 348, fam + 604 + 4 + 348 + 0xBB8
     assert get(cfg0 + 4) == 0xBF4758 and get(cfg1 + 4) == 0xBF5310
@@ -872,6 +1045,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
 
     # 5b. 0x0823 (0xA5, S35 3.5K 3:2 4672x3114 -> 3456x2304, NTSC 60p & PAL 50p) end-to-end check
     req823 = bytes(uc.mem_read(get(cat + 16) + 32 * 348, 348))
+    assert struct.unpack_from('<I', req823, 0x00)[0] == 2  # 3:2 sensor readout aspect (LDC/RC)
     assert struct.unpack_from('<I', req823, 0x20)[0] == 0x823
     assert struct.unpack_from('<H', req823, 0x4C)[0] == 188
     assert struct.unpack_from('<H', req823, 0x50)[0] == 4672
@@ -956,12 +1130,188 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
                 assert d[3 + k] == len(logical)
                 assert bytes(uc.mem_read(d[1 + k], len(dma))) == dma
 
-    # 8. Pixel Mapping clear invalidates all 6 slots (0x0882 + 0x0822 + 0x0823)
-    ddx58k_va = st + 47800 - 88 - 304
+    # 8. Pixel Mapping clear invalidates all 8 slots (0x0882 + 0x0822 + 0x0823 + 0x5220)
+    ddx58k_va = st + 49256 - 88 - 400
     uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
     uc.reg_write(arm.UC_ARM_REG_LR, 0x207F001)
     uc.emu_start(0x7DA8B3, 0x7DA8B6, count=100000)
     assert all(get(ddx58k_va + 16 + s * 48) == 3 for s in (2, 3, 4, 5))
+
+    # 9. 0x5220 (0xAC, 3200x1792 2x2 100p HFR) full pipeline: select, SplitEE, ZAF/IPL0_2, HFR prepare & filter
+    put(owner + 4, 0)
+    assert call_fn(uc, syms['k60_stream_clear'], owner) == 0
+    cur_mode[0], cur_wh[0] = 0x5220, 0x07000C80
+    publish(0xAC, 6)
+    # Must reject if rate != 5
+    put(B + 0x1198, 0)
+    assert call_fn(uc, syms['k60_stream_select'], *select_args) == 0x1234
+    # Must accept when rate == 5 (100p): routes directly to sub_4331C4 (hfr_38=1, plan class 4, meta=4)
+    put(B + 0x1198, 5)
+    put(st + 0x3C, 0)
+    call_fn(uc, syms['k60_stream_select'], *select_args)
+    assert get(MODE_PLAN) == 0x5220
+    assert get(MODE_PLAN + 0x0C) == 4, get(MODE_PLAN + 0x0C)  # stock 100p 4-way ISP metadata
+    assert get(MODE_PLAN + 0x38) == 1, get(MODE_PLAN + 0x38)  # sub_4331C4 HFR flag
+    assert uc.mem_read(MODE_PLAN + 0x10, 1)[0] == 4           # sub_4331C4 plan class 4
+    assert call_fn(uc, syms['k60_profile_plan_wh'], MODE_PLAN) == 0x07000C80
+    assert call_fn(uc, syms['k60_calcrc_aspect'], MODE_PLAN) == 0  # native 16:9, NOT 3:2 OG
+    req5220 = bytes(uc.mem_read(get(cat + 16) + 33 * 348, 348))
+    assert struct.unpack_from('<I', req5220, 0x00)[0] == 0  # 16:9 sensor readout aspect (LDC/RC)
+    assert struct.unpack_from('<I', req5220, 0x20)[0] == 0x5220
+    assert struct.unpack_from('<H', req5220, 0x50)[0] == 3200
+    assert struct.unpack_from('<H', req5220, 0x62)[0] == 1792
+    assert struct.unpack_from('<I', req5220, 0xC0)[0] == 0x03E80002, hex(struct.unpack_from('<I', req5220, 0xC0)[0])
+    assert struct.unpack_from('<I', req5220, 0x124)[0] == 0x03E80002, hex(struct.unpack_from('<I', req5220, 0x124)[0])
+    assert struct.unpack_from('<H', req5220, 0xE4)[0] == 2560
+    assert call_fn(uc, syms['k58_stage_bytes'], 0, 33) == 0
+    uc.mem_write(source, bytes(uc.mem_read(MODE_PLAN, 0xF0)))
+    uc.mem_write(source + 0xF0, req5220)
+    put(ctx + 0x77C, 1)
+    put(ctx + 0xB2C, 0x07000C80)
+    assert call_fn(uc, syms['k60_rc_prepare_target'], C) == 1
+    # Pre-poison HFR subframe-0 Q (0x011CF578) and channels (0x011CF838) to verify seeding
+    uc.mem_write(0x011CF578, b'\xDE' * 80)
+    uc.mem_write(0x011CF838, b'\xAD' * 128)
+    assert call_fn(uc, syms['k60_rc_prepare_bound'], C, ctx + 0xAE4) == 0
+    assert bytes(uc.mem_read(0x011CF578, 80)) == bytes(uc.mem_read(ctx + 0xAE4, 80))
+    # Idle Pin 3 (ctx+0xC10) must be temporarily overridden to 1920x1080 during 0x446D7C and restored after
+    uc.mem_write(ctx + 0xC10, struct.pack('<3I', 0, 0, 0))
+    put(0x1451710 + 12, 0)
+    assert call_fn(uc, syms['k60_preflight_channels'], C, ctx + 0xB34) == 0
+    assert struct.unpack('<3I', uc.mem_read(ctx + 0xC10, 12)) == (0, 0, 0)
+    assert bytes(uc.mem_read(0x011CF838, 128)) == bytes(uc.mem_read(ctx + 0xB34, 128))
+    assert get(0x011CF838 + 100) == 4, get(0x011CF838 + 100)
+    # Simulate HFR v5+55==1 -> o+0x1226=1 and 0x11DE518 HFR bundle copy
+    uc.mem_write(0x11DE518, bytes(uc.mem_read(C, 196)))
+    uc.mem_write(owner + 0x1226, b'\x01')
+    assert call_fn(uc, syms['k60_stream_prepare'], owner, 0) == owner + 0x460
+    assert get(st + 16) == 0, hex(get(st + 16))
+    # Verify Pin 0 and Pin 3 (both 729, comp=2) route to unit 1274 while Pin 1/2 stay 661
+    assert [get(owner + 376 + 112 * k) for k in range(4)] == [1274, 661, 661, 1274], [
+        get(owner + 376 + 112 * k) for k in range(4)
+    ]
+    g0_100 = struct.unpack('<4H', uc.mem_read(cfg0 + 0xA24, 8))
+    g1_100 = struct.unpack('<4H', uc.mem_read(cfg1 + 0xA24, 8))
+    assert g0_100 == (0, 0, 1600, 1792) and g1_100 == (1600, 0, 1600, 1792), (g0_100, g1_100)
+    ipl0_5220_ptr = call_fn(uc, syms['k822_ipl0_2_ptr'], 0x5220)
+    assert get(ipl0_5220_ptr) == 0x010C0101, hex(get(ipl0_5220_ptr))
+    uc.mem_write(param_va, struct.pack('<3I', 0x5220, 0, 0))
+    zaf5220_ptr = call_fn(uc, 0x255FE4, param_va)
+    assert zaf5220_ptr != 0 and zaf5220_ptr != 0xC14030
+    assert get(zaf5220_ptr + 0x34) == (11 | (0x0DC0 << 16))
+    assert get(zaf5220_ptr + 0xB4) == 1792 + 75 + 102
+    assert get(zaf5220_ptr + 0x13C) == 1980
+    assert call_fn(uc, 0x2474F0, param_va, config_va) == 1
+    # Verify native HFR classification & divisor helpers on 0x5220
+    assert call_fn(uc, 0xA1E8D8, 0x5220) == 1  # cp_ClassifyModeForPreparation -> 2x HFR!
+    assert call_fn(uc, 0x8993C4, 0x5220) == 0  # cp_ModeCode_ClassifyPlanByte4 -> Full Frame!
+
+    # Verify k58_seamless_group_bridge (ImagerCtrl vtable+0xFC @ 0xC9831C):
+    # custom modes 30..33 must NEVER report seamless-compatible (0) with any other mode,
+    # while stock 0..29 preserve exact ROM 0xFB401C group equality.
+    vt_fc = get(0xC9831C) & ~1
+    assert vt_fc == (syms['k58_seamless_group_bridge'] & ~1), hex(vt_fc)
+    idx_a, idx_b = 0x206f800, 0x206f804
+    for a, b, want in (
+        (31, 33, 1), (33, 31, 1),  # 0x0822 <-> 0x5220 (was OOB 0==0 freeze!)
+        (0, 31, 1), (31, 0, 1),    # 0x5000 <-> 0x0822 (was OOB 0==0 hang!)
+        (0, 33, 1), (33, 0, 1),    # 0x5000 <-> 0x5220
+        (30, 33, 1), (32, 33, 1), (5, 33, 1),
+        (30, 30, 0), (31, 31, 0), (32, 32, 0), (33, 33, 0),
+        (0, 1, 0), (9, 10, 0), (23, 24, 0), (5, 9, 1), (0, 5, 1),
+    ):
+        uc.mem_write(idx_a, bytes([a]))
+        uc.mem_write(idx_b, bytes([b]))
+        got_s = call_fn(uc, vt_fc, 0x12ba16c, idx_a, idx_b)
+        assert got_s == want, (a, b, got_s, want)
+    # Verify k60_metadata_filter accepts sub_4331C4 caller 0x4341AD for 0x5220 (meta=4, isp=4)
+    assert call_fn(uc, syms['k60_metadata_filter'], owner, 0x4341AD, 2, 0) == 1
+    assert call_fn(uc, syms['k60_metadata_filter'], owner, 0x43A735, 2, 0) == 1
+    assert call_fn(uc, syms['k60_metadata_filter'], owner, 0x123457, 2, 0) == 0
+    if meta.get('pin_trace'):
+        assert trace_allocations == [st]
+        verify_pin_trace(uc, st, owner, syms)
+    # Must reject stale 2-way ISP (meta=3 or isp_ways=2) on 0x5220
+    put(owner + 0x1208, 2)
+    assert call_fn(uc, syms['k60_metadata_filter'], owner, 0x4341AD, 2, 0) == 0
+    put(owner + 0x1208, 4)
+
+    # 10. cp_IMX710_IsModeSupported (0x89B4CC) MUST hide private catalog indices 30..33
+    #     (0x0882/0x0822/0x0823/0x5220) from native callers while keeping stock 0..29 intact.
+    for stock_mode in (0x5002, 0x0880, 0x0821, 0x0AE0):
+        assert call_fn(uc, 0x89B4CC, controller, stock_mode) == 1, hex(stock_mode)
+    for priv_mode in (0x0882, 0x0822, 0x0823, 0x5220, 0x9999):
+        assert call_fn(uc, 0x89B4CC, controller, priv_mode) == 0, hex(priv_mode)
+
+    # 11. WBI warm resume & S35->0x5220 transition guards in qualified_ctx/k60_stream_select:
+    #     (a) WBI resume: CP restores (size=3, rate=5) before AP sends 0x4000 (0xAC), so
+    #         desired==snapshot==0; must still select bound 0x5220 instead of falling into 0x0AE0.
+    put(owner + 4, 0)
+    assert call_fn(uc, syms['k60_stream_clear'], owner) == 0
+    put(syms['k60_full_format_desired'], 0)
+    put(syms['k60_full_format_snapshot'], 0)
+    put(B + 0x19F4, 7 << 18)
+    put(B + 0x11A4, 3)
+    put(B + 0x1198, 5)
+    put(B + 0x254, 0)
+    put(B + 0x2554, 0)
+    put(B + 0x1214, 0)
+    put(MODE_PLAN, 0)
+    call_fn(uc, syms['k60_stream_select'], *select_args)
+    assert get(MODE_PLAN) == 0x5220, hex(get(MODE_PLAN))
+    assert get(MODE_PLAN + 0x44) == syms['k60_stream_prepare'], hex(get(MODE_PLAN + 0x44))
+    assert call_fn(uc, syms['k60_profile_plan_wh'], MODE_PLAN) == 0x07000C80
+    #     (b) 0x0821 (S35) -> 0x5220 transition: bp[0x254]=1, bp[0x2554]=2, variant=1 before 0x71 clears S35
+    put(B + 0x254, 1)
+    put(B + 0x2554, 2)
+    put(MODE_PLAN, 0)
+    s35_select_args = (C, 11, 22, 0, 0, 1, 0, 0, 0, 0, MODE_PLAN)
+    call_fn(uc, syms['k60_stream_select'], *s35_select_args)
+    assert get(MODE_PLAN) == 0x5220, hex(get(MODE_PLAN))
+    assert get(MODE_PLAN + 0x44) == syms['k60_stream_prepare'], hex(get(MODE_PLAN + 0x44))
+    #     (c) Negative guards: FHD 100p (size=1), S&Q (B+0x1214=1), Still (kind=1), 4K 50p (rate=0)
+    #         must ALL fall through natively (0x1234) when desired==snapshot==0.
+    put(B + 0x254, 0)
+    put(B + 0x2554, 0)
+    for k_val, sz_val, rt_val, sq_val in (
+        (7, 1, 5, 0),  # native FHD 100p
+        (7, 3, 5, 1),  # S&Q
+        (1, 3, 5, 0),  # Still LV
+        (7, 3, 0, 0),  # native 4K 50p
+    ):
+        put(B + 0x19F4, k_val << 18)
+        put(B + 0x11A4, sz_val)
+        put(B + 0x1198, rt_val)
+        put(B + 0x1214, sq_val)
+        assert call_fn(uc, syms['k60_stream_select'], *select_args) == 0x1234, (k_val, sz_val, rt_val, sq_val)
+    put(B + 0x19F4, 7 << 18)
+    put(B + 0x11A4, 3)
+    put(B + 0x1198, 5)
+    put(B + 0x1214, 0)
+
+    # 12. Defensive hardening guards:
+    #     (a) k60_stream_select fail-closed (0x8000880a) when initialize() returns NULL under
+    #         concurrent init_taken==1 && stream_bound==0 (must NOT fall back into 0x42FEB5).
+    saved_bound = get(syms['k60_stream_bound'])
+    saved_taken = get(syms['k60_stream_init_taken'])
+    put(syms['k60_stream_bound'], 0)
+    put(syms['k60_stream_init_taken'], 1)
+    assert call_fn(uc, syms['k60_stream_select'], *select_args) == 0x8000880A
+    put(syms['k60_stream_bound'], saved_bound)
+    put(syms['k60_stream_init_taken'], saved_taken)
+    #     (b) k60_stream_prepare null-core bundle guard (guard |= 128) when *(0x11DE518+12)==0
+    call_fn(uc, syms['k60_stream_select'], *select_args)
+    uc.mem_write(source, bytes(uc.mem_read(MODE_PLAN, 0xF0)))
+    uc.mem_write(source + 0xF0, req5220)
+    assert call_fn(uc, syms['k60_rc_prepare_bound'], C, ctx + 0xAE4) == 0
+    assert call_fn(uc, syms['k60_preflight_channels'], C, ctx + 0xB34) == 0
+    uc.mem_write(0x11DE518, bytes(196))  # *(bundle + 12) == 0
+    uc.mem_write(owner + 0x1226, b'\x01')
+    put(st + 16, 0)
+    assert call_fn(uc, syms['k60_stream_prepare'], owner, 0) == owner + 0x460
+    assert get(st + 16) == 0x88040080, hex(get(st + 16))
+    uc.mem_write(0x11DE518, bytes(uc.mem_read(C, 196)))
+    put(st + 16, 0)
 
     return {
         'mode': '0x0822',
@@ -974,9 +1324,109 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         'sensor_823': [4672, 3114],
         'output_wh_823': '3456x2304',
         'ipl0_2_823_w0': hex(get(ipl0_823_ptr)),
+        'mode_5220': '0x5220',
+        'sensor_5220': [3200, 1792],
+        'splitee_5220': [list(g0_100), list(g1_100)],
+        'ipl0_2_5220_w0': hex(get(ipl0_5220_ptr)),
         'zpd_tidx3_rows': 31,
         'ddx_keys': [29, 30, 31, 32],
     }
+
+
+def verify_stp_picture_table(cp_dir: Path) -> dict:
+    """Execute native pbl_stp_set_func_picture (0x4B0CFC) + sub_A8D708 + sub_A8D7CA on patched ROM tables."""
+    mu, _, _, _ = load_cp_uc(cp_dir)
+    cfg_va = 0x02068000
+    reg_writers = (
+        0xA8BDA6, 0xA8BDBA, 0xA8BDCE, 0xA8BDE2,
+        0xA8BDF6, 0xA8BE0A, 0xA8BE1E, 0xA8BE32,
+    )
+    reg_idx_by_pc = {va: idx for idx, va in enumerate(reg_writers)}
+    aux_stubs = {0xA8D6B4: 0, 0xA8BB8A: 0, 0xA8D6DE: 0, 0xA8BE46: 1}
+    log_calls = []
+    reg_writes = []
+
+    def on_stp_stub(uc_i, pc, _sz, _ud):
+        if pc == 0x4B1EBC:
+            log_calls.append(uc_i.reg_read(arm.UC_ARM_REG_R2))
+            uc_i.reg_write(arm.UC_ARM_REG_R0, 0)
+            uc_i.reg_write(arm.UC_ARM_REG_PC, uc_i.reg_read(arm.UC_ARM_REG_LR))
+        elif pc in aux_stubs:
+            uc_i.reg_write(arm.UC_ARM_REG_R0, aux_stubs[pc])
+            uc_i.reg_write(arm.UC_ARM_REG_PC, uc_i.reg_read(arm.UC_ARM_REG_LR))
+        elif pc in reg_idx_by_pc:
+            reg_writes.append((
+                uc_i.reg_read(arm.UC_ARM_REG_R0),
+                reg_idx_by_pc[pc],
+                uc_i.reg_read(arm.UC_ARM_REG_R1),
+            ))
+            uc_i.reg_write(arm.UC_ARM_REG_R0, 0)
+            uc_i.reg_write(arm.UC_ARM_REG_PC, uc_i.reg_read(arm.UC_ARM_REG_LR))
+
+    mu.hook_add(UC_HOOK_CODE, on_stp_stub)
+
+    # Discover genuine (gamma, color_space) pairs for all 6 sub_A8D708-reachable r10 groups {0,1,3,4,5,6}
+    r10_pairs = {}
+    for cs in (0, 1, 3, 4):
+        for gamma in (0, 0x47, 0x53, 0x57):
+            rc = call_fn(mu, 0xA8D708, gamma, cs)
+            if rc in range(7) and rc not in r10_pairs:
+                r10_pairs[rc] = (gamma, cs)
+    assert set(r10_pairs.keys()) == {0, 1, 3, 4, 5, 6}, r10_pairs
+
+    def invoke_stp(ip_mask: int, w: int, h: int, gamma: int, cs: int):
+        log_calls.clear()
+        reg_writes.clear()
+        cfg = bytearray(0x44)
+        cfg[1] = 0       # top-tanzaku off; exercises full lookup + IP check + 8x reg writes
+        cfg[5] = 1       # r9 = 1 (progressive)
+        cfg[6] = gamma
+        cfg[7] = cs
+        struct.pack_into('<H', cfg, 8, w)
+        struct.pack_into('<H', cfg, 12, h)
+        mu.mem_write(cfg_va, bytes(cfg))
+        rc = call_fn(mu, 0x4B0CFC, ip_mask, cfg_va)
+        return rc, list(log_calls), list(reg_writes)
+
+    cases = (
+        ('0x5220', 3200, 1792, 13),
+        ('0x0822', 3840, 2560, 14),
+        ('0x0823', 3456, 2304, 15),
+        ('stock_4k', 3840, 2160, 6),
+    )
+    summary = {}
+    for label, w, h, slot_idx in cases:
+        for r10 in (0, 1, 3, 4, 5, 6):
+            gamma, cs = r10_pairs[r10]
+            entry_va = 0x0100C454 + r10 * 0x300 + slot_idx * 0x30
+            expected_words = list(struct.unpack('<8I', mu.mem_read(entry_va + 0x10, 32)))
+            for ip_mask, active_ips in ((0xF, (0, 1, 2, 3)), (0x3, (0, 1))):
+                rc, logs, writes = invoke_stp(ip_mask, w, h, gamma, cs)
+                assert rc == 0 and not logs, (label, r10, hex(ip_mask), hex(rc), logs)
+                assert len(writes) == 8 * len(active_ips), (label, r10, hex(ip_mask), len(writes))
+                for pos, ip in enumerate(active_ips):
+                    chunk = writes[pos * 8 : (pos + 1) * 8]
+                    assert [(x[0], x[1]) for x in chunk] == [(ip, i) for i in range(8)]
+                    assert [x[2] for x in chunk] == expected_words, (label, r10, ip, chunk, expected_words)
+        # Also verify r10=2 table entry via direct sub_A8D7CA hardware-word emission
+        log_calls.clear()
+        reg_writes.clear()
+        entry2_va = 0x0100C454 + 2 * 0x300 + slot_idx * 0x30
+        expected2 = list(struct.unpack('<8I', mu.mem_read(entry2_va + 0x10, 32)))
+        call_fn(mu, 0xA8D7CA, 1, slot_idx, 2, 0)
+        assert [x[2] for x in reg_writes] == expected2, (label, 2, reg_writes, expected2)
+        summary[label] = {'wh': [w, h], 'slot': slot_idx, 'r10_groups': list(range(7)), 'ip_masks': ['0x3', '0xf']}
+
+    # Negative controls: 1-IP/3-IP and unregistered resolution both rejected with -14 + log, zero writes
+    g0, c0 = r10_pairs[0]
+    for bad_mask in (0x1, 0x7):
+        rc, logs, writes = invoke_stp(bad_mask, 3200, 1792, g0, c0)
+        assert rc == 0xFFFFFFF2 and len(logs) >= 1 and not writes, (hex(bad_mask), hex(rc), logs, writes)
+    rc_unreg, logs_unreg, writes_unreg = invoke_stp(0xF, 3216, 1792, g0, c0)
+    assert rc_unreg == 0xFFFFFFF2 and len(logs_unreg) >= 1 and not writes_unreg, (hex(rc_unreg), logs_unreg, writes_unreg)
+    summary['neg_1ip_rc'] = -14
+    summary['neg_unregistered_rc'] = -14
+    return summary
 
 
 if __name__ == '__main__':

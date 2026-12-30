@@ -148,6 +148,199 @@ static void upm_sleep_inhibit_end(void) {
     }
 }
 
+/* Native Sony UPM PCIe ch0 link speed control (verified in upm.ko @ 0x23630..0x23ab8):
+ *   Queue 0x8092090C accepts 4-byte LE { uint32_t gen } (1=Gen1, 2=Gen2, 3=Gen3).
+ *   Direct queue write bypasses k_upm_mp_pcie_set_link_speed's keep_gen3 suspend lock,
+ *   so restore MUST guard g_power_off_active || g_core_shutdown || !is_movie_menu_mode().
+ *   NEVER write ext_state.pcie_gen2 (+0x8F608D8); it is owned exclusively by ap_ext_menu.c. */
+#define UPM_QID_PCIE_SPEED          0x8092090CU
+#define APPFW_EXT_STATE_PCIE_GEN2   0x8F608D8U
+#define PCIE_LINK_SPEED_PROC_PATH   "/proc/driver/pcie/0/link_speed"
+#define PCIE_BOOST_POLL_TIMEOUT_MS  350
+#define PCIE_BOOST_POLL_STEP_MS     10
+
+static volatile int g_pcie_boost_held = 0;
+static volatile int g_pcie_power_off_seen = 0; /* Latched on power-off; survives 6.0 s timeout reset */
+static uint32_t     g_pcie_orig_gen   = 0U;
+static uint32_t     g_pcie_orig_ext_gen2 = 0U;
+static uint32_t     g_pcie_rec_gen    = 0U; /* pre_boost -> active_rec telemetry for write_status() */
+static uint32_t     g_pcie_target_gen = 0U;
+static const char  *g_pcie_proc_path_override = NULL; /* NULL on camera; set only in offline tests */
+
+static uint32_t pcie_parse_single_gen_digit(const char *p) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (p[0] >= '1' && p[0] <= '3') {
+        unsigned char nxt = (unsigned char)p[1];
+        if ((nxt < '0' || nxt > '9') && nxt != '.') {
+            return (uint32_t)(p[0] - '0');
+        }
+    }
+    return 0U;
+}
+
+static uint32_t pcie_parse_link_speed_text(const char *buf) {
+    if (!buf) return 0U;
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (*p == '\0') return 0U;
+
+    /* Bare single digit ("1", "2\n", "3\r\n"); reject multi-digit or decimal strings like "2.5 GT/s". */
+    if (p[0] >= '1' && p[0] <= '3') {
+        unsigned char nxt = (unsigned char)p[1];
+        if (nxt == '\0' || nxt == ' ' || nxt == '\t' || nxt == '\r' || nxt == '\n') {
+            return (uint32_t)(p[0] - '0');
+        }
+    }
+
+    /* Key-value format ("link_speed=3 link_width=4\n") */
+    const char *ls = strstr(p, "link_speed=");
+    if (ls) {
+        return pcie_parse_single_gen_digit(ls + 11);
+    }
+
+    /* Case-insensitive "Gen<1..3>" token ("Gen2\n", "PCIe Gen 3") */
+    for (const char *q = p; q[0] && q[1] && q[2]; ++q) {
+        if ((q[0] == 'g' || q[0] == 'G') &&
+            (q[1] == 'e' || q[1] == 'E') &&
+            (q[2] == 'n' || q[2] == 'N')) {
+            if (q > p) {
+                unsigned char prev = (unsigned char)q[-1];
+                if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+                    (prev >= '0' && prev <= '9')) {
+                    continue;
+                }
+            }
+            const char *v = q + 3;
+            while (*v == ' ' || *v == '\t' || *v == '=' || *v == ':') ++v;
+            uint32_t g = pcie_parse_single_gen_digit(v);
+            if (g != 0U) return g;
+        }
+    }
+    return 0U;
+}
+
+static uint32_t pcie_read_link_speed_gen(void) {
+    const char *path = g_pcie_proc_path_override ? g_pcie_proc_path_override : PCIE_LINK_SPEED_PROC_PATH;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0U;
+    char buf[128];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1U);
+    close(fd);
+    if (n <= 0) return 0U;
+    buf[n] = '\0';
+    return pcie_parse_link_speed_text(buf);
+}
+
+static int upm_send_pcie_link_speed(uint32_t gen) {
+    if (gen < 1U || gen > 3U) return -1;
+    if (!g_api.osal_valloc || !g_api.osal_snd || !g_api.osal_free) return -2;
+    void *msg = NULL;
+    int rc = g_api.osal_valloc(UPM_QID_PCIE_SPEED, &msg, sizeof(uint32_t), 1U);
+    if (rc != 0 || !msg) return (rc != 0) ? rc : -3;
+    *(uint32_t *)msg = gen;
+    rc = g_api.osal_snd(UPM_QID_PCIE_SPEED, msg);
+    if (rc != 0) {
+        (void)g_api.osal_free(UPM_QID_PCIE_SPEED, msg);
+    }
+    return rc;
+}
+
+static uint32_t pcie_choose_restore_gen(uint32_t orig_gen, uint32_t orig_ext_gen2,
+                                        uint32_t live_pcie_gen2, uint32_t live_ext_sel) {
+    /* Live arbitration avoids 3.2K 100p async-switch TOCTOU and mid-recording mode flip staleness,
+     * while preserving native Sony Gen2 movie tiers (where ext_state.pcie_gen2 was never 1). */
+    if (live_pcie_gen2 != 0U || live_ext_sel == 7U) return 2U;
+    if (orig_gen == 2U && orig_ext_gen2 == 0U) return 2U;
+    return 1U;
+}
+
+static void pcie_link_boost_begin(uint32_t target_gen) {
+    g_pcie_orig_gen = 0U;
+    g_pcie_orig_ext_gen2 = 0U;
+    g_pcie_rec_gen = 0U;
+    g_pcie_target_gen = 0U;
+    if (target_gen < 1U || target_gen > 3U) return;
+    if (__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    __atomic_store_n(&g_pcie_power_off_seen, 0, __ATOMIC_RELEASE);
+
+    uint32_t cur = pcie_read_link_speed_gen();
+    uint32_t cur_ext_gen2 = g_appfw_base
+                                ? *(const volatile uint32_t *)(g_appfw_base + APPFW_EXT_STATE_PCIE_GEN2)
+                                : 0U;
+    g_pcie_orig_gen = cur;
+    g_pcie_orig_ext_gen2 = cur_ext_gen2;
+    g_pcie_rec_gen = cur;
+    if (cur == target_gen) return;
+
+    if (upm_send_pcie_link_speed(target_gen) != 0) return;
+
+    g_pcie_target_gen = target_gen;
+    __atomic_store_n(&g_pcie_boost_held, 1, __ATOMIC_RELEASE);
+
+    int reached = 0;
+    for (int elapsed = 0; elapsed < PCIE_BOOST_POLL_TIMEOUT_MS; elapsed += PCIE_BOOST_POLL_STEP_MS) {
+        if (__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+        struct timespec slp = { 0, (long)PCIE_BOOST_POLL_STEP_MS * 1000000L };
+        nanosleep(&slp, NULL);
+        uint32_t now = pcie_read_link_speed_gen();
+        if (now == target_gen) {
+            g_pcie_rec_gen = now;
+            reached = 1;
+            break;
+        }
+    }
+    if (!reached) {
+        g_pcie_rec_gen = pcie_read_link_speed_gen();
+        if (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+            snprintf(g_last_warn, sizeof(g_last_warn), "pcie_boost_tmo_%u_to_%u", cur, g_pcie_rec_gen);
+        }
+    }
+}
+
+static void pcie_link_boost_end(void) {
+    /* Atomically consume held state first so early guard exits never leak stale state. */
+    int was_held = __atomic_exchange_n(&g_pcie_boost_held, 0, __ATOMIC_ACQ_REL);
+    int pwr_seen = __atomic_exchange_n(&g_pcie_power_off_seen, 0, __ATOMIC_ACQ_REL);
+    uint32_t orig = g_pcie_orig_gen;
+    uint32_t orig_ext_gen2 = g_pcie_orig_ext_gen2;
+    uint32_t rec_gen = g_pcie_rec_gen;
+    uint32_t target_gen = g_pcie_target_gen;
+    g_pcie_orig_gen = 0U;
+    g_pcie_orig_ext_gen2 = 0U;
+    g_pcie_rec_gen = 0U;
+    g_pcie_target_gen = 0U;
+    if (!was_held) return;
+
+    if (pwr_seen ||
+        __atomic_load_n(&g_power_off_active, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE) ||
+        !is_movie_menu_mode()) {
+        return;
+    }
+
+    uint32_t live_pcie_gen2 = g_appfw_base
+                                  ? *(const volatile uint32_t *)(g_appfw_base + APPFW_EXT_STATE_PCIE_GEN2)
+                                  : 0U;
+    uint32_t live_ext_sel = read_active_ext_sel();
+    uint32_t restore_gen = pcie_choose_restore_gen(orig, orig_ext_gen2, live_pcie_gen2, live_ext_sel);
+    /* Only skip sending if the boost target had already settled; otherwise enqueue restore
+     * behind the in-flight boost message in UPM's FIFO queue so the final speed is restore_gen. */
+    if (target_gen != 0U && rec_gen == target_gen && pcie_read_link_speed_gen() == restore_gen) {
+        return;
+    }
+    (void)upm_send_pcie_link_speed(restore_gen);
+}
+
 /* ---------- Status, API Resolution & LED Tally ---------- */
 static int valid_cp_ddr_span(uint64_t addr, uint32_t len) {
     if (len < 64U || len > MAX_FRAME_BYTES || (len & 63U) != 0U) return 0;

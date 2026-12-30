@@ -32,7 +32,7 @@ When asked to assist with deployment (partition backup, offline component rebuil
 ## 3. Rebuild Components Offline & Package Full SD Locally from Official 6.02
 
 1. **Choose Package Header Variant**: Explain the two local build options:
-   - **Standard (`6.03`)**: Camera displays version `6.03` after update.
+   - **Standard (`6.04`)**: Camera displays version `6.04` after update.
    - **Official-Return (fixed `6.01`)**: Contains byte-identical feature components, but displays `6.01` with the stock Sony verifier restored so the user can later install unmodified Sony Ver. `6.02` via the normal SD update menu.
 2. **Proactively Ask Whether to Opt In to SSH Access (Off by Default)**:
    - Before packaging, the Agent **MUST explicitly ask the user** whether to include optional SSH access in their local full SD package:
@@ -47,14 +47,14 @@ When asked to assist with deployment (partition backup, offline component rebuil
    (Advanced users may also cross-compile `CPAPP-B.BIN`, `appFw.so`, and `libmpr.so` from [src/README_EN.md](src/README_EN.md).)
 5. **Package Full `BODYDATA.DAT` Locally (Including Mandatory `nflasha15` LUT Symlink & Verification)**: Following the pinned Erlla full-firmware build docs, start from the decoded official Ver. 6.02 plaintext image:
    - Replace `dev/nflasha8/CPAPP-B.BIN`, `dev/nflasha15/lib/appFw.so`, and `dev/nflasha15/lib/libmpr.so` (regular files);
-   - **Recommended: Bundle Video sRAW Plugin (`librawrec.so` + `librawrec_core.so`)**: Both `.so` files are 100% original open-source code (zero proprietary Sony binaries) built directly into [patch/raw-rec/](patch/raw-rec/)—`python patch/apply.py` automatically verifies their SHA-256 and copies them into `--out` (or cross-compile locally via [src/raw_rec/build_raw_rec.py](src/raw_rec/build_raw_rec.py)). Place both alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera) for out-of-the-box SSH-free `RAW Rec` and `Setup > USB` menus. Omitting them does not affect booting, all 6 extended formats, or Custom LUTs (it simply hides `RAW Rec`);
+   - **Recommended: Bundle All 4 Original Open-Source Plugins (`liba7iv_loader.so` + `librawrec.so` + `libclk.so` + `libaf.so`)**: All four `.so` files are 100% original open-source code (zero proprietary Sony binaries) built directly into [patch/plugins/](patch/plugins/)—`python patch/apply.py` automatically verifies their SHA-256 and copies them into `--out` (or cross-compile locally from `src/{plugin_loader,raw_rec,clk,af_plugin}/`). Place all four alongside `appFw.so` in `dev/nflasha15/lib/` (`/usr/lib/` on camera, **NOT `/log`**) for out-of-the-box SSH-free `RAW Rec`, Creative Look+ (`.clk`), and Custom AF Model (`.afm`) support. Omitting optional business plugins does not affect booting, all 7 extended formats, Cine EI, or Custom 3D-LUTs;
    - **Optional SSH Injection & Verification (ONLY if the user explicitly opted in)**: Use the built-in script and `patch/optional-ssh/{bootin.elf.json,libnss_ssh.so.2.json}` (user enters password interactively; zero hardcoded credentials) to patch, inject, and verify with `e2fsck -fn` plus 5-file SHA-256 readback:
      ```sh
      python tools/build_optional_ssh.py prepare --base "official-6.02" --out "xavc-optional-ssh"
      python tools/build_optional_ssh.py inject --nflasha15 "<path/to/nflasha15>" --ssh-dir "xavc-optional-ssh"
      ```
    - **Mandatory `dev/nflasha15` LUT Symlink Injection & Verification**: This `appFw.so` uses the `cert-link` storage design (preserving stock `/usr/data/lut` strings so the shared `AAA` UX layer ID remains intact). You MUST create the symlink **`data/lut -> /cert/lut`** inside `dev/nflasha15` (ext2)—for example under Linux/WSL via `debugfs -w -R "symlink data/lut /cert/lut" <nflasha15>` (removing any stale node first)—then run `e2fsck -fn <nflasha15>` and `debugfs -R "stat data/lut" <nflasha15>` to confirm a clean filesystem, inode type `symlink`, and exact target `/cert/lut`. **NEVER modify, bundle, or overwrite `dev/nflasha12` (the per-body `/cert` calibration partition)**; `appFw.so` creates `/cert/lut` and `/cert/lut/AAA` automatically on the camera's existing `/cert` partition at boot;
-   - Update `dev/nflasha5` warm-boot marker (`WBI2 → WBI3`) and `part_image.sum`, write the chosen header version (`6.03` or `6.01`), recompute header CRC, encrypt/sign into a complete `757,480,856`-byte `BODYDATA.DAT`, and verify offline decoding, partition CRCs, and the `dev/nflasha15` `data/lut -> /cert/lut` symlink inside the final package. **Never rename a BIN/SO to DAT, and do not use separate CP-only flashing.**
+   - Update `dev/nflasha5` warm-boot marker (`WBI2 → WBI3`) and `part_image.sum`, write the chosen header version (`6.04` or `6.01`), recompute header CRC, encrypt/sign into a complete `757,480,856`-byte `BODYDATA.DAT`, and verify offline decoding, partition CRCs, and the `dev/nflasha15` `data/lut -> /cert/lut` symlink inside the final package. **Never rename a BIN/SO to DAT, and do not use separate CP-only flashing.**
 
 ---
 
@@ -68,7 +68,7 @@ When asked to assist with deployment (partition backup, offline component rebuil
 3. **One-Step Flash & Cold-Boot Acceptance**:
    - Have the user copy the verified `BODYDATA.DAT` to the root of a formatted spare SD card (Slot 1) and run the camera's software update menu without interrupting power or removing the card.
    - If any error, stall, or abnormal reboot occurs, record screen state and pause immediately.
-   - After completion, instruct the user to **power off normally → disconnect all external power/USB → remove and reinsert the battery for a cold boot**. Verify the displayed version, then test on a spare card: Extended Format menu (5.8K>4K / 5.8K>HD / S35 4K 3:2 in PAL 50p, 4K Full, 3.5K OG, 3.5K HD), short record/stop, 3.5K OG / S35 4K 3:2 in-camera playback, custom LUT toggle, USB-C SSD video sRAW (if `librawrec*.so` was bundled), and desktop decoding.
+   - After completion, instruct the user to **power off normally → disconnect all external power/USB → remove and reinsert the battery for a cold boot**. Verify the displayed version, then test on a spare card: 7-profile Extended Format menu (5.8K>4K / 5.8K>HD / S35 4K 3:2 / 3.2K 100p in PAL, 4K Full, 3.5K OG, 3.5K HD), short record/stop, 3.5K OG / S35 4K 3:2 in-camera playback, Custom LUT & Cine EI toggles, Creative Look+ (`.clk`), Custom AF Models (`.afm`), USB-C SSD video sRAW (if `patch/plugins/*.so` was bundled), and desktop decoding.
    - Remind the user that the full package restores the stock Sony verifier; if built as `6.01`, returning to stock later only requires running unmodified official Sony Ver. 6.02 `BODYDATA.DAT` via the camera menu.
 
 ---

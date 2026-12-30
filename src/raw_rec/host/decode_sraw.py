@@ -584,6 +584,67 @@ def load_sraw_index(sraw_path: Path, meta: dict[str, Any]) -> tuple[list[tuple[i
     return entries, b"", False
 
 
+def default_readout_ms(meta: dict[str, Any]) -> float:
+    """Resolve rolling-shutter readout duration (ms) from SRAW mode_key & FPS.
+
+    Values match CPAPP-B.BIN ROM timing tables (sub_130198) and real-device RTMD
+    captures (0x5002 PAL=11.563 ms, 0x5220=8.961 ms, 0x0880 PAL=26.727 ms).
+    """
+    fnum = int(meta.get("fps_num", 0))
+    fden = int(meta.get("fps_den", 0))
+    fps = (float(fnum) / float(fden)) if (fnum > 0 and fden > 0) else 0.0
+    is_pal = fps > 0.0 and (abs(fps - 25.0) < 0.5 or abs(fps - 50.0) < 0.5 or abs(fps - 100.0) < 0.5)
+    is_24p = fps > 0.0 and abs(fps - 23.976) < 0.2
+    mk = int(meta.get("mode_key", 0))
+
+    if mk == 0x5002:
+        return 11.563 if is_pal else 11.551
+    if mk == 0x5220:
+        return 8.961
+    if mk in (0x0880, 0x0820):
+        return 26.727 if is_pal else 26.734
+    if mk == 0x08C0:
+        return 26.727 if is_pal else 26.797
+    if mk == 0x0821:
+        return 13.012 if is_pal else 12.996
+    if mk == 0x0882:
+        return 18.898
+    if mk == 0x0822:
+        return 16.586 if is_pal else 16.566
+    if mk == 0x0823:
+        return 15.414 if is_pal else 15.398
+    if mk == 0x0AE0:
+        return 6.504 if is_pal else 6.523
+    if mk == 0x0B20:
+        return 8.910
+    if mk == 0x0BC0:
+        return 8.910 if is_pal else 8.934
+    if mk == 0:
+        w = int(meta.get("active_w") or meta.get("width") or 0)
+        h = int(meta.get("active_h") or meta.get("height") or 0)
+        if (w, h) in ((3504, 2336), (3520, 2336)):
+            return 11.563 if is_pal else 11.551
+        if (w, h) == (3200, 1792):
+            return 8.961
+        if (w, h) in ((7008, 3942), (7040, 3960)):
+            if is_24p:
+                return 26.797
+            return 26.727 if is_pal else 26.734
+        if (w, h) == (4672, 2628):
+            return 13.012 if is_pal else 12.996
+        if (w, h) == (5760, 3240):
+            return 18.898
+        if (w, h) == (5024, 3350):
+            return 16.586 if is_pal else 16.566
+        if (w, h) == (4672, 3114):
+            return 15.414 if is_pal else 15.398
+        if (w, h) in ((2334, 1314), (2368, 1322)):
+            if fps >= 90.0:
+                return 6.504 if is_pal else 6.523
+            return 8.934 if is_24p else 8.910
+    return 0.0
+
+
 def export_gyro_gcsv(
     sraw_path: Path,
     meta: dict[str, Any],
@@ -634,10 +695,13 @@ def export_gyro_gcsv(
                     cur_t_us += float(gap - 1) * slot_dur_us
             prev_lseq = lseq
             if t0_offset_us is None:
+                # Match Sony libmpr.so ExecuteSerialize_Gyroscope (sub_19A36C):
+                #   t_sample0_rel_vsync = +vsub * ts_res_us - vidx * dt_us_nom - dly_us
+                #   => t(s) = cur_t_us + s * dt_us_nom - t0_offset_us
                 t0_offset_us = (
-                    float(vidx) * dt_us_nom + float(vsub * ts_res_us) - float(dly_us)
+                    float(vidx) * dt_us_nom - float(vsub * ts_res_us) + float(dly_us)
                     if (vidx != 0xFF and vidx < scnt)
-                    else -float(dly_us)
+                    else float(dly_us)
                 )
             time_chunks.append(cur_t_us + np.arange(scnt, dtype=np.float64) * dt_us_nom)
             cur_t_us += float(scnt) * dt_us_nom
@@ -684,8 +748,9 @@ def export_gyro_gcsv(
         f"gscale,{gscale_rads:.10f}",
         f"ascale,{ascale_g:.10f}",
     ]
-    if readout_ms > 0.0:
-        header_lines.append(f"frame_readout_time,{readout_ms:.3f}")
+    eff_readout_ms = readout_ms if readout_ms > 0.0 else (0.0 if readout_ms < 0.0 else default_readout_ms(meta))
+    if eff_readout_ms > 0.0:
+        header_lines.append(f"frame_readout_time,{eff_readout_ms:.3f}")
     header_lines.append("t,gx,gy,gz,ax,ay,az")
 
     t_l, gx_l, gy_l, gz_l = t_arr.tolist(), g_corr[:, 0].tolist(), g_corr[:, 1].tolist(), g_corr[:, 2].tolist()
@@ -1051,7 +1116,7 @@ def main() -> int:
     ap.add_argument("--hardlink-wav", action="store_true", help="Hardlink paired .WAV instead of copying")
     ap.add_argument("--no-gyro", action="store_true", help="Skip exporting Gyroflow .gcsv")
     ap.add_argument("--gyro-orientation", default="XYZ", help="Gyroflow IMU orientation string (default XYZ)")
-    ap.add_argument("--readout-ms", type=float, default=0.0, help="Optional rolling-shutter readout time (ms) for .gcsv")
+    ap.add_argument("--readout-ms", type=float, default=0.0, help="Rolling-shutter readout time (ms) for .gcsv (0=auto, >0=override, <0=omit)")
     ap.add_argument("--auto-wb", action="store_true", help="Estimate gray-world AsShotNeutral instead of camera WB (1,1,1)")
     ap.add_argument("--fps", type=float, default=0.0, help="Override CinemaDNG FPS (0 = auto from header)")
     ap.add_argument("--fmt", type=int, default=0, help="RAW format override (0=auto, 6=RDC, 13..16=linear16)")

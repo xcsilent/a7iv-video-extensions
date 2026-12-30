@@ -1,9 +1,10 @@
 /*
- * ILCE-7M4 In-Process Continuous RAW Video Recorder Core (/log/librawrec_core.so).
+ * ILCE-7M4 Monolithic In-Process Continuous RAW Video Recorder Plugin
+ * (/usr/lib/librawrec.so or /log/librawrec.so).
  *
- * Hot-reloadable core loaded by the permanent thin shell (/log/librawrec.so):
+ * Loaded once at boot by liba7iv_loader.so via a7iv_plugin_init(appfw_base, bridge):
  *   - Body MOVIE button trigger + native LCD/EVF REC frame, red dot, 0:00 timer, standby RAW badge.
- *   - Orthogonal "RAW Rec" menu (Off / Lossless Comp; optional RAW16 via --with-raw16) with speed/mode gating.
+ *   - Orthogonal "RAW Rec" menu (permanent 2 rows: Off / Lossless Comp; RAW16 code retained under #if 0).
  *   - Zero-second-copy 4 MiB-aligned circular byte ring + QD=2 O_DIRECT USB SSD (or optional internal Fsys).
  *   - SRAW v3 container with P0 (hardware VFC + camera RTC SMPTE TC + synced BWF .WAV + shared clip_uid),
  *     P1 (live exposure/lens/WB), P2 (unlimited inline 2000 Hz CP LMB 6-axis Gyro+Accel + O(1) A7M4INDX),
@@ -27,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -34,6 +36,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -43,8 +47,14 @@
 
 #include "rawrec_abi.h"
 #include "rawrec_store.h"
+#include "a7iv_plugin_abi.h"
+#include "a7iv_sony_menu.h"
 
-#define RAWREC_CORE_VERSION 47U
+#define RAWREC_PLUGIN_VERSION 3U
+#define RAWREC_MENU_PAGE      1591U
+#define RAWREC_MENU_UI_ID     1568U
+#define RAWREC_MENU_ITEM_BASE 5600U
+#define RAWREC_STR_BASE_ID    0x0200FFE0U
 
 #define CMD_PATH    "/tmp_wbshd/raw_rec_cmd"
 #define STATUS_PATH "/tmp_wbshd/raw_rec_status"
@@ -187,11 +197,18 @@ typedef struct {
 } api_t;
 
 static api_t g_api;
-static rawrec_host_ctx_t *g_host = NULL;
-static uint64_t (*g_row_objs_ptr)[16] = NULL;
+static uint64_t g_raw_page_obj[24];
+static uint64_t g_raw_row_objs[RAWREC_MENU_ROWS_MAX][16];
+static uint64_t g_ssd_page_objs[RAWREC_SSD_MENU_COUNT][24];
+static uint64_t g_ssd_en_rows[2][16];
+static uint64_t g_ssd_name_rows[1][16];
+static uint64_t g_ssd_speed_rows[1][16];
+static uint64_t g_ssd_bench_rows[2][16];
+static uint64_t (*g_row_objs_ptr)[16] = g_raw_row_objs;
 static volatile int g_core_shutdown = 0;
 static pthread_t g_watcher_tid;
 static int g_watcher_running = 0;
+static int g_plugin_started = 0;
 
 /* Interactive button/menu control state (shared between InfraInput callback & worker thread) */
 static volatile int g_raw_mode = 0;           /* 0=Off, 1=RAW6 (12bit SRAW), 2=RAW16 (16bit SRAW) */
@@ -233,12 +250,26 @@ static volatile uint32_t g_key_hist_idx    = 0U;
 static pthread_mutex_t g_ctl_mu  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_ctl_cv;
 static int             g_ctl_cv_init = 0;
+static int             g_watcher_wake_fd = -1;
 static pthread_mutex_t g_menu_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int    g_storage_busy = 0;
+
+static void rawrec_watcher_wake_locked(void) {
+    if (g_ctl_cv_init) pthread_cond_broadcast(&g_ctl_cv);
+    if (g_watcher_wake_fd >= 0) {
+        uint64_t one = 1ULL;
+        ssize_t r = write(g_watcher_wake_fd, &one, sizeof(one));
+        (void)r;
+    }
+}
 
 static int g_led_cur_on = -1;
 static uint64_t g_led_last_toggle_ns = 0ULL;
 static volatile int g_power_off_active = 0;
+
+/* Forward declarations needed by rawrec_sys.c (defined later in rawrec_cp_ctrl.c / rawrec_ui.c) */
+static int is_movie_menu_mode(void);
+static uint32_t read_active_ext_sel(void);
 
 /* ---------- Focused Submodules ---------- */
 #include "rawrec_common.c"
@@ -248,7 +279,7 @@ static volatile int g_power_off_active = 0;
 #include "rawrec_sys.c"
 
 /* Forward declarations for UI/menu/state helpers defined below */
-static void refresh_idle_state(void);
+static void refresh_idle_state(int force_cp_read);
 static int is_movie_liveview(void);
 static void rawrec_kick_ui(void);
 static int rawrec_has_ui_updater(void);
@@ -263,7 +294,7 @@ static double compute_strict_target_fps(void);
 
 /* ---------- Ping & Storage Benchmark ---------- */
 static void handle_ping(void) {
-    refresh_idle_state();
+    refresh_idle_state(1);
     raw_store_status_t st;
     store_get_status(&st);
 
@@ -285,7 +316,7 @@ static void handle_ping(void) {
                  g_key_hist_phy[(base_i + 3U) & 3U], g_key_hist_w1[(base_i + 3U) & 3U], g_key_hist_st[(base_i + 3U) & 3U]);
     }
     uint32_t mem_mb = read_mem_available_mb();
-    uint32_t gen = g_host ? g_host->reload_gen : 0U;
+    uint32_t gen = 1U;
     p1_meta_snap_t p1;
     sample_p1_meta_from_appfw(&p1, 1);
     char p1_lens_tok[68];
@@ -310,7 +341,7 @@ static void handle_ping(void) {
         " mem_mb=%u mode=0x%04x fps=%.0f need6_mbs=%.1f need16_mbs=%.1f lv=%d(%u:%u:%u:%u)"
         " key_calls=%u keys=%s p1_iso=%u(%s) p1_ss=%u/%u p1_f=%.2f p1_ev=%+.1f p1_fl=%.1f(%u/%u)"
         " p1_wb=m%u/%uK/ab%d/gm%d p1_lens=%s(%u) last_warn=%s drives_mask=0x%08x drives=%s\n",
-        RAWREC_CORE_VERSION, gen, (int)getpid(), st.backend_is_ssd ? "ssd" : "internal",
+        RAWREC_PLUGIN_VERSION, gen, (int)getpid(), st.backend_is_ssd ? "ssd" : "internal",
         g_api.get_ltm ? 1 : 0, g_api.sencore_ok, g_api.led_ok, g_api.audio_api_ok,
         g_bridge_attached, rawrec_has_ui_updater(),
         (int)g_raw_mode, (int)g_raw6_ok, (int)g_raw16_ok, RAWREC_ENABLE_RAW16, (int)g_rec_active,
@@ -343,7 +374,6 @@ static void handle_bench(const char *drive_req, int mb) {
 #include "rawrec_pipeline.c"
 #include "rawrec_capture.c"
 
-static uint32_t read_active_ext_sel(void);
 static int is_ext_mode_raw_blocked(uint32_t ext_sel);
 
 static void process_cmd_line(const char *line) {
@@ -403,7 +433,7 @@ static void process_cmd_line(const char *line) {
 #include "rawrec_ui.c"
 
 /* ---------- Idle Refresh, Background Watcher & Hot-Reload Lifecycle ---------- */
-static void refresh_idle_state(void) {
+static void refresh_idle_state(int force_cp_read) {
     if (__atomic_load_n(&g_rec_active, __ATOMIC_ACQUIRE)) return;
     resolve_apis();
     store_poll_idle();
@@ -415,7 +445,12 @@ static void refresh_idle_state(void) {
         if (__atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE) != 0) rawrec_kick_ui();
     }
 
-    if (g_api.sencore_ok && is_movie_liveview()) {
+    /* Skip cross-PCIe CP RAM DMA bounce during idle standby when RAW mode is Off
+     * (still read once at boot / on explicit ping / when RAW mode is active). */
+    int want_cp_read = force_cp_read ||
+                       (__atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE) != 0) ||
+                       (g_cached_mode_key == 0U);
+    if (want_cp_read && g_api.sencore_ok && is_movie_liveview()) {
         cp_bounce_t b;
         if (cp_bounce_open(&b) == 0) {
             unsigned char plan_buf[16];
@@ -451,24 +486,33 @@ static void refresh_idle_state(void) {
 static void *rawrec_watcher_thread(void *arg) {
     (void)arg;
     resolve_apis();
-    int is_hot_reload = (g_host && g_host->reload_gen > 1U) ? 1 : 0;
-    if (!is_hot_reload) {
-        for (int i = 0; i < 10 && !g_core_shutdown; ++i) {
-            struct timespec slp = { 0, 50000000L }; /* 50 ms */
-            nanosleep(&slp, NULL);
-        }
+    for (int i = 0; i < 10 && !g_core_shutdown; ++i) {
+        struct timespec slp = { 0, 50000000L }; /* 50 ms */
+        nanosleep(&slp, NULL);
     }
     if (g_core_shutdown) return NULL;
-    refresh_idle_state();
-    if (!is_hot_reload) {
+    refresh_idle_state(1);
+    {
         raw_store_status_t st_boot;
         store_get_status(&st_boot);
-        write_status("state=BOOTED version=%u gen=%u pid=%d backend=%s host=%d ssd_ready=%d bridge=%d ui_upd=%d led_ok=%d raw6_ok=%d raw16_ok=%d\n",
-                     RAWREC_CORE_VERSION, g_host ? g_host->reload_gen : 0U,
+        write_status("state=BOOTED version=%u gen=1 pid=%d backend=%s host=%d ssd_ready=%d bridge=%d ui_upd=%d led_ok=%d raw6_ok=%d raw16_ok=%d\n",
+                     RAWREC_PLUGIN_VERSION,
                      (int)getpid(), st_boot.backend_is_ssd ? "ssd" : "internal",
                      st_boot.host_active, st_boot.ready,
                      g_bridge_attached, rawrec_has_ui_updater(), g_api.led_ok,
                      (int)g_raw6_ok, (int)g_raw16_ok);
+    }
+
+    /* Event-driven CMD_PATH watch: zero 20 Hz timer wakeups during idle standby. */
+    int in_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int in_wd = -1;
+    if (in_fd >= 0) {
+        in_wd = inotify_add_watch(in_fd, "/tmp_wbshd",
+                                  IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+        if (in_wd < 0) {
+            close(in_fd);
+            in_fd = -1;
+        }
     }
 
     int last_raw_mode = __atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE);
@@ -477,12 +521,12 @@ static void *rawrec_watcher_thread(void *arg) {
         int cur_mode = __atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE);
         if (cur_mode != last_raw_mode) {
             last_raw_mode = cur_mode;
-            refresh_idle_state();
+            refresh_idle_state(cur_mode != 0 ? 1 : 0);
             last_refresh_ns = now_ns();
         }
 #if !RAWREC_ENABLE_INTERNAL_MEDIA
         if (__atomic_load_n(&g_ssd_toggle_pending, __ATOMIC_ACQUIRE)) {
-            refresh_idle_state();
+            refresh_idle_state(0);
             last_refresh_ns = now_ns();
         }
 #endif
@@ -520,7 +564,7 @@ static void *rawrec_watcher_thread(void *arg) {
             __atomic_store_n(&g_storage_busy, 0, __ATOMIC_RELEASE);
             if (g_ctl_cv_init) pthread_cond_broadcast(&g_ctl_cv);
             pthread_mutex_unlock(&g_ctl_mu);
-            refresh_idle_state();
+            refresh_idle_state(1);
             last_refresh_ns = now_ns();
             continue;
         }
@@ -553,81 +597,88 @@ static void *rawrec_watcher_thread(void *arg) {
 
         uint64_t t_now = now_ns();
         uint64_t refresh_int_ns = store_poll_interval_ns();
-        if (t_now - last_refresh_ns >= refresh_int_ns) {
-            refresh_idle_state();
+        int fully_idle = (refresh_int_ns == UINT64_MAX &&
+                          __atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE) == 0);
+        if (!fully_idle && refresh_int_ns != UINT64_MAX && t_now - last_refresh_ns >= refresh_int_ns) {
+            refresh_idle_state(0);
             last_refresh_ns = t_now;
+            t_now = now_ns();
         }
 
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        ts.tv_nsec += 50000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000L;
-        }
-        pthread_mutex_lock(&g_ctl_mu);
-        if (!__atomic_load_n(&g_btn_start_req, __ATOMIC_ACQUIRE) &&
-            !__atomic_load_n(&g_bench_req, __ATOMIC_ACQUIRE) &&
+        int pending = (__atomic_load_n(&g_btn_start_req, __ATOMIC_ACQUIRE) ||
+                       __atomic_load_n(&g_bench_req, __ATOMIC_ACQUIRE) ||
 #if !RAWREC_ENABLE_INTERNAL_MEDIA
-            !__atomic_load_n(&g_ssd_toggle_pending, __ATOMIC_ACQUIRE) &&
+                       __atomic_load_n(&g_ssd_toggle_pending, __ATOMIC_ACQUIRE) ||
 #endif
-            !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE) &&
-            g_ctl_cv_init) {
-            (void)pthread_cond_timedwait(&g_ctl_cv, &g_ctl_mu, &ts);
+                       __atomic_load_n(&g_raw_mode, __ATOMIC_ACQUIRE) != last_raw_mode ||
+                       __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE));
+        if (pending) continue;
+
+        if (in_wd >= 0 && g_watcher_wake_fd >= 0) {
+            int timeout_ms = -1;
+            if (!fully_idle) {
+                uint64_t eff_int_ns = (refresh_int_ns == UINT64_MAX) ? 1000000000ULL : refresh_int_ns;
+                uint64_t elapsed_ns = (t_now >= last_refresh_ns) ? (t_now - last_refresh_ns) : 0ULL;
+                uint64_t rem_ns = (eff_int_ns > elapsed_ns) ? (eff_int_ns - elapsed_ns) : 0ULL;
+                timeout_ms = (int)(rem_ns / 1000000ULL);
+                if (timeout_ms < 50) timeout_ms = 50;
+                if (timeout_ms > 5000) timeout_ms = 5000;
+            }
+            struct pollfd pfds[2];
+            pfds[0].fd = in_fd;
+            pfds[0].events = POLLIN;
+            pfds[0].revents = 0;
+            pfds[1].fd = g_watcher_wake_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            int prc = poll(pfds, 2, timeout_ms);
+            if (prc > 0) {
+                if (pfds[0].revents & POLLIN) {
+                    char ibuf[512] __attribute__((aligned(__alignof__(struct inotify_event))));
+                    while (read(in_fd, ibuf, sizeof(ibuf)) > 0) {}
+                }
+                if (pfds[1].revents & POLLIN) {
+                    uint64_t v = 0ULL;
+                    while (read(g_watcher_wake_fd, &v, sizeof(v)) > 0) {}
+                }
+            }
+        } else {
+            pthread_mutex_lock(&g_ctl_mu);
+            if (!__atomic_load_n(&g_btn_start_req, __ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&g_bench_req, __ATOMIC_ACQUIRE) &&
+#if !RAWREC_ENABLE_INTERNAL_MEDIA
+                !__atomic_load_n(&g_ssd_toggle_pending, __ATOMIC_ACQUIRE) &&
+#endif
+                !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE) &&
+                g_ctl_cv_init) {
+                if (fully_idle) {
+                    (void)pthread_cond_wait(&g_ctl_cv, &g_ctl_mu);
+                } else {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    ts.tv_nsec += 50000000L;
+                    if (ts.tv_nsec >= 1000000000L) {
+                        ts.tv_sec += 1;
+                        ts.tv_nsec -= 1000000000L;
+                    }
+                    (void)pthread_cond_timedwait(&g_ctl_cv, &g_ctl_mu, &ts);
+                }
+            }
+            pthread_mutex_unlock(&g_ctl_mu);
         }
-        pthread_mutex_unlock(&g_ctl_mu);
     }
+    if (in_fd >= 0) close(in_fd);
     return NULL;
-}
-
-static int core_is_rec_active(void) {
-    return (__atomic_load_n(&g_rec_active, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&g_btn_start_req, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&g_bench_req, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&g_storage_busy, __ATOMIC_ACQUIRE)) ? 1 : 0;
-}
-
-static void core_shutdown(void) {
-    pthread_mutex_lock(&g_ctl_mu);
-    __atomic_store_n(&g_core_shutdown, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_btn_start_req, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_bench_req, 0, __ATOMIC_RELEASE);
-    if (g_ctl_cv_init) pthread_cond_broadcast(&g_ctl_cv);
-    pthread_mutex_unlock(&g_ctl_mu);
-
-    if (g_watcher_running) {
-        pthread_join(g_watcher_tid, NULL);
-        g_watcher_running = 0;
-    }
-    upm_sleep_inhibit_end();
-
-    if (g_host) {
-        g_host->raw_mode = g_raw_mode;
-        g_host->cached_mode_key  = g_cached_mode_key;
-        g_host->cached_cap_bytes = g_cached_cap_bytes;
-        store_save_host_state(g_host);
-    }
-    store_shutdown();
-
-    if (g_ctl_cv_init) {
-        pthread_cond_destroy(&g_ctl_cv);
-        g_ctl_cv_init = 0;
-    }
-
-    if (g_api.dl_sencore) { dlclose(g_api.dl_sencore); g_api.dl_sencore = NULL; }
-    if (g_api.dl_mpr)     { dlclose(g_api.dl_mpr);     g_api.dl_mpr = NULL; }
-    if (g_api.dl_df)      { dlclose(g_api.dl_df);      g_api.dl_df = NULL; }
-    if (g_api.dl_osal)    { dlclose(g_api.dl_osal);    g_api.dl_osal = NULL; }
 }
 
 static void rawrec_on_power_off(void) {
     pthread_mutex_lock(&g_ctl_mu);
     __atomic_store_n(&g_power_off_active, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pcie_power_off_seen, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_btn_start_req, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_bench_req, 0, __ATOMIC_RELEASE);
-    if (g_ctl_cv_init) pthread_cond_broadcast(&g_ctl_cv);
+    rawrec_watcher_wake_locked();
 
     /* Wait up to 6.0 s monotonic for active recording or benchmark exFAT/PrFILE2 close to finish cleanly */
     struct timespec dl;
@@ -667,48 +718,160 @@ static void rawrec_on_power_off(void) {
 #endif
 }
 
-static const rawrec_core_ops_t g_core_ops = {
-    .abi_version      = RAWREC_ABI_VERSION,
-    .core_version     = RAWREC_CORE_VERSION,
-    .is_rec_active    = core_is_rec_active,
-    .shutdown         = core_shutdown,
-    .on_key           = rawrec_on_key_event,
-    .on_layout        = rawrec_on_layout,
-    .on_set_str       = rawrec_on_set_str,
-    .on_rec_state     = rawrec_on_rec_state,
-    .on_rec_dot       = rawrec_on_rec_dot,
-    .on_rec_time      = rawrec_on_rec_time,
-    .on_rec_frame_lcd = rawrec_on_rec_frame_lcd,
-    .on_rec_frame_evf = rawrec_on_rec_frame_evf,
-    .on_power_off     = rawrec_on_power_off,
-    .menu_available   = raw_menu_available,
-    .menu_get         = raw_menu_get,
-    .menu_stage       = raw_menu_stage,
-    .menu_confirm     = raw_menu_confirm,
-    .menu_screen_749  = raw_menu_screen_749,
-    .menu_restr       = raw_menu_restr,
-    .ssd_en_get       = ssd_en_menu_get,
-    .ssd_en_confirm   = ssd_en_menu_confirm,
-    .ssd_en_restr     = ssd_en_menu_restr,
-    .ssd_ro_restr     = ssd_ro_menu_restr,
-    .ssd_bench_confirm = ssd_bench_menu_confirm,
-    .ssd_bench_restr  = ssd_bench_menu_restr,
-};
+/* ---------- Direct Sony 7-Map Registration & RawPluginBridge Attachment ---------- */
+static uint32_t rawrec_ssd_always_avail(void) { return 1U; }
+static uint32_t rawrec_ssd_zero_get(void) { return 0U; }
+static void rawrec_ssd_noop_stage(uint32_t v) { (void)v; }
+static void rawrec_ssd_noop_confirm(uint32_t item) { (void)item; }
+
+static uint64_t rawrec_on_leaf_caution(const void *leaf) {
+    if (leaf == (const void *)g_raw_page_obj) return 1ULL;
+    for (uint32_t i = 0U; i < RAWREC_SSD_MENU_COUNT; ++i) {
+        if (leaf == (const void *)g_ssd_page_objs[i]) return 1ULL;
+    }
+    return 0ULL;
+}
+
+static void rawrec_init_ssd_page_base(uint64_t dst[24], const uint64_t *page_tpl,
+                                      const uint32_t *usb_leaf_tpl, uint32_t title_str_id,
+                                      uint64_t (*rows_ptr)[16], uint32_t row_count,
+                                      uint64_t get_fn, uint64_t confirm_fn,
+                                      uint64_t screen_fn, uint64_t restr_fn) {
+    for (uint32_t i = 0U; i < 24U; ++i) dst[i] = page_tpl[i];
+    uint32_t *p = (uint32_t *)dst;
+    /* Copy exact Still/Movie/S&Q/Auto visibility bitmap from stock USB Connection Mode (leaf_1113) */
+    for (uint32_t i = 10U; i <= 20U; ++i) p[i] = usb_leaf_tpl[i];
+    p[0]  = title_str_id;
+    p[3]  = 0xFFFFFFFFU;
+    p[6]  = 0x02FF0004U;
+    p[7]  = 0x02FF0005U;
+    p[8]  = 0x000004CFU; /* 1231: uses screen_fn (749) when non-NULL, else silent non-clickable */
+    p[21] = row_count;
+    p[24] = 0xFFFFFFFFU;
+    p[25] = 0x3B98U;
+    p[26] = 0x4E21U;
+    p[46] = 0x00004E21U;
+    dst[11] = (uint64_t)(uintptr_t)rows_ptr;
+    dst[14] = (uint64_t)(uintptr_t)rawrec_ssd_always_avail;
+    dst[15] = get_fn;
+    dst[16] = (uint64_t)(uintptr_t)rawrec_ssd_noop_stage;
+    dst[17] = confirm_fn;
+    ((unsigned char *)p)[144] = 0U;
+    dst[19] = screen_fn;
+    dst[20] = 0ULL;
+    dst[21] = restr_fn;
+    dst[22] = 0ULL;
+}
+
+static void rawrec_attach_appfw_bridge(uintptr_t base, a7m4_raw_plugin_bridge_t *bridge) {
+    const uint64_t *page_tpl     = (const uint64_t *)(base + A7IV_SONY_PAGE_TPL_VA);
+    const uint64_t *row_tpl      = (const uint64_t *)(base + A7IV_SONY_ROW_TPL_XAVC_VA);
+    const uint32_t *usb_leaf_tpl = (const uint32_t *)(base + 0x59112E8U); /* stock leaf_1113 */
+
+    /* 1. Register Movie-mode RAW Rec menu (1591/1568, permanent 2 rows: Off / RAW6;
+     *    RAW16 code preserved under #if RAWREC_ENABLE_RAW16 for quick future re-enable). */
+    for (uint32_t i = 0U; i < 24U; ++i) g_raw_page_obj[i] = page_tpl[i];
+    for (uint32_t n = 0U; n < RAWREC_MENU_ROWS; ++n) {
+        a7iv_menu_init_row_clean(g_raw_row_objs[n], row_tpl,
+                                 RAWREC_MENU_ITEM_BASE + n, RAWREC_STR_BASE_ID + 1U + n, n,
+                                 1U, (n == 0U) ? RAW_RESTR_ENABLED : RAW_RESTR_DISABLED,
+                                 A7IV_ROW_CLEAR_ICONS_PRMID);
+    }
+    uint32_t *p = (uint32_t *)g_raw_page_obj;
+    p[0]  = RAWREC_STR_BASE_ID;
+    p[3]  = 0xFFFFFFFFU;
+    p[6]  = 0x02FF0004U;
+    p[7]  = 0x02FF0005U;
+    p[21] = RAWREC_MENU_ROWS;
+    p[24] = 0xFFFFFFFFU;
+    p[25] = 0x3B98U;
+    p[26] = 0x4E21U;
+    g_raw_page_obj[11] = (uint64_t)(uintptr_t)g_raw_row_objs;
+    g_raw_page_obj[14] = (uint64_t)(uintptr_t)raw_menu_available;
+    g_raw_page_obj[15] = (uint64_t)(uintptr_t)raw_menu_get;
+    g_raw_page_obj[16] = (uint64_t)(uintptr_t)raw_menu_stage;
+    g_raw_page_obj[17] = (uint64_t)(uintptr_t)raw_menu_confirm;
+    ((unsigned char *)p)[144] = 0U;
+    g_raw_page_obj[19] = (uint64_t)(uintptr_t)raw_menu_screen_749;
+    g_raw_page_obj[20] = 0ULL;
+    g_raw_page_obj[21] = (uint64_t)(uintptr_t)raw_menu_restr;
+    g_raw_page_obj[22] = 0ULL;
+    (void)a7iv_menu_register_leaf_7maps(base, RAWREC_MENU_PAGE, RAWREC_MENU_UI_ID,
+                                        g_raw_page_obj, g_raw_row_objs, RAWREC_MENU_ROWS);
+
+    /* 2. Register Setup > USB 4 SSD menu items (1592..1595 / 1569..1572) */
+    a7iv_menu_init_row_clean(g_ssd_en_rows[0], row_tpl, RAWREC_SSD_ITEM_EN_OFF, RAWREC_SSD_STR_BASE + 4U, 0U, 1U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    a7iv_menu_init_row_clean(g_ssd_en_rows[1], row_tpl, RAWREC_SSD_ITEM_EN_ON,  RAWREC_SSD_STR_BASE + 5U, 1U, 1U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    rawrec_init_ssd_page_base(g_ssd_page_objs[0], page_tpl, usb_leaf_tpl, RAWREC_SSD_STR_BASE + 0U,
+                              g_ssd_en_rows, 2U,
+                              (uint64_t)(uintptr_t)ssd_en_menu_get,
+                              (uint64_t)(uintptr_t)ssd_en_menu_confirm,
+                              (uint64_t)(uintptr_t)raw_menu_screen_749,
+                              (uint64_t)(uintptr_t)ssd_en_menu_restr);
+    (void)a7iv_menu_register_leaf_7maps(base, RAWREC_SSD_PAGE_EN, RAWREC_SSD_UI_EN,
+                                        g_ssd_page_objs[0], g_ssd_en_rows, 2U);
+
+    a7iv_menu_init_row_clean(g_ssd_name_rows[0], row_tpl, RAWREC_SSD_ITEM_NAME, RAWREC_SSD_STR_BASE + 6U, 0U, 1U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    rawrec_init_ssd_page_base(g_ssd_page_objs[1], page_tpl, usb_leaf_tpl, RAWREC_SSD_STR_BASE + 1U,
+                              g_ssd_name_rows, 1U,
+                              (uint64_t)(uintptr_t)rawrec_ssd_zero_get,
+                              (uint64_t)(uintptr_t)rawrec_ssd_noop_confirm,
+                              0ULL,
+                              (uint64_t)(uintptr_t)ssd_ro_menu_restr);
+    (void)a7iv_menu_register_leaf_7maps(base, RAWREC_SSD_PAGE_NAME, RAWREC_SSD_UI_NAME,
+                                        g_ssd_page_objs[1], g_ssd_name_rows, 1U);
+
+    a7iv_menu_init_row_clean(g_ssd_speed_rows[0], row_tpl, RAWREC_SSD_ITEM_SPEED, RAWREC_SSD_STR_BASE + 7U, 0U, 1U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    rawrec_init_ssd_page_base(g_ssd_page_objs[2], page_tpl, usb_leaf_tpl, RAWREC_SSD_STR_BASE + 2U,
+                              g_ssd_speed_rows, 1U,
+                              (uint64_t)(uintptr_t)rawrec_ssd_zero_get,
+                              (uint64_t)(uintptr_t)rawrec_ssd_noop_confirm,
+                              0ULL,
+                              (uint64_t)(uintptr_t)ssd_ro_menu_restr);
+    (void)a7iv_menu_register_leaf_7maps(base, RAWREC_SSD_PAGE_SPEED, RAWREC_SSD_UI_SPEED,
+                                        g_ssd_page_objs[2], g_ssd_speed_rows, 1U);
+
+    a7iv_menu_init_row_clean(g_ssd_bench_rows[0], row_tpl, RAWREC_SSD_ITEM_BENCH_ST, RAWREC_SSD_STR_BASE + 8U, 0U, 0U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    a7iv_menu_init_row_clean(g_ssd_bench_rows[1], row_tpl, RAWREC_SSD_ITEM_BENCH_GO, RAWREC_SSD_STR_BASE + 9U, 1U, 1U, RAW_RESTR_ENABLED, A7IV_ROW_CLEAR_ICONS_PRMID);
+    rawrec_init_ssd_page_base(g_ssd_page_objs[3], page_tpl, usb_leaf_tpl, RAWREC_SSD_STR_BASE + 3U,
+                              g_ssd_bench_rows, 2U,
+                              (uint64_t)(uintptr_t)rawrec_ssd_zero_get,
+                              (uint64_t)(uintptr_t)ssd_bench_menu_confirm,
+                              (uint64_t)(uintptr_t)raw_menu_screen_749,
+                              (uint64_t)(uintptr_t)ssd_bench_menu_restr);
+    (void)a7iv_menu_register_leaf_7maps(base, RAWREC_SSD_PAGE_BENCH, RAWREC_SSD_UI_BENCH,
+                                        g_ssd_page_objs[3], g_ssd_bench_rows, 2U);
+
+    /* 3. Direct-wire RawPluginBridge slots (zero Dekker/shell indirection) */
+    bridge->on_set_str       = rawrec_on_set_str;
+    bridge->on_layout        = rawrec_on_layout;
+    bridge->on_key           = rawrec_on_key_event;
+    bridge->on_rec_state     = (void (*)(void *, void *, void *, void *, void *))rawrec_on_rec_state;
+    bridge->on_rec_dot       = (void (*)(void *, void *, void *, void *, void *))rawrec_on_rec_dot;
+    bridge->on_rec_time      = (void (*)(void *, void *, void *, void *, void *))rawrec_on_rec_time;
+    bridge->on_rec_frame_lcd = (void (*)(void *, void *))rawrec_on_rec_frame_lcd;
+    bridge->on_rec_frame_evf = (void (*)(void *, void *))rawrec_on_rec_frame_evf;
+    bridge->on_power_off     = rawrec_on_power_off;
+    bridge->usb_ssd_locked   = 0U;
+    bridge->on_leaf_caution  = rawrec_on_leaf_caution;
+    __sync_synchronize();
+    bridge->magic = A7M4_AP_RAW_BRIDGE_MAGIC;
+    g_bridge_attached = 1;
+}
 
 __attribute__((visibility("default")))
-const rawrec_core_ops_t *rawrec_core_init(rawrec_host_ctx_t *host) {
-    if (!host || host->abi_version != RAWREC_ABI_VERSION) return NULL;
-    g_host = host;
-    g_appfw_base = host->appfw_base;
-    g_bridge_attached = host->bridge_attached;
-    g_row_objs_ptr = host->raw_row_objs;
-    g_raw_mode = host->raw_mode;
-#if !RAWREC_ENABLE_RAW16
-    if (g_raw_mode > 1) g_raw_mode = 0;
-#endif
-    g_cached_mode_key  = host->cached_mode_key;
-    g_cached_cap_bytes = host->cached_cap_bytes;
-    store_load_host_state(host);
+int a7iv_plugin_init(uintptr_t appfw_base, void *bridge_ptr) {
+    if (g_plugin_started) return 0;
+    if (!appfw_base || !bridge_ptr) return -1;
+    if (*(const volatile uint32_t *)(appfw_base + A7M4_AP_EXT_STATE_OFFSET) != 1U) return -1;
+    g_plugin_started = 1;
+
+    g_appfw_base = appfw_base;
+    g_row_objs_ptr = g_raw_row_objs;
+    g_raw_mode = 0;
+
+    rawrec_attach_appfw_bridge(appfw_base, (a7m4_raw_plugin_bridge_t *)bridge_ptr);
+    store_init_state();
     {
         raw_store_status_t st_init;
         store_get_status(&st_init);
@@ -728,9 +891,16 @@ const rawrec_core_ops_t *rawrec_core_init(rawrec_host_ctx_t *host) {
         }
         pthread_condattr_destroy(&cattr);
     }
+    g_watcher_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     g_watcher_running = 0;
-    if (pthread_create(&g_watcher_tid, NULL, rawrec_watcher_thread, NULL) == 0) {
-        g_watcher_running = 1;
+    {
+        pthread_attr_t wattr;
+        pthread_attr_init(&wattr);
+        pthread_attr_setdetachstate(&wattr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&g_watcher_tid, &wattr, rawrec_watcher_thread, NULL) == 0) {
+            g_watcher_running = 1;
+        }
+        pthread_attr_destroy(&wattr);
     }
-    return &g_core_ops;
+    return 0;
 }

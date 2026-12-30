@@ -6,6 +6,52 @@
 
 ---
 
+## 6.04 Full Feature Source, Zero-Unclassified Diffs & Unified Plugin Loader (4 Monolithic Plugins) Sync (2026-12-30)
+
+Synced all newly developed `main`-branch feature source code, fully classified JSON patch manifests (`0` unclassified), and all 4 100%-original open-source monolithic `.so` plugins:
+
+### Major Updates
+
+1. **7th Extended Format `3.2K 100p` (`0x5220`, token `0xAC`) & Full 100p Gyro/RTMD Chain**:
+   - Uncropped full-frame `3200×1800` PAL 100p 10-bit 4:2:2 HEVC recording (`8.96 ms` readout, native `280M / 200M` Record Setting bitrate & remaining-time alignment), paired with CP `k58_lmb_100p_bridge`, `libmpr.so` `libmpr_gyro_100p` 100p gyro/RTMD muxing, and automatic per-mode readout-time lookup in `SRAW Studio` (`src/gyro.rs` / `src/bin/srawfs.rs`).
+   - Added 28 native menu/HUD/Main1 icons for all 7 extended formats plus Fn SubBelt / Screen 212 cancel-revert hardening.
+2. **Dual Base ISO `800 / 3200` Cine EI / Cine EI Quick & Third-Party Battery Unlock**:
+   - Implemented Dual Base ISO Cine EI / Cine EI Quick in `appFw.so` (`AP_LUT_EI_SLOT` / `AP_LUT_EI2_SLOT`, HAITA, Fn/HUD/Main1/custom-key unlocks) and `CPAPP-B.BIN` hardware `VFX MLUT EIGAIN` monitoring gain (zero change to recorded MP4 physical gain or dynamic range).
+   - Added 4-instruction third-party NP-FZ100 battery certification bypass (`battery-bypass`, removes nag popup and shows remaining percentage normally).
+3. **Unified AArch64 Plugin Loader & 4 Monolithic Open-Source Plugins (All `v1`, Bundled in `/usr/lib/`)**:
+   - Published [src/plugin_loader/](src/plugin_loader/), monolithic `src/raw_rec/` (replacing legacy dual-file `librawrec_core.so`), [src/clk/](src/clk/) (Creative Look+ `.clk` plugin & conversion/fitting suite), [src/af_plugin/](src/af_plugin/) (Custom AF Model `.afm` plugin & `pack_afm.py`), and [src/sa07_af/](src/sa07_af/README.md) (CXD90057 SA07 offline PyTorch trainer & exporter including `Car 2026` and `Airplane 2026`).
+   - Replaced legacy `patch/raw-rec/` with [patch/plugins/](patch/plugins/manifest.json); `python patch/apply.py` rebuilds all 3 firmware components and verifies/copies all 4 original open-source plugins in one step.
+
+### Core Components & Bundled Plugins Checksums (100% Classified, 0 Unclassified, Verified via `patch/apply.py`)
+
+| Diff Manifest | Output Component | Output SHA-256 | Diff Runs |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `0d7ef7d9c2e6805dbabef91ba4e843b43fe2fbd62d197d6025ef2aa8bfe39537` | `1753` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `216ddefe0269c8ff525517602f2a878b05adb98a00e2d29851e0eb913ac2e91e` | `1411` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `2e2532d5051336a993a6ab66f3ce7224fef78cace5a603b0fd8be138071d31f4` | `278` |
+
+| Bundled Original Open-Source Plugins (Place in `dev/nflasha15/lib/` i.e. `/usr/lib/`) | Version | Size | SHA-256 |
+| --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) | `v1` | `143,736` B | `517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so) | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so) | `v1` | `79,840` B | `232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4` |
+
+---
+
+## Launch A7 IV Color & AF Lab (GitHub Pages) & Documentation Refresh (2026-12-30)
+
+Published the pure-static **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)** web app to GitHub Pages and refreshed the bilingual repository documentation:
+
+1. **A7 IV Color & AF Lab Online Look & AF Model Library ([site/](site/README.md))**:
+   - Curates **208 Creative Look+ (`.clk`) looks** (10 author-converted official Fujifilm F-Log2 film simulations + 166 Hearts-Ace `#m4` + 32 Erlla) with **1:1 paired 17³ `S-Log3 → Rec.709` `.cube` video LUTs**, plus a 100% client-side Pyodide WebAssembly bidirectional converter (`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`) and live photo comparison slider.
+   - Publishes two custom AF subject models—**`Car 2026 · AED2 v1`** (`car_aed2_2026.afm`, `1,029,916 B`, SHA-256 `5555e8b3042ab354d1416555f139c291794d42da36579a753866ccdd459b6dd1`) and **`Airplane 2026 · AED2 v1`** (`airplane_aed2_2026.afm`, `1,029,928 B`, SHA-256 `81e492cf49b5fa42d87fb94cfbd99c242ee4af03dc5e72234037ff4143f51dc6`)—in the `AFM1 v1` container with interactive viewfinder HUD / Fn merged-menu previews and offline training metrics panels.
+   - Adds `.github/workflows/deploy-pages.yml` to automatically deploy `site/` to GitHub Pages on pushes to `main`.
+2. **Bilingual README Refresh ([README.md](README.md) / [README_EN.md](README_EN.md))**:
+   - Consolidates feature tables for 3.2K 100p, Dual Base ISO Cine EI, Creative Look+ (`.clk` v1), Custom AF Models (`.afm`), and third-party battery bypass, adds the SD / CFA card import path reference, and links directly to the live GitHub Pages site.
+
+---
+
 ## SRAW Studio v0.11 & Android USB Toolbox v0.21 (2026-12-27)
 
 Synced the latest source updates, safety hardening, and version bumps for **SRAW Studio `v0.11`** and **Android USB-C OTG Toolbox `v0.21`**:

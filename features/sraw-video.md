@@ -3,7 +3,7 @@
 简体中文 | [English](en/sraw-video.md) | [返回首页](../README.md)
 
 > [!NOTE]
-> **同步与部署方式**：`patch/appFw.so.json` 已默认启用 `RawPluginBridge`。机内 `librawrec.so` 与 `librawrec_core.so` 为 100% 原创开源代码（不含 Sony 专有二进制），已直接内置于 [patch/raw-rec/](../patch/raw-rec/)，运行 `python patch/apply.py` 会自动校验并一并输出（也可按 [src/raw_rec/build_raw_rec.py](../src/raw_rec/build_raw_rec.py) 本地交叉编译）；封装完整 SD 包时与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机 `/usr/lib/`）即可免 SSH 开箱使用。配套桌面工作站位于 **[tools/sraw_studio/](../tools/sraw_studio/README.md)**。
+> **同步与部署方式**：`patch/appFw.so.json` 已默认启用 `RawPluginBridge`。统一加载器 `liba7iv_loader.so` 与单体插件 `librawrec.so`（`v1`）均为 100% 原创开源代码（不含 Sony 专有二进制），已直接内置于 [patch/plugins/](../patch/plugins/manifest.json)，运行 `python patch/apply.py` 会自动校验并一并输出（也可按 [src/raw_rec/build_raw_rec.py](../src/raw_rec/build_raw_rec.py) 本地交叉编译）；封装完整 SD 包时与 `appFw.so` 同目录放入 `dev/nflasha15/lib/`（即相机 `/usr/lib/`）即可免 SSH 开箱使用。配套桌面工作站位于 **[tools/sraw_studio/](../tools/sraw_studio/README.md)**。
 
 **视频 sRAW（SRAW v3）** 允许 Sony α7 IV 通过机身 **USB-C 接口直连外接高速 SSD**，绕过机内 YUV/H.265 压缩链路，将传感器前端原始拜耳数据直接以开放的 **`.SRAW`（SRAW v3）** 容器录制到 SSD 的 exFAT 分区，并同步录制精确对齐的 **伴随 `.WAV` 音频**、**逐帧陀螺仪数据** 与 **逐帧拍摄 EXIF 元数据**。
 
@@ -23,7 +23,7 @@
 | 拍摄模式（源 RAW 几何） | 帧率 | `RAW6` 理论持续写入带宽 | 介质建议 |
 | --- | ---: | ---: | --- |
 | 全画幅 3.5K (`3504×2336`) | 59.94p | 约 **`490 MB/s`** | USB 3.2 Gen 2 (10 Gbps) SSD |
-| S35 4K 3:2 (`4672×3114`) | 50.00p | 约 **`727 MB/s`** | 高持续写入 USB 3.2 Gen 2 SSD |
+| S35 4K 3:2 (`5024×3350`) | 50.00p | 约 **`842 MB/s`** | 高持续写入 USB 3.2 Gen 2 SSD（缓外 ≥ 850 MB/s） |
 | S35 4K 16:9 (`4672×2628`) | 59.94p | 约 **`736 MB/s`** | 高持续写入 USB 3.2 Gen 2 SSD |
 | 全画幅 7K (`7008×3942`) | 29.97p | 约 **`828 MB/s`** | 高持续写入 USB 3.2 Gen 2 SSD（缓外 ≥ 850 MB/s） |
 | 5.8K 1.2x (`5760×3240`) | 50.00p | 约 **`933 MB/s`** | 旗舰级持续写入 USB 3.2 Gen 2 SSD |

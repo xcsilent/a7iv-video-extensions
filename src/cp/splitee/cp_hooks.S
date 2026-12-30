@@ -39,6 +39,30 @@ k60_terminal_active_bridge:
 3:  .word 0x439657
 .thumb_set active_native,0xa1b5d3
 
+/* 1b. SplitEE active binding in 100p HFR executor sub_4331C4 (0x43363C, o in r9) */
+.global k60_terminal_active_hfr_bridge
+.type k60_terminal_active_hfr_bridge,%function
+.thumb_func
+k60_terminal_active_hfr_bridge:
+    bl active_native
+    push.w {r0-r3,r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    mov r0,r9
+    bl k60_terminal_active
+    cmp r0,#0
+    bne 1f
+    pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr.w pc,2f
+1:  add sp,sp,#32
+    movs r6,#5
+    ldr.w pc,3f
+    .balign 4
+2:  .word 0x433641
+3:  .word 0x43332f
+
 /* ---------------------------------------------------------------------------
  * 2. RC preflight Q (0x44A5A0) & channels (0x44A5AE)
  * --------------------------------------------------------------------------- */
@@ -131,39 +155,87 @@ k60_stage2_family_on_stack:
 .size k60_stage2_family_on_stack,.-k60_stage2_family_on_stack
 
 /* ---------------------------------------------------------------------------
- * 4. PFR DMM pair extent sizing (0xAFF302: 0x25B480 -> 0x303600 for 0x3F0C)
+ * 4. DMM group row sizing (0xAFF302):
+ *    - PFR pair (0x3F0C): 0x25B480 -> 0x303600
+ *    - Group 0x2e (unit 1274 / ext 0x689, 0x431C..0x44E8):
+ *      22 x 3.16 MiB -> 14 x 7.00 MiB (98.00 MiB <= 102.00 MiB par=0x39)
+ *      + bump Group 0x2e mode[0] limit 1 -> 2 (up to 28 slots across 2 slabs)
+ *    - Group 0x32 (0x46DC..0x4704, par=0x3f6, 3.16 MiB ext 0x689 fallback):
+ *      skip so unit 1274 NEVER spills into a 3.16 MiB preview buffer!
  * --------------------------------------------------------------------------- */
 .section .text.pfr_dmm,"ax",%progbits
 .global k60_pfr_read_group_row
 .type k60_pfr_read_group_row,%function
 .thumb_func
 k60_pfr_read_group_row:
-    push {r4,lr}
+    push {r4,r5,r6,lr}
     mov r4,r0
-    ldr r12,=0xafc57f
-    blx r12
-    cbnz r0,2f
+    ldr r5,=0xafc57f
+    blx r5
+    cmp r0,#0
+    bne 2f
     ldr r1,=0x1472adc
     ldr r1,[r1]
     movw r2,#0x3f0c
     cmp r1,r2
+    beq 3f
+    /* Shared check for ext 0x689 (unit 1274), size 0x32A000 */
+    ldr r2,[r4,#8]
+    movw r3,#0x689
+    cmp r2,r3
     bne 2f
-    ldr r3,=1f
+    ldr r2,[r4,#12]
+    ldr r3,=0x32a000
+    cmp r2,r3
+    bne 2f
+    movw r2,#0x46f0
+    cmp r1,r2
+    beq 7f
+    movw r2,#0x4330
+    cmp r1,r2
+    blo 2f
+    beq 5f
+    movw r2,#0x4448
+    cmp r1,r2
+    bhi 2f
+    beq 4f
+    b 6f
+    /* Bump Group 0x2e (g45 @ 0x01D9C428) mode[0] instance cap: 1 -> 2 */
+5:  ldr r2,=0x01d9c428
+    ldr r3,[r2,#12]
+    cmp r3,#0x2e
+    bne 6f
+    movs r3,#2
+    strb r3,[r2,#16]
+6:  mov.w r2,#0x700000
+    str r2,[r4,#12]
+    b 2f
+4:  ldr r1,=0x1472adc
+    movw r2,#0x44d4
+    str r2,[r1]
+7:  mov r0,r4
+    movs r1,#20
+    blx r5
+    b 2f
+3:  ldr r3,=1f
     sub.w r1,r4,#20
-    movs r2,#10
-0:  ldr r12,[r1],#4
+    movs r2,#5
+0:  ldr r12,[r1]
     ldr lr,[r3],#4
     cmp r12,lr
     bne 2f
+    ldr r12,[r1,#20]
+    cmp r12,lr
+    bne 2f
+    adds r1,#4
     subs r2,#1
     bne 0b
     ldr r2,=0x303600
     str r2,[r4,#12]
     str r2,[r4,#-8]
-2:  pop {r4,pc}
+2:  pop {r4,r5,r6,pc}
 .balign 4
 1:  .word 0,7,1578,0x25b480,271
-    .word 0,7,1578,0x25b480,271
 .ltorg
 
 /* ---------------------------------------------------------------------------
@@ -202,24 +274,15 @@ k60_preview_ipl0_words:
     movw r2,#0x882
     cmp r0,r2
     beq 5f
-    movw r2,#0x822
-    subs r2,r0,r2
-    cmp r2,#1
-    bhi 6f
     push {r1,r2}
     bl k822_ipl0_2_ptr
     pop {r1,r2}
     b 7f
 5:  ldr r0,[r5,#4]
     add.w r0,r0,#0x95c
-    b 7f
-6:
-    ldr r0,1f
-7:
-    ldr pc,1f+4
+7:  ldr pc,1f
     .balign 4
-1:  .word 0xc023a4
-    .word 0x6d81ab
+1:  .word 0x6d81ab
 2:  mov r0,r5
     mov r1,r4
     pop.w {r4,r5,r7,lr}
@@ -275,13 +338,16 @@ k60_preview_ipl0_coefficients:
     cmp r0,#0
     beq 3f
     ldr r6,1f+4
-    /* Choose before restoring APSR and argument registers (per-side 1x1 desc for 0x0882 & 0x0822). */
+    /* Choose before restoring APSR and argument registers (per-side 1x1 desc for 0x0882 & 0x0822/0x0823). */
     ldr r0,[r8,#0x20]
     movw r1,#0x5002
     cmp r0,r1
+    beq 6f
+    movw r1,#0x5220
+    cmp r0,r1
     it ne
     ldrne r6,[r4,#4]
-    pop {r12,lr}
+6:  pop {r12,lr}
     msr apsr_nzcvqg,r12
     pop.w {r0-r3,r12,lr}
     ldr pc,1f+8
@@ -476,5 +542,40 @@ k60_ddx_clear_user_bridge:
     .balign 4
 1:  .word 0x7dc8ef
 .size k60_ddx_clear_user_bridge,.-k60_ddx_clear_user_bridge
+
+.global k60_ddx_find_index_bridge
+.type k60_ddx_find_index_bridge,%function
+.thumb_func
+k60_ddx_find_index_bridge:
+    /* 0x319BD8 (ImagerDefectTable::FindIndex entry): ONLY intercept custom SplitEE
+     * sides (r2 == 1 or r2 == 2). Stock single-EE 0x5002 (FHD/S&Q 100p/120p) has
+     * (r2 & 3) == 0 with optional high flags in bits [7:2] (0x04..0x80) and MUST
+     * fall through to native 0x319BDD to preserve factory/user defect tables. */
+    sub r12,r2,#1
+    cmp r12,#1
+    bhi 3f
+    movw r12,#0x5002
+    cmp r1,r12
+    beq 1f
+    movw r12,#0x5220
+    cmp r1,r12
+    beq 1f
+    movw r12,#0x0882
+    cmp r1,r12
+    beq 1f
+    movw r12,#0x0822
+    cmp r1,r12
+    beq 1f
+    movw r12,#0x0823
+    cmp r1,r12
+    beq 1f
+3:  push {r4-r7,lr}
+    add r7,sp,#12
+    ldr.w pc,2f
+1:  movw r0,#0x12c
+    bx lr
+    .balign 4
+2:  .word 0x319bdd
+.size k60_ddx_find_index_bridge,.-k60_ddx_find_index_bridge
 
 .section .note.GNU-stack,"",%progbits
