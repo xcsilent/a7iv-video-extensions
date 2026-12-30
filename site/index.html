@@ -336,6 +336,8 @@
         <!-- Left: Live Viewfinder HUD + In-Camera Menu Preview -->
         <div class="panel-box af-viewer-panel">
           <div class="af-stage" id="af-stage">
+            <img class="af-stage-img" id="af-stage-img" src="assets/af/car_aed2_demo.webp" alt="Car 2026 · AED2 v3 对焦演示" decoding="async" />
+            <div class="af-stage-vignette" aria-hidden="true"></div>
             <div class="af-grid-lines" aria-hidden="true"></div>
             <div class="af-crosshair" aria-hidden="true"></div>
 
@@ -389,9 +391,10 @@
             </div>
             <h2 class="af-detail-title" id="af-detail-name">Car 2026（汽车识别）</h2>
             <p class="af-detail-desc" id="af-detail-desc">
-              基于 BED 双文件单字典宿主训练的汽车识别模型，已完成 α7 IV 实机锁框、热切换重载、冷启动自动恢复与片上 SRAM 字节级验真。
+              基于 SA_AED2_SA07 v3 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型，内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。
             </p>
           </div>
+          <div class="af-train-box" id="af-detail-metrics" hidden></div>
           <div class="af-spec-grid" id="af-detail-specs"></div>
           <div class="af-detail-actions" id="af-detail-actions"></div>
         </div>

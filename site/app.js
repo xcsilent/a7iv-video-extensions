@@ -426,6 +426,18 @@
     if ($("af-menu-name")) $("af-menu-name").textContent = model.name || "";
     if ($("af-menu-help")) $("af-menu-help").textContent = model.menu_desc || "";
 
+    const stageImg = $("af-stage-img");
+    if (stageImg) {
+      if (model.preview_image) {
+        stageImg.src = model.preview_image;
+        stageImg.alt = `${model.name || "AF"} 对焦演示`;
+        stageImg.style.opacity = "1";
+      } else {
+        stageImg.removeAttribute("src");
+        stageImg.style.opacity = "0";
+      }
+    }
+
     const bodyBox = $("af-body-box");
     const eyeBox = $("af-eye-box");
     if (bodyBox && model.box) {
@@ -439,6 +451,7 @@
       eyeBox.style.top = `${model.eye.top}%`;
       eyeBox.style.width = `${model.eye.width}%`;
       eyeBox.style.height = `${model.eye.height}%`;
+      eyeBox.classList.toggle("tag-left", (model.eye.left + model.eye.width) > 76);
     }
     if ($("af-hud-tag")) $("af-hud-tag").textContent = model.hud_tag || "";
     if ($("af-eye-tag")) $("af-eye-tag").textContent = (model.eye && model.eye.label) || "LOCK";
@@ -449,6 +462,33 @@
     if ($("af-detail-host")) $("af-detail-host").textContent = `${model.host_slot || "AED2"} 宿主`;
     if ($("af-detail-name")) $("af-detail-name").textContent = model.name || "";
     if ($("af-detail-desc")) $("af-detail-desc").textContent = model.description || "";
+    const metricsEl = $("af-detail-metrics");
+    if (metricsEl) {
+      const metrics = model.training_metrics || [];
+      if (metrics.length) {
+        metricsEl.hidden = false;
+        metricsEl.innerHTML = `
+          <div class="af-train-head">
+            <strong>${escapeHtml(model.training_metrics_title || "训练与评估结果")}</strong>
+            ${model.training_pipeline ? `<code>${escapeHtml(model.training_pipeline)}</code>` : ""}
+          </div>
+          <div class="af-train-grid">
+            ${metrics
+              .map(
+                (m) => `
+                  <div class="af-train-item">
+                    <span>${escapeHtml(m.label)}</span>
+                    <strong>${escapeHtml(m.value)}</strong>
+                  </div>`
+              )
+              .join("")}
+          </div>
+        `;
+      } else {
+        metricsEl.hidden = true;
+        metricsEl.innerHTML = "";
+      }
+    }
     if ($("af-detail-specs")) {
       $("af-detail-specs").innerHTML = `
         <div class="af-spec-item"><span>宿主通道</span><strong>${escapeHtml(model.host_slot)} · ${escapeHtml(model.host_route)}</strong></div>

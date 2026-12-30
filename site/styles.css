@@ -1143,6 +1143,25 @@ code {
   overflow: hidden;
 }
 
+.af-stage-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.af-stage-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(10, 10, 12, 0.28) 0%, rgba(10, 10, 12, 0.04) 45%, rgba(10, 10, 12, 0.42) 100%);
+  pointer-events: none;
+}
+
 .af-grid-lines {
   position: absolute;
   inset: 0;
@@ -1230,11 +1249,12 @@ code {
 
 .af-body-box {
   position: absolute;
-  left: 18%;
-  top: 28%;
-  width: 62%;
-  height: 46%;
-  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  left: 29%;
+  top: 36%;
+  width: 56%;
+  height: 48%;
+  border: 1.5px solid rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
   transition: all 0.22s ease;
 }
 
@@ -1272,6 +1292,11 @@ code {
   color: #0b221a;
   padding: 1px 5px;
   white-space: nowrap;
+}
+
+.af-eye-box.tag-left .af-eye-tag {
+  left: auto;
+  right: 114%;
 }
 
 .af-hud {
@@ -1337,6 +1362,64 @@ code {
   margin: 0;
   font-size: 12.5px;
   color: var(--text-sec);
+}
+
+.af-train-box {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.af-train-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+
+.af-train-head strong {
+  color: var(--text-sec);
+  font-weight: 600;
+}
+
+.af-train-head code {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--jade-bright);
+  background: none;
+  padding: 0;
+}
+
+.af-train-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+}
+
+.af-train-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.af-train-item span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.af-train-item strong {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .af-spec-grid {

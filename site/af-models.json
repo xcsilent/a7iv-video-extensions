@@ -9,7 +9,6 @@
   "categories": [
     { "id": "car-train", "label": "汽车 / 火车" },
     { "id": "airplane", "label": "飞机" },
-    { "id": "insect", "label": "昆虫" },
     { "id": "custom", "label": "其他自定义" }
   ],
   "models": [
@@ -23,7 +22,7 @@
       "host_route": "Animal 通道 (4 文件)",
       "status": "available",
       "status_label": "已上架 · 可下载",
-      "target": "汽车车身 / 车头与驾驶舱",
+      "target": "汽车车身 / 车头大灯",
       "size_label": "~1.01 MB (1,029,916 B)",
       "icon_spec": "70×60 官方汽车图标 / AFMI",
       "i18n_spec": "AFML 多语言（中 / 英 / 日）",
@@ -31,9 +30,20 @@
       "hud_tag": "CAR · AED2 v3 99.1%",
       "hud_mode": "AF-C · 广域跟踪 [Car 2026 · AED2]",
       "hud_metrics": "SA07 Dual-Dict · 4-File AED2",
-      "box": { "left": 14, "top": 24, "width": 70, "height": 50 },
-      "eye": { "left": 38, "top": 36, "width": 10.5, "height": 12.0, "label": "FRONT 98.2%" },
-      "description": "主力推荐：基于 SA_AED2_SA07 v3 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型（Model v3.0），已完成双轮对抗复核与纯 int64 零饱和门禁（dicA 盲测 AUC 0.9533 / dicB 0.9455，暗双点误锁 0.0%），内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。",
+      "preview_image": "assets/af/car_aed2_demo.webp",
+      "box": { "left": 29, "top": 36, "width": 56, "height": 48 },
+      "eye": { "left": 46.5, "top": 55.5, "width": 11.5, "height": 9.5, "label": "FRONT 98.2%" },
+      "description": "主力推荐：基于 SA_AED2_SA07 v3 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型，内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。",
+      "training_metrics_title": "训练与评估结果",
+      "training_pipeline": "SA_AED2_SA07 v3 · Model v3.0",
+      "training_metrics": [
+        { "label": "盲测 AUC（dicA / dicB）", "value": "0.9533 / 0.9455" },
+        { "label": "暗光 + 虚焦 AUC", "value": "0.8830 / 0.8856" },
+        { "label": "车灯定位误差 (MAE)", "value": "3.10 px / 2.95 px" },
+        { "label": "整帧跟踪率（日间 / 暗光）", "value": "96% / 94%" },
+        { "label": "暗双点误锁 (s2f ≥ 98%)", "value": "0.0%（500 组对抗）" },
+        { "label": "纯 int64 零饱和门禁", "value": "通过（0 溢出 / 0 饱和层）" }
+      ],
       "sha256": "3712b0b6d8d3c2883aa2b275dd998ca46cb99affc572364b22cf45cc5479c939",
       "download_url": "downloads/af/car_aed2_2026.afm"
     },
@@ -46,7 +56,7 @@
       "host_slot": "AED2",
       "host_route": "Animal 通道 (4 文件)",
       "status": "planned",
-      "status_label": "AED2 主力规划",
+      "status_label": "规划中",
       "target": "民航客机 / 战斗机机头与座舱",
       "size_label": "~1.03 MB (1,029,192 B)",
       "icon_spec": "70×60 官方飞机图标 / AFMI",
@@ -55,32 +65,16 @@
       "hud_tag": "AIRPLANE · AED2 HOST 98.3%",
       "hud_mode": "AF-C · 远距追焦 [Airplane · AED2]",
       "hud_metrics": "SA07 Dual-Dict · 4-File AED2",
-      "box": { "left": 20, "top": 22, "width": 58, "height": 42 },
-      "eye": { "left": 62, "top": 34, "width": 7.5, "height": 10.0, "label": "NOSE 96.9%" },
-      "description": "面向机场拍机与航展高速掠过场景，优先锁定机头与驾驶舱位置；支持在 Fn 菜单与自定义键直接与原厂人/动物/鸟类快速切换。",
-      "download_url": null
-    },
-    {
-      "id": "insect-macro-aed2",
-      "name": "Insect Macro（昆虫微距）",
-      "badge": "INS",
-      "category": "insect",
-      "category_label": "昆虫",
-      "host_slot": "AED2",
-      "host_route": "Animal 通道 (4 文件)",
-      "status": "planned",
-      "status_label": "AED2 主力规划",
-      "target": "昆虫头部 / 复眼与轮廓",
-      "size_label": "~1.03 MB (1,029,192 B)",
-      "icon_spec": "70×60 官方昆虫图标 / AFMI",
-      "i18n_spec": "AFML 多语言（对齐 34 语）",
-      "menu_desc": "Detects insects and macro subjects.",
-      "hud_tag": "INSECT · AED2 HOST 97.5%",
-      "hud_mode": "AF-C · 微距跟踪 [Insect · AED2]",
-      "hud_metrics": "SA07 Dual-Dict · 4-File AED2",
-      "box": { "left": 30, "top": 24, "width": 38, "height": 48 },
-      "eye": { "left": 52, "top": 36, "width": 5.8, "height": 9.2, "label": "HEAD 96.1%" },
-      "description": "针对微距浅景深下的蝴蝶、蜻蜓与甲虫头部识别优化，内置官方 70×60 昆虫图标回退与底部帮助说明。",
+      "preview_image": "assets/af/airplane_demo.webp",
+      "box": { "left": 29, "top": 33, "width": 60, "height": 39 },
+      "eye": { "left": 78, "top": 34, "width": 10, "height": 13, "label": "NOSE 96.9%" },
+      "description": "规划中：面向机场拍机与航展高速掠过场景，优先锁定机头与驾驶舱位置；支持在 Fn 菜单与自定义键直接与原厂人/动物/鸟类快速切换。",
+      "training_metrics_title": "规划架构与进度",
+      "training_pipeline": "SA_AED2_SA07 v3 · Planned",
+      "training_metrics": [
+        { "label": "目标架构", "value": "四文件双字典 + 双 s2f" },
+        { "label": "当前进度", "value": "规划中（待训练与实机验证）" }
+      ],
       "download_url": null
     }
   ]
