@@ -30,5 +30,6 @@
 
 ## 自行训练与深入原理
 
+- **训练知识库与实战 SOP**：[自定义 SA07 对焦模型训练知识库](../docs/technical/sa07-af-training-guide.md)（完整算法拓扑、定点零饱和规范、避坑复盘与新主体 4 步迁移清单）。
 - **开源训练工具链**：[src/sa07_af/README.md](../src/sa07_af/README.md) 公开了完整的 PyTorch 硬件精确 QAT 训练、字典无损编解码与 `pack_afm.py` 打包校验工具。
-- **深入技术原理**：请参阅 [自定义对焦识别模型（`.afm` / `AFM1 v1`）、双宿主热重载与 SA07 训练管线](../docs/technical/custom-af-model-sa07.md)。
+- **插件架构与热重载原理**：请参阅 [自定义对焦识别模型（`.afm` / `AFM1 v1`）、双宿主热重载与 SA07 训练管线](../docs/technical/custom-af-model-sa07.md)。

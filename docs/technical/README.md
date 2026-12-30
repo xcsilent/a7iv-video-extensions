@@ -8,7 +8,7 @@
 
 ---
 
-## 专题文档索引（共 17 篇）
+## 专题文档索引（共 18 篇）
 
 | 专题文档 | 核心覆盖内容 | 对应公开源码 |
 | --- | --- | --- |
@@ -21,14 +21,15 @@
 | [7. 原生 17³ VFX MLUT 3D-LUT 驱动与尾帧排空](vfx-mlut-3d-lut.md) | `menu_col=19` / HAITA 解锁、`cert-link`（保留 `AAA` 图层 ID + `nflasha15` 软链 `/cert/lut`）、`'LUT1'` 56 B UIPC、DMM `0x62A` 映射、124 B 网格提交与尾帧排空保护 | [ap_lut_uipc.c](../../src/ap/lut/ap_lut_uipc.c) · [cp_vfx_mlut.c](../../src/cp/vfx_mlut/cp_vfx_mlut.c) |
 | [8. 双原生 ISO `800 / 3200` Cine EI 与副厂电池解限架构](cine-ei-dual-base-iso.md) | 四档 Log 拍摄解锁、`AP_LUT_EI_SLOT`/`EI2_SLOT`、26 档 EI 契约、`'LUT1'` `op=4` `SetEiGain` 跨核协议、防烧录护栏与 4 处副厂电池软认证解限边界 | [build_ap.py](../../src/ap/build_ap.py) · [ap_lut_uipc.c](../../src/ap/lut/ap_lut_uipc.c) · [cp_vfx_mlut.c](../../src/cp/vfx_mlut/cp_vfx_mlut.c) |
 | [9. 创意外观+（`.clk` v1）跨核色彩管线、容器与离线拟合](custom-creative-look-pipeline.md) | `2,560 B` `CLK1` 容器 + `1,312 B` `CLKI` 图标块、`libclk.so` 菜单融合、`'CLK1'` 64×40 B 分片 UIPC、CP 3-Bank Seqlock 4 级色彩注入与离线/Pyodide 拟合转换 | [clk_abi.h](../../src/abi/clk_abi.h) · [clk_core.c](../../src/clk/plugin/src/clk_core.c) · [cp_clk.c](../../src/cp/clk/cp_clk.c) |
-| [10. 自定义对焦模型（`.afm` / `AFM1 v1`）、双宿主热重载与 SA07 训练](custom-af-model-sa07.md) | `AFM1 v1` 容器（`AFMI`/`AFML`/`AFMX`）、9 份官方字典字节契约、`libaf.so` 原厂菜单融合、`AED2`+`BED` 双宿主 `tmpfs` 热重载与 SA07 量化训练/`int64` 验包 | [af_abi.h](../../src/abi/af_abi.h) · [af_core.c](../../src/af_plugin/src/af_core.c) · [sa07_af/](../../src/sa07_af/README.md) |
-| [11. 统一 AArch64 插件加载器（`liba7iv_loader.so`）与单体插件架构](unified-plugin-loader.md) | 零 `.init_array` 防死锁装载、`liba7iv_loader.so` 统一加载 3 份业务单体 `.so`（`/usr/lib/`）、`RawPluginBridge` 级联回调、子集裁剪与 `/log/disable_*` 止损开关 | [a7iv_plugin_abi.h](../../src/plugin_loader/include/a7iv_plugin_abi.h) · [a7iv_loader.c](../../src/plugin_loader/src/a7iv_loader.c) · [test_loader.py](../../src/plugin_loader/test_loader.py) |
-| [12. 图像前端、DMM 内存域与多路输出管线](isp-and-multi-output-pipeline.md) | ISP 四层处理域（`CamHead`→`Layer 1/2`→`Post-ISP`）、AP/CP 双 DMM 分配域与 Unit 自动选型、`Pin 0–3` 独立引用契约与 `prepared` 对象生命周期 | [cp_pipeline.c](../../src/cp/splitee/cp_pipeline.c) · [cp_hooks.S](../../src/cp/splitee/cp_hooks.S) |
-| [13. 录制与编解码后端管线（MPR / AVBBC / Imola2）](recording-codec-backend.md) | `ExecReady`/`ExecEncStart`、AVBBC `0x210` 队列 `0x80550122` 转发、Imola2 编码器能力与标准边界、3.5K OG 与 3.5K HD 路线差异 | [ap_ext_menu.c](../../src/ap/ext_menu/ap_ext_menu.c) · [open_gate/](../../src/ap/open_gate/) |
-| [14. CP 模式决策、状态副本与无撕裂切换时序](cp-mode-decision-and-sync.md) | `0x4000` 分派与组合表校验、`DesiredState (G)` → `Snapshot (B)` 双缓冲拷贝、完成应答回调 `0x30461D` 与 RC 几何生产同代约束 | [cp_pipeline.c](../../src/cp/splitee/cp_pipeline.c) · [cp_profiles.S](../../src/cp/profiles/cp_profiles.S) |
-| [15. SplitEE 坏点重投影（DDX）与四层黑电平管线](splitee-ddx-and-black-level.md) | `2×2` 保相位投影、左右窗口重叠区保留、O(1) 栈堆排序与哨兵打包、缓存清理、校准表写入器失效与四层黑电平闭环 | [cp_ddx.c](../../src/cp/splitee/cp_ddx.c) · [cp_ddx.h](../../src/cp/splitee/cp_ddx.h) |
-| [16. SRAW v3 二进制格式标准与 USB-C SSD 录制架构](sraw-v3-format-and-recording.md) | `liba7iv_loader.so` + 单体 `librawrec.so`、USB-C PD/DWC3 Host + 4 MiB `O_DIRECT` exFAT 直写、`A7M4SRAW`/`FRM3`/`RDC6`/`RAW16`/`A7M4INDX` 开放格式与无损裁切规范 | [src/raw_rec/](../../src/raw_rec/build_raw_rec.py) · [SRAW_V3_SPEC.md](../../tools/sraw_studio/docs/SRAW_V3_SPEC.md) |
-| [17. 离线仿真验证手册（Unicorn + QEMU 双 ASLR）](offline-emulation-testing.md) | 不接真机运行 ARM Thumb-2 / AArch64 Unicorn、双 ASLR QEMU 与 4 插件门禁回归的环境、用例覆盖与验证边界 | [src/README.md](../../src/README.md) |
+| [10. 自定义对焦模型（`.afm` / `AFM1 v1`）、双宿主热重载与 SA07 架构](custom-af-model-sa07.md) | `AFM1 v1` 容器（`AFMI`/`AFML`/`AFMX`）、9 份官方字典字节契约、`libaf.so` 原厂菜单融合与 `AED2`+`BED` 双宿主 `tmpfs` 热重载 | [af_abi.h](../../src/abi/af_abi.h) · [af_core.c](../../src/af_plugin/src/af_core.c) |
+| [11. 自定义 SA07 对焦模型训练知识库（算法、量化、避坑与 SOP）](sa07-af-training-guide.md) | `AED2`/`BED` 网络拓扑与头极性对照、定点零饱和约束、8 条 QAT 训练铁律、避坑速查表、`Car/Airplane 2026` 指标、端到端命令与新主体 4 步迁移清单 | [sa07_af/](../../src/sa07_af/README.md) · [pack_afm.py](../../src/af_plugin/pack_afm.py) |
+| [12. 统一 AArch64 插件加载器（`liba7iv_loader.so`）与单体插件架构](unified-plugin-loader.md) | 零 `.init_array` 防死锁装载、`liba7iv_loader.so` 统一加载 3 份业务单体 `.so`（`/usr/lib/`）、`RawPluginBridge` 级联回调、子集裁剪与 `/log/disable_*` 止损开关 | [a7iv_plugin_abi.h](../../src/plugin_loader/include/a7iv_plugin_abi.h) · [a7iv_loader.c](../../src/plugin_loader/src/a7iv_loader.c) · [test_loader.py](../../src/plugin_loader/test_loader.py) |
+| [13. 图像前端、DMM 内存域与多路输出管线](isp-and-multi-output-pipeline.md) | ISP 四层处理域（`CamHead`→`Layer 1/2`→`Post-ISP`）、AP/CP 双 DMM 分配域与 Unit 自动选型、`Pin 0–3` 独立引用契约与 `prepared` 对象生命周期 | [cp_pipeline.c](../../src/cp/splitee/cp_pipeline.c) · [cp_hooks.S](../../src/cp/splitee/cp_hooks.S) |
+| [14. 录制与编解码后端管线（MPR / AVBBC / Imola2）](recording-codec-backend.md) | `ExecReady`/`ExecEncStart`、AVBBC `0x210` 队列 `0x80550122` 转发、Imola2 编码器能力与标准边界、3.5K OG 与 3.5K HD 路线差异 | [ap_ext_menu.c](../../src/ap/ext_menu/ap_ext_menu.c) · [open_gate/](../../src/ap/open_gate/) |
+| [15. CP 模式决策、状态副本与无撕裂切换时序](cp-mode-decision-and-sync.md) | `0x4000` 分派与组合表校验、`DesiredState (G)` → `Snapshot (B)` 双缓冲拷贝、完成应答回调 `0x30461D` 与 RC 几何生产同代约束 | [cp_pipeline.c](../../src/cp/splitee/cp_pipeline.c) · [cp_profiles.S](../../src/cp/profiles/cp_profiles.S) |
+| [16. SplitEE 坏点重投影（DDX）与四层黑电平管线](splitee-ddx-and-black-level.md) | `2×2` 保相位投影、左右窗口重叠区保留、O(1) 栈堆排序与哨兵打包、缓存清理、校准表写入器失效与四层黑电平闭环 | [cp_ddx.c](../../src/cp/splitee/cp_ddx.c) · [cp_ddx.h](../../src/cp/splitee/cp_ddx.h) |
+| [17. SRAW v3 二进制格式标准与 USB-C SSD 录制架构](sraw-v3-format-and-recording.md) | `liba7iv_loader.so` + 单体 `librawrec.so`、USB-C PD/DWC3 Host + 4 MiB `O_DIRECT` exFAT 直写、`A7M4SRAW`/`FRM3`/`RDC6`/`RAW16`/`A7M4INDX` 开放格式与无损裁切规范 | [src/raw_rec/](../../src/raw_rec/build_raw_rec.py) · [SRAW_V3_SPEC.md](../../tools/sraw_studio/docs/SRAW_V3_SPEC.md) |
+| [18. 离线仿真验证手册（Unicorn + QEMU 双 ASLR）](offline-emulation-testing.md) | 不接真机运行 ARM Thumb-2 / AArch64 Unicorn、双 ASLR QEMU 与 4 插件门禁回归的环境、用例覆盖与验证边界 | [src/README.md](../../src/README.md) |
 
 ---
 

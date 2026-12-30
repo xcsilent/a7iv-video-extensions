@@ -30,5 +30,6 @@ Both host types coexist seamlessly in the camera library; switching back to stoc
 
 ## Train Your Own & Technical Deep Dive
 
+- **Training Knowledge Base & SOP**: [Custom SA07 AF Model Training Knowledge Base](../../docs/technical/en/sa07-af-training-guide.md) (network topology, fixed-point zero-saturation rules, pitfall matrix, and 4-step new-subject checklist).
 - **Open-Source Trainer**: [src/sa07_af/README.md](../../src/sa07_af/README.md) provides hardware-exact PyTorch QAT training, lossless dictionary codecs, and `pack_afm.py` verification.
-- **Technical Deep Dive**: See [Custom AF Subject Models (`.afm` / `AFM1 v1`), Dual-Host Hot Reload & SA07 Training Pipeline](../../docs/technical/en/custom-af-model-sa07.md).
+- **Plugin & Hot-Reload Architecture**: See [Custom AF Subject Models (`.afm` / `AFM1 v1`), Dual-Host Hot Reload & SA07 Training Pipeline](../../docs/technical/en/custom-af-model-sa07.md).

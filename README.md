@@ -72,7 +72,7 @@
 | --- | --- | --- |
 | **Cine EI / Cine EI Quick** | 解锁完整「Log 拍摄」菜单（`关 / 灵活 ISO / Cine EI Quick / Cine EI`），支持 `800 / 3200` 双原生基础 ISO 与实时监看增益补偿，不改变录制 MP4 物理基础 ISO 噪点与宽容度 | [使用指南](features/cine-ei.md) · [技术原理](docs/technical/cine-ei-dual-base-iso.md) |
 | **创意外观+（`.clk` v1）** | 照片与视频通用的自定义 `.clk` 风格，融入快捷入口、Main1 与 Fn 菜单（图标 `U+E662`）；支持 SD 卡 `/PRIVATE/SONY/PRO/CLK/` 与 CFA 卡 `/SONY/PRO/CLK/` | [使用指南](features/custom-creative-look.md) · [技术管线](docs/technical/custom-creative-look-pipeline.md) · [在线滤镜库 ↗](https://xcsilent.github.io/a7iv-video-extensions/) |
-| **自定义对焦模型（`.afm`）** | 基于 SA07 片上神经网络的 `AED2`（四文件双字典）/ `BED`（双文件轻量）双宿主插件，支持上限 16 套机身持久库并直接融入原厂「脸/眼摄体检测」列表（SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`） | [使用指南](features/custom-af-model.md) · [技术管线](docs/technical/custom-af-model-sa07.md) · [在线模型库 ↗](https://xcsilent.github.io/a7iv-video-extensions/) |
+| **自定义对焦模型（`.afm`）** | 基于 SA07 片上神经网络的 `AED2`（四文件双字典）/ `BED`（双文件轻量）双宿主插件，支持上限 16 套机身持久库并直接融入原厂「脸/眼摄体检测」列表（SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`） | [使用指南](features/custom-af-model.md) · [训练知识库](docs/technical/sa07-af-training-guide.md) · [在线模型库 ↗](https://xcsilent.github.io/a7iv-video-extensions/) |
 | **原生自定义 3D-LUT** | 导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，支持 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐 | [LUT 指南](features/custom-lut.md) |
 | **副厂镜头对焦协议解限** | 解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线验证](src/cp/tests/test_cp_lens_unfiltered.py) |
 | **副厂电池认证解限** | 解除机身单电池与竖拍手柄双槽位的副厂电池软认证弹窗与电量隐藏限制，完整保留内核 `upm.ko` 底层硬件安全保护 | [说明](features/battery-bypass.md) · [技术边界](docs/technical/cine-ei-dual-base-iso.md#4-副厂电池认证解限battery-bypass的软件边界) |
@@ -161,7 +161,7 @@
 
 ## 离线复现、可选 SSH 与开发者参考
 
-> **开发者直达入口**：**[核心代码实现原理与管线手册（docs/technical/，17 篇含 Mermaid 架构图）](docs/technical/README.md)** · **[AP/CP 主分支完整源码与仿真测试（src/）](src/README.md)** · **[AI 构建规程（AGENTS.md）](AGENTS.md)** · **[版本演进与哈希（CHANGELOG.md）](CHANGELOG.md)**
+> **开发者直达入口**：**[核心代码实现原理与管线手册（docs/technical/，18 篇含 Mermaid 架构图与 SA07 训练知识库）](docs/technical/README.md)** · **[AP/CP 主分支完整源码与仿真测试（src/）](src/README.md)** · **[AI 构建规程（AGENTS.md）](AGENTS.md)** · **[版本演进与哈希（CHANGELOG.md）](CHANGELOG.md)**
 
 无需连接相机，仅凭 Python 3（零第三方依赖）与官方 **Ver. 6.02** 原件即可独立离线复现核心组件：
 

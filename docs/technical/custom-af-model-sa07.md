@@ -70,3 +70,5 @@ flowchart LR
    - **主力 `AED2`（[sa07/aed2_stage1.py](../../src/sa07_af/sa07/aed2_stage1.py) + [sa07_stage2_2026.py](../../src/sa07_af/train/sa07_stage2_2026.py)）**：双视角（`dicA` 正后/3/4、`dicB` 侧面/3/4）Stage-1（28 层 `HardSwish` + 逐通道 SE + 9 头）搭配 `OV9` Q7 Stage-2 与 Split-Pool `s2f` 分数映射标定；已落地 **`Car 2026`**（`sa07_aed2_car_2026.py`）与 **`Airplane 2026`**（`sa07_aed2_airplane_2026.py`）。
    - **轻量 `BED`（[sa07/bed_stage1.py](../../src/sa07_af/sa07/bed_stage1.py)）**：单字典 28 层 `LeakyReLU` + 5 头搭配 `OV8` Q11 Stage-2，适合轻量目标快速迭代。
 3. **纯 `int64` 零溢出/零饱和门禁（[verify_2026_exports.py](../../src/sa07_af/verify_2026_exports.py)）**：导出权重必须通过纯 `int64` 位精确前向仿真、正交退化盲测（噪声/散焦/压缩/暗角）以及 `pack_afm.py verify --check-invariants --strict-filename` 检查，确保在机内定点加速器上零溢出与零饱和失真。
+
+> **完整训练方法论、定点规范、避坑速查表与新主体 4 步迁移 SOP**：详见 [自定义 SA07 对焦模型训练知识库](sa07-af-training-guide.md)。

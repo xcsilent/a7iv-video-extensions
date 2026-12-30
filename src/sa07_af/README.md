@@ -1,8 +1,8 @@
 # Sony ILCE-7M4 (v6.02) SA07 AF 识别神经网络离线训练与校验工具链
 
-本目录存放 `feat/sa07-af` 特性分支的 SA07 机内 AF 字典解包/回包、硬件精确 QAT 训练与 bit-exact `int64` 验包源码；全部大体积运行态目录（`.venv/`、`data/`、`exports/`）保留在受 `.gitignore` 忽略的 `build/af_trainer/`（可通过环境变量 `SA07_AF_WORK_ROOT` 覆盖），官方提取字典严格只读。
+本目录存放 SA07 机内 AF 字典解包/回包、硬件精确 QAT 训练与 bit-exact `int64` 验包源码；全部大体积运行态目录（`.venv/`、`data/`、`exports/`）保留在受 `.gitignore` 忽略的 `build/af_trainer/`（可通过环境变量 `SA07_AF_WORK_ROOT` 覆盖），官方提取字典严格只读。
 
-> **完整机内算法逆向、v1 训练方法论、避坑复盘与插件打包手册**：见 [docs/analysis/SA07_AI_AF_ALGORITHM_AND_TRAINING.md](../../docs/analysis/SA07_AI_AF_ALGORITHM_AND_TRAINING.md)。
+> **完整机内算法、v1 训练方法论、避坑复盘与插件打包知识库**：见 [docs/technical/sa07-af-training-guide.md](../../docs/technical/sa07-af-training-guide.md)（[English](../../docs/technical/en/sa07-af-training-guide.md)）。
 
 ## 目录结构
 
