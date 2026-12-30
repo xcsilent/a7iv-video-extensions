@@ -29,7 +29,7 @@ Compare unlocked recording modes by **TV standard requirement, crop factor, and 
 | **Uncropped Full-Frame 4K** | PAL 50p / NTSC 59.94p | `1.00×` FF (`3504×2336` → `3840×2160` 16:9) | **11.55 ms** | Wide-angle 4K60 with low rolling shutter for fast action · [Guide](features/en/4k-full.md) |
 | **3.5K Open Gate (3:2)** | PAL 50p / NTSC 59.94p | `1.00×` 3:2 (`3456×2304`, toggleable to `1.50×` S35 3:2 `0x0823`) | **11.55 / 15.40 ms** | Multi-aspect reframing & anamorphic, with in-camera 3:2 playback · [Guide](features/en/open-gate.md) |
 | **S35 4K 3:2** | **PAL 50p Only** | `1.395×` 3:2 (`5024×3350` → `3840×2560` HEVC) | **16.57 ms** | True 4K horizontal resolution in S35 3:2 with EVF 3:2 support · [Guide](features/en/s35-4k-32.md) |
-| **3.2K 100p Slow-Mo** | **PAL 100p Only** | `1.095×` 16:9 (`6400×3584` 2×2 → `3200×1792`, full gyro/RTMD) | **8.96 ms** | Near-full-frame slow motion with ultra-low rolling shutter (on-camera RTMD `8.961 ms`, Cine EI verified) |
+| **3.2K 100p** | **PAL 100p Only** | `1.095×` 16:9 (`6400×3584` 2×2 → `3200×1792`) | **8.96 ms** | Near-full-frame 100p high frame rate with ultra-low rolling shutter (Cine EI verified) |
 | **Full-Frame 3.5K Oversampled HD** | PAL 50p / NTSC 59.94p | `1.00×` FF (`3504×2336` → `1920×1080` H.264) | **11.55 ms** | Full-frame FOV with lightweight high-frame-rate delivery · [Guide](features/en/3k5-hd.md) |
 | **USB-C SSD Video sRAW** | 50p / 59.94p (see guide) | 12-bit compressed Bayer `RDC6` (`.SRAW`) + `.WAV` + per-frame gyro | Follows sensor mode | Maximum grading latitude paired with SRAW Studio · [sRAW Guide](features/en/sraw-video.md) |
 | *Baseline: Stock FF 4K 30p* | 29.97p | `1.00×` 16:9 (`7008×3942` → 4K, `0x0880`) | 26.73 ms | Stock 4K30 baseline (noticeable rolling shutter) |
@@ -56,7 +56,7 @@ Compare unlocked recording modes by **TV standard requirement, crop factor, and 
 | Ref: ArcaneLantern 4K/5.7K OG | **31.76 ms** | 23.976 | 3840×2560 / 5760×3840 | 7008×4672 | `0x08C0` | 6.797 µs | 32.37 ms | 41.71 ms |
 | Ref: ArcaneLantern 4K/5.7K OG | **31.67 ms** | 25.00 | 3840×2560 / 5760×3840 | 7008×4672 | `0x0880` | 6.780 µs | 32.28 ms | 40.00 ms |
 
-> Except for `0x5220` (on-camera RTMD-verified `8.961 ms`), values above are modeled from firmware SGC timing tables with no independent physical calibration; `—` indicates entries without separate line-period or border-row tallies.
+> Values above are modeled from firmware SGC timing tables with no independent physical calibration; `—` indicates entries without separate line-period or border-row tallies.
 
 </details>
 
