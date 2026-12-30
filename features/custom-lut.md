@@ -8,7 +8,7 @@
 
 ### 第一步：导入 `.cube` 文件
 
-1. 将标准 **17³ 或 33³ `.cube`** 文件拷入 SD 卡的 `/PRIVATE/SONY/PRO/LUT/` 目录（英文数字文件名，遵循索尼标准 LUT 命名）。
+1. 将标准 **17³ 或 33³ `.cube`** 文件拷入 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFexpress Type A（CFA 卡）`/SONY/PRO/LUT/`** 目录（英文数字文件名，遵循索尼标准 LUT 命名）。
 2. 在机身菜单进入 `拍摄 → 图像质量 → 管理用户 LUT`，选择 `User1–User16` 任一空槽位导入。
 3. 导入后的 LUT 会通过 `/usr/data/lut -> /cert/lut` 符号链接持久化保存在机身内部 `/cert/lut`，换卡、关机重启或拔电池都不会丢失（本地封装全量包时须按 [AGENTS.md](../AGENTS.md) 在 `dev/nflasha15` 内创建并校验 `data/lut -> /cert/lut`）。
 

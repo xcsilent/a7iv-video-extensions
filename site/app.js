@@ -2,17 +2,103 @@
   "use strict";
 
   let manifest = null;
+  let afCatalog = null;
 
   const state = {
-    tab: "clk",
-    clk: { group: "all", brand: "all", source: "all", sort: "default", query: "" },
-    cube: { group: "all", brand: "all", source: "all", sort: "default", query: "" },
+    mode: "darkroom",
+    tab: "library",
+    fmt: "clk",
+    group: "all",
+    brand: "all",
+    source: "all",
+    sort: "default",
+    query: "",
+    collected: new Set(),
+    af: { category: "all", selectedId: null },
   };
 
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  /* ==================== THEME MODE (darkroom / paper) ==================== */
+  function applyMode(mode) {
+    const valid = mode === "paper" ? "paper" : "darkroom";
+    state.mode = valid;
+    document.documentElement.dataset.mode = valid;
+    try {
+      localStorage.setItem("a7iv-mode-v3", valid);
+    } catch {
+      // Ignore storage errors
+    }
+    document.querySelectorAll(".mode-btn[data-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === valid);
+    });
+  }
+
+  /* ==================== TAB & FORMAT SWITCHING ==================== */
+  function switchTab(tabName) {
+    let target = tabName;
+    if (tabName === "clk" || tabName === "cube") {
+      setFormat(tabName);
+      target = "library";
+    }
+    if (!["library", "converter", "af"].includes(target)) {
+      target = "library";
+    }
+    state.tab = target;
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      const active = btn.dataset.tab === target;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-panel").forEach((panel) => {
+      const active = panel.id === `panel-${target}`;
+      panel.hidden = !active;
+      panel.classList.toggle("active", active);
+    });
+    const hash = target === "library" ? `#${state.fmt}` : `#${target}`;
+    if (location.hash !== hash) {
+      history.replaceState(null, "", hash);
+    }
+  }
+
+  function setFormat(fmt) {
+    const next = fmt === "cube" ? "cube" : "clk";
+    state.fmt = next;
+    document.querySelectorAll(".fmt-btn[data-fmt]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fmt === next);
+    });
+    const sdMeta = $("lib-sd-meta");
+    const copyBtn = $("btn-copy-lib-sd");
+    if (sdMeta) {
+      sdMeta.innerHTML =
+        next === "clk"
+          ? "当前输出：拍照机内直出 <code>.clk</code> · SD 卡 <code>/PRIVATE/SONY/PRO/CLK/</code> · CFA 卡 <code>/SONY/PRO/CLK/</code>"
+          : "当前输出：视频 17³ <code>.cube</code> (S-Log3 → Rec.709) · SD 卡 <code>/PRIVATE/SONY/PRO/LUT/</code> · CFA 卡 <code>/SONY/PRO/LUT/</code>";
+    }
+    if (copyBtn) {
+      copyBtn.dataset.copy = next === "clk" ? "/PRIVATE/SONY/PRO/CLK/" : "/PRIVATE/SONY/PRO/LUT/";
+    }
+    if (state.tab === "library" && location.hash !== `#${next}`) {
+      history.replaceState(null, "", `#${next}`);
+    }
+    renderGallery();
+  }
+
+  /* ==================== FILTER DATA HELPERS ==================== */
   function getGroupList() {
     const total = manifest ? manifest.counts.total : 0;
     const byGroup = (manifest && manifest.counts && manifest.counts.by_group) || {};
-    const list = [{ id: "all", label: "全部滤镜", count: total }];
+    const list = [{ id: "all", label: "全部", count: total }];
     if (manifest && Array.isArray(manifest.groups)) {
       manifest.groups.forEach((g) => {
         list.push({
@@ -39,20 +125,18 @@
         .forEach((s) => {
           const c = bySource[s.id] ?? s.count ?? 0;
           if (c > 0) {
-            list.push({ id: s.id, label: s.name || s.short_name || s.id, count: c, url: s.site_url || s.repo_url });
+            list.push({ id: s.id, label: s.name || s.short_name || s.id, count: c });
           }
         });
     }
     return list;
   }
 
-  function getBrandList(mode) {
-    if (!manifest) return [{ id: "all", label: "全部", count: 0 }];
-    const activeGroup = state[mode].group;
-    const activeSource = state[mode].source;
+  function getBrandList() {
+    if (!manifest) return [{ id: "all", label: "全部品牌", count: 0 }];
     const pool = manifest.filters.filter((f) => {
-      if (activeGroup !== "all" && (f.group || "community") !== activeGroup) return false;
-      if (activeGroup === "community" && activeSource !== "all" && f.source_id !== activeSource) return false;
+      if (state.group !== "all" && (f.group || "community") !== state.group) return false;
+      if (state.group === "community" && state.source !== "all" && f.source_id !== state.source) return false;
       return true;
     });
 
@@ -71,43 +155,14 @@
     return list;
   }
 
-  function $(id) {
-    return document.getElementById(id);
-  }
-
-  function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function switchTab(tabName) {
-    state.tab = tabName;
-    document.querySelectorAll(".nav-tab").forEach((btn) => {
-      const active = btn.dataset.tab === tabName;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.hidden = panel.id !== `panel-${tabName}`;
-      panel.classList.toggle("active", panel.id === `panel-${tabName}`);
-    });
-    if (location.hash !== `#${tabName}`) {
-      history.replaceState(null, "", `#${tabName}`);
-    }
-  }
-
-  function getFiltered(mode) {
+  function getFiltered() {
     if (!manifest) return [];
-    const cfg = state[mode];
-    const q = cfg.query.trim().toLowerCase();
+    const q = state.query.trim().toLowerCase();
 
     let list = manifest.filters.filter((f) => {
-      if (cfg.group !== "all" && (f.group || "community") !== cfg.group) return false;
-      if (cfg.brand !== "all" && f.brand !== cfg.brand) return false;
-      if (cfg.source !== "all" && f.source_id !== cfg.source) return false;
+      if (state.group !== "all" && (f.group || "community") !== state.group) return false;
+      if (state.brand !== "all" && f.brand !== state.brand) return false;
+      if (state.source !== "all" && f.source_id !== state.source) return false;
       if (q) {
         const hay = `${f.name} ${f.clk_name || ""} ${f.icon_label || ""} ${f.clk_filename || ""} ${f.id} ${f.brand_label} ${f.description} ${f.source_label} ${f.group_label || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -115,52 +170,46 @@
       return true;
     });
 
-    if (cfg.sort === "de-asc") {
+    if (state.sort === "de-asc") {
       list = [...list].sort((a, b) => (a.delta_e_mean ?? 99) - (b.delta_e_mean ?? 99));
-    } else if (cfg.sort === "p95-asc") {
+    } else if (state.sort === "p95-asc") {
       list = [...list].sort((a, b) => (a.delta_e_p95 ?? 99) - (b.delta_e_p95 ?? 99));
-    } else if (cfg.sort === "name-asc") {
+    } else if (state.sort === "name-asc") {
       list = [...list].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
     }
     return list;
   }
 
-  function renderGroupTabs(mode) {
-    const container = $(`${mode}-group-tabs`);
+  /* ==================== GALLERY RENDERING ==================== */
+  function renderGroupTabs() {
+    const container = $("lib-group-tabs");
     if (!container || !manifest) return;
-
-    const html = getGroupList()
+    container.innerHTML = getGroupList()
       .map((g) => {
-        const active = state[mode].group === g.id ? "active" : "";
-        return `<button class="group-tab ${active}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-group="${escapeHtml(g.id)}">${escapeHtml(g.label)}<span class="group-tab-count">${g.count}</span></button>`;
+        const active = state.group === g.id ? "active" : "";
+        return `<button class="f-chip ${active}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-group="${escapeHtml(g.id)}">${escapeHtml(g.label)}<span class="f-count">${g.count}</span></button>`;
       })
       .join("");
 
-    container.innerHTML = html;
-    container.querySelectorAll(".group-tab").forEach((btn) => {
+    container.querySelectorAll(".f-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state[mode].group = btn.dataset.group;
-        if (state[mode].group !== "community") {
-          state[mode].source = "all";
-        }
-        // Reset brand if it has no items in the selected group/source
-        const validBrands = getBrandList(mode).map((b) => b.id);
-        if (!validBrands.includes(state[mode].brand)) {
-          state[mode].brand = "all";
-        }
-        renderGroupTabs(mode);
-        renderCommunityTabs(mode);
-        renderBrandPills(mode);
-        renderGallery(mode);
+        state.group = btn.dataset.group;
+        if (state.group !== "community") state.source = "all";
+        const validBrands = getBrandList().map((b) => b.id);
+        if (!validBrands.includes(state.brand)) state.brand = "all";
+        renderGroupTabs();
+        renderCommunityTabs();
+        renderBrandPills();
+        renderGallery();
       });
     });
   }
 
-  function renderCommunityTabs(mode) {
-    const container = $(`${mode}-community-tabs`);
+  function renderCommunityTabs() {
+    const container = $("lib-community-tabs");
     if (!container || !manifest) return;
     const sources = getCommunitySources();
-    if (state[mode].group !== "community" || sources.length <= 2) {
+    if (state.group !== "community" || sources.length <= 2) {
       container.hidden = true;
       container.innerHTML = "";
       return;
@@ -168,127 +217,309 @@
     container.hidden = false;
     const tabsHtml = sources
       .map((s) => {
-        const active = state[mode].source === s.id ? "active" : "";
-        return `<button class="sub-group-tab ${active}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-source="${escapeHtml(s.id)}">${escapeHtml(s.label)}<span class="sub-group-count">${s.count}</span></button>`;
+        const active = state.source === s.id ? "active" : "";
+        return `<button class="f-chip ${active}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-source="${escapeHtml(s.id)}">${escapeHtml(s.label)}<span class="f-count">${s.count}</span></button>`;
       })
       .join("");
-    container.innerHTML = `<span class="sub-group-label">仓库作者</span><div class="sub-group-list">${tabsHtml}</div>`;
-    container.querySelectorAll(".sub-group-tab").forEach((btn) => {
+    container.innerHTML = `<span class="sub-group-label">仓库作者</span>${tabsHtml}`;
+    container.querySelectorAll(".f-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state[mode].source = btn.dataset.source;
-        const validBrands = getBrandList(mode).map((b) => b.id);
-        if (!validBrands.includes(state[mode].brand)) {
-          state[mode].brand = "all";
-        }
-        renderCommunityTabs(mode);
-        renderBrandPills(mode);
-        renderGallery(mode);
+        state.source = btn.dataset.source;
+        const validBrands = getBrandList().map((b) => b.id);
+        if (!validBrands.includes(state.brand)) state.brand = "all";
+        renderCommunityTabs();
+        renderBrandPills();
+        renderGallery();
       });
     });
   }
 
-  function renderBrandPills(mode) {
-    const container = $(`${mode}-brand-pills`);
+  function renderBrandPills() {
+    const container = $("lib-brand-pills");
     if (!container || !manifest) return;
-
-    const html = getBrandList(mode)
+    container.innerHTML = getBrandList()
       .map((b) => {
-        const active = state[mode].brand === b.id ? "active" : "";
-        return `<button class="pill ${active}" type="button" data-brand="${escapeHtml(b.id)}">${escapeHtml(b.label)}<span class="pill-count">${b.count}</span></button>`;
+        const active = state.brand === b.id ? "active" : "";
+        return `<button class="f-chip ${active}" type="button" data-brand="${escapeHtml(b.id)}">${escapeHtml(b.label)}<span class="f-count">${b.count}</span></button>`;
       })
       .join("");
 
-    container.innerHTML = html;
-    container.querySelectorAll(".pill").forEach((btn) => {
+    container.querySelectorAll(".f-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state[mode].brand = btn.dataset.brand;
-        renderBrandPills(mode);
-        renderGallery(mode);
+        state.brand = btn.dataset.brand;
+        renderBrandPills();
+        renderGallery();
       });
     });
   }
 
-  function renderSwatchBar(swatches) {
-    if (!Array.isArray(swatches) || !swatches.length) return "";
-    return `<div class="swatch-bar" title="24 色卡色彩预览">${swatches
-      .map((hex) => `<span class="swatch-cell" style="background:${hex}"></span>`)
-      .join("")}</div>`;
+  function updateCollectBar() {
+    const bar = $("collect-bar");
+    const countEl = $("collect-count");
+    if (!bar || !countEl) return;
+    const n = state.collected.size;
+    bar.hidden = n === 0;
+    countEl.textContent = String(n);
   }
 
-  function renderGallery(mode) {
-    const grid = $(`${mode}-grid`);
+  function getOriginalPreviewPath(item) {
+    const previews = item.previews || [];
+    const cam = previews.find((p) => p.role === "camera");
+    return cam ? cam.path : "assets/reference_st.jpg";
+  }
+
+  function renderGallery() {
+    const grid = $("lib-grid");
     if (!grid || !manifest) return;
-    const items = getFiltered(mode);
+    const items = getFiltered();
+
+    const zipBtn = $("btn-zip-lib");
+    if (zipBtn && !zipBtn.disabled) {
+      zipBtn.textContent = `打包当前 ${items.length} 款 (.zip)`;
+    }
 
     if (!items.length) {
       grid.innerHTML = `<div class="empty-result" style="grid-column:1/-1">没有找到符合条件的滤镜，试试切换分区或更换关键词。</div>`;
       return;
     }
 
-    const isClk = mode === "clk";
+    const isClk = state.fmt === "clk";
     grid.innerHTML = items
       .map((item) => {
         const dlPath = isClk ? item.clk_path : item.cube_path;
         const cubeSize = item.cube_size || 17;
         const dlLabel = isClk ? "下载 .clk" : `下载 ${cubeSize}³ .cube`;
-        const fileMeta = isClk
-          ? `${(item.clk_bytes / 1024).toFixed(1)} KB`
-          : `${Math.round(item.cube_bytes / 1024)} KB`;
-        const deBadge =
-          item.delta_e_mean != null
-            ? `<span class="de-chip">ΔE00 ${item.delta_e_mean.toFixed(2)}</span>`
-            : "";
         const isAuthor = (item.group || "community") === "author";
-        const groupBadge = `<span class="group-chip ${isAuthor ? "group-author" : "group-community"}">${escapeHtml(item.group_label || (isAuthor ? "作者转换" : "第三方社区"))}</span>`;
+        const starred = state.collected.has(item.id);
+        const origPath = getOriginalPreviewPath(item);
+        const deText = item.delta_e_mean != null ? `ΔE00 ${item.delta_e_mean.toFixed(2)}` : item.brand_short;
+
         const swatchHero = Array.isArray(item.swatches) && item.swatches.length
           ? `<div class="swatch-hero-grid" title="24 色卡色彩预览">${item.swatches
               .map((hex) => `<span class="swatch-hero-cell" style="background:${hex}"></span>`)
               .join("")}</div>`
           : `<div class="card-media-placeholder">暂无样张预览</div>`;
-        const thumbHtml = item.thumb
-          ? `<img src="${escapeHtml(item.thumb)}" alt="${escapeHtml(item.name)} 样张预览" loading="lazy" />`
+
+        const mediaHtml = item.thumb
+          ? `<img src="${escapeHtml(item.thumb)}" data-look-src="${escapeHtml(item.thumb)}" data-orig-src="${escapeHtml(origPath)}" alt="${escapeHtml(item.name)} 样张预览" loading="lazy" />
+             <span class="hold-hint">按住看原图</span>`
           : swatchHero;
 
         return `
-          <article class="filter-card" data-id="${escapeHtml(item.id)}">
-            <div class="card-media" data-open-modal="${escapeHtml(item.id)}">
-              ${thumbHtml}
-              <div class="media-badges">
-                <div class="media-badges-left">
-                  ${groupBadge}
-                  <span class="brand-chip">${escapeHtml(item.brand_short)}</span>
-                </div>
-                ${deBadge}
-              </div>
+          <article class="card ${starred ? "selected" : ""}" data-id="${escapeHtml(item.id)}">
+            <div class="card-mat" data-inspect-id="${escapeHtml(item.id)}">
+              ${mediaHtml}
             </div>
-            ${item.thumb ? renderSwatchBar(item.swatches) : ""}
             <div class="card-body">
-              <div class="card-title-row">
+              <div class="card-top">
                 <h3 class="card-title">${escapeHtml(item.name)}</h3>
-                <a class="source-chip" href="${escapeHtml(item.source_url)}" target="_blank" rel="noopener" title="查看原始来源">
-                  ${escapeHtml(item.source_label)} ↗
-                </a>
+                <button class="star-btn ${starred ? "active" : ""}" type="button" data-star="${escapeHtml(item.id)}" title="${starred ? "移出收藏打包" : "加入收藏打包"}">${starred ? "★" : "☆"}</button>
               </div>
-              <p class="card-desc">${escapeHtml(item.description || (isClk ? "适用于 α7 IV 机内直出的创意外观滤镜" : "适用于 S-Log3 视频监看与后期调色的 3D-LUT"))}</p>
-              <div class="card-metrics">
-                <span>95% 色差 <strong>${item.delta_e_p95 != null ? item.delta_e_p95.toFixed(2) : "—"}</strong></span>
-                <span>大小 <strong>${fileMeta}</strong></span>
-                <span>更新 <strong>${escapeHtml(item.updated_at)}</strong></span>
+              <div class="card-meta-line">
+                <span class="src-dot" title="${escapeHtml(item.source_label)}">
+                  <span class="${isAuthor ? "dot-author" : "dot-comm"}"></span>${escapeHtml(item.source_label)}
+                </span>
+                <span>${escapeHtml(deText)}</span>
               </div>
               <div class="card-actions">
-                <a class="btn btn-primary" href="${escapeHtml(dlPath)}" download>${dlLabel}</a>
-                <button class="btn btn-secondary" type="button" data-open-modal="${escapeHtml(item.id)}">查看对比</button>
+                <a class="btn btn-jade" href="${escapeHtml(dlPath)}" download>${dlLabel}</a>
+                <button class="btn" type="button" data-open-modal="${escapeHtml(item.id)}">对比</button>
               </div>
             </div>
           </article>`;
       })
       .join("");
 
+    // Bind Hold-to-Compare (long-press swaps to original Sony ST, quick tap opens modal)
+    grid.querySelectorAll(".card-mat").forEach((mat) => {
+      const img = mat.querySelector("img");
+      const hint = mat.querySelector(".hold-hint");
+      let pressTimer = null;
+      let held = false;
+
+      const showOrig = () => {
+        if (!img || !img.dataset.origSrc) return;
+        held = true;
+        img.src = img.dataset.origSrc;
+        mat.classList.add("showing-orig");
+        if (hint) hint.textContent = "原图 · Sony ST";
+      };
+
+      const restoreLook = () => {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+        if (held && img && img.dataset.lookSrc) {
+          img.src = img.dataset.lookSrc;
+          mat.classList.remove("showing-orig");
+          if (hint) hint.textContent = "按住看原图";
+        }
+      };
+
+      mat.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        held = false;
+        pressTimer = setTimeout(showOrig, 140);
+      });
+      mat.addEventListener("pointerup", () => {
+        const wasHeld = held;
+        restoreLook();
+        if (!wasHeld) {
+          openModal(mat.dataset.inspectId);
+        }
+      });
+      mat.addEventListener("pointerleave", restoreLook);
+      mat.addEventListener("pointercancel", restoreLook);
+    });
+
     grid.querySelectorAll("[data-open-modal]").forEach((el) => {
       el.addEventListener("click", () => openModal(el.dataset.openModal));
     });
+
+    grid.querySelectorAll("[data-star]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.star;
+        if (state.collected.has(id)) state.collected.delete(id);
+        else state.collected.add(id);
+        updateCollectBar();
+        renderGallery();
+      });
+    });
   }
 
+  /* ==================== CUSTOM AF MODELS (AFM1 v1) ==================== */
+  function renderAfCategoryPills() {
+    const container = $("af-cat-pills");
+    if (!container || !afCatalog) return;
+    const models = afCatalog.models || [];
+    const counts = {};
+    models.forEach((m) => {
+      counts[m.category] = (counts[m.category] || 0) + 1;
+    });
+    const list = [{ id: "all", label: "全部模型", count: models.length }];
+    (afCatalog.categories || []).forEach((c) => {
+      if (counts[c.id]) list.push({ id: c.id, label: c.label, count: counts[c.id] });
+    });
+
+    container.innerHTML = list
+      .map((c) => {
+        const active = state.af.category === c.id ? "active" : "";
+        return `<button class="f-chip ${active}" type="button" data-af-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}<span class="f-count">${c.count}</span></button>`;
+      })
+      .join("");
+
+    container.querySelectorAll(".f-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.af.category = btn.dataset.afCat;
+        renderAfCategoryPills();
+        renderAfGrid();
+      });
+    });
+  }
+
+  function selectAfModel(modelId) {
+    if (!afCatalog) return;
+    const model = (afCatalog.models || []).find((m) => m.id === modelId) || (afCatalog.models || [])[0];
+    if (!model) return;
+    state.af.selectedId = model.id;
+
+    if ($("af-menu-badge")) $("af-menu-badge").textContent = model.badge || "AF";
+    if ($("af-menu-name")) $("af-menu-name").textContent = model.name || "";
+    if ($("af-menu-help")) $("af-menu-help").textContent = model.menu_desc || "";
+
+    const bodyBox = $("af-body-box");
+    const eyeBox = $("af-eye-box");
+    if (bodyBox && model.box) {
+      bodyBox.style.left = `${model.box.left}%`;
+      bodyBox.style.top = `${model.box.top}%`;
+      bodyBox.style.width = `${model.box.width}%`;
+      bodyBox.style.height = `${model.box.height}%`;
+    }
+    if (eyeBox && model.eye) {
+      eyeBox.style.left = `${model.eye.left}%`;
+      eyeBox.style.top = `${model.eye.top}%`;
+      eyeBox.style.width = `${model.eye.width}%`;
+      eyeBox.style.height = `${model.eye.height}%`;
+    }
+    if ($("af-hud-tag")) $("af-hud-tag").textContent = model.hud_tag || "";
+    if ($("af-eye-tag")) $("af-eye-tag").textContent = (model.eye && model.eye.label) || "LOCK";
+    if ($("af-hud-mode")) $("af-hud-mode").textContent = model.hud_mode || "";
+    if ($("af-hud-metrics")) $("af-hud-metrics").textContent = model.hud_metrics || "";
+
+    if ($("af-detail-cat")) $("af-detail-cat").textContent = model.category_label || "";
+    if ($("af-detail-host")) $("af-detail-host").textContent = `${model.host_slot || "AED2"} 宿主`;
+    if ($("af-detail-name")) $("af-detail-name").textContent = model.name || "";
+    if ($("af-detail-desc")) $("af-detail-desc").textContent = model.description || "";
+    if ($("af-detail-specs")) {
+      $("af-detail-specs").innerHTML = `
+        <div class="af-spec-item"><span>宿主通道</span><strong>${escapeHtml(model.host_slot)} · ${escapeHtml(model.host_route)}</strong></div>
+        <div class="af-spec-item"><span>载荷体积</span><strong>${escapeHtml(model.size_label)}</strong></div>
+        <div class="af-spec-item"><span>机内图标</span><strong>${escapeHtml(model.icon_spec)}</strong></div>
+        <div class="af-spec-item"><span>当前状态</span><strong>${escapeHtml(model.status_label)}</strong></div>
+      `;
+    }
+    if ($("af-detail-actions")) {
+      if (model.download_url) {
+        $("af-detail-actions").innerHTML = `<a class="btn btn-jade" href="${escapeHtml(model.download_url)}" download>下载 .afm 模型</a>`;
+      } else {
+        $("af-detail-actions").innerHTML = `<button class="btn" type="button" disabled>${escapeHtml(model.status_label)}</button>`;
+      }
+    }
+
+    renderAfGrid();
+  }
+
+  function renderAfGrid() {
+    const grid = $("af-grid");
+    if (!grid || !afCatalog) return;
+    const models = (afCatalog.models || []).filter(
+      (m) => state.af.category === "all" || m.category === state.af.category
+    );
+    if (!models.length) {
+      grid.innerHTML = `<div class="empty-result" style="grid-column:1/-1">当前分类暂无对焦模型。</div>`;
+      return;
+    }
+
+    grid.innerHTML = models
+      .map((m) => {
+        const active = state.af.selectedId === m.id ? "active" : "";
+        return `
+          <article class="af-card ${active}" data-af-id="${escapeHtml(m.id)}">
+            <div class="af-card-top">
+              <span class="source-chip">${escapeHtml(m.category_label)} · ${escapeHtml(m.host_slot)}</span>
+              <span class="af-status-badge">${escapeHtml(m.status_label)}</span>
+            </div>
+            <h3>${escapeHtml(m.name)}</h3>
+            <p>${escapeHtml(m.description)}</p>
+            <div class="af-card-meta">
+              <span>徽章：${escapeHtml(m.badge)} · ${escapeHtml(m.target)}</span>
+              <span>${escapeHtml(m.size_label)}</span>
+            </div>
+          </article>`;
+      })
+      .join("");
+
+    grid.querySelectorAll(".af-card").forEach((card) => {
+      card.addEventListener("click", () => selectAfModel(card.dataset.afId));
+    });
+  }
+
+  function wireAfToggles() {
+    const bindToggle = (chkId, targetId) => {
+      const chk = $(chkId);
+      const target = $(targetId);
+      if (chk && target) {
+        chk.addEventListener("change", () => {
+          target.style.opacity = chk.checked ? "1" : "0";
+        });
+      }
+    };
+    bindToggle("af-chk-menu", "af-sony-menu");
+    bindToggle("af-chk-body", "af-body-box");
+    bindToggle("af-chk-eye", "af-eye-box");
+    bindToggle("af-chk-hud", "af-hud-bar");
+  }
+
+  /* ==================== SWATCHES, SLIDER & MODAL ==================== */
   function renderDualSwatches(container, baseSwatches, targetSwatches) {
     if (!container || !Array.isArray(targetSwatches)) return;
     container.innerHTML = targetSwatches
@@ -332,7 +563,6 @@
     srcLink.href = item.source_url;
     $("modal-title").textContent = item.name;
 
-    // Previews
     const previews = item.previews || [];
     const camImgs = previews.filter((p) => p.role === "camera");
     const refImgs = previews.filter((p) => p.role === "reference");
@@ -378,7 +608,6 @@
       singleWrap.hidden = true;
     }
 
-    // Metadata
     $("modal-kv").innerHTML = `
       <div class="kv-item"><span>机内名称 / 图标</span><strong>${escapeHtml(item.clk_name || item.name)}${item.icon_label ? ` [${escapeHtml(item.icon_label)}]` : ""}</strong></div>
       <div class="kv-item"><span>平均色差 (ΔE00)</span><strong>${item.delta_e_mean != null ? item.delta_e_mean.toFixed(2) : "—"}</strong></div>
@@ -416,28 +645,28 @@
     document.body.style.overflow = "";
   }
 
-  async function downloadBatchZip(mode) {
+  /* ==================== BATCH ZIP PACKAGER ==================== */
+  async function downloadZipItems(items, btn, prefix) {
     if (!window.JSZip) {
       alert("JSZip 尚未加载完成，请稍后重试。");
       return;
     }
-    const items = getFiltered(mode);
     if (!items.length) return;
 
-    const btn = $(`btn-zip-${mode}`);
     const origText = btn.textContent;
     btn.disabled = true;
 
     try {
       const zip = new window.JSZip();
+      const isClk = state.fmt === "clk";
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         btn.textContent = `打包中 (${i + 1}/${items.length})...`;
-        const path = mode === "clk" ? item.clk_path : item.cube_path;
+        const path = isClk ? item.clk_path : item.cube_path;
         const resp = await fetch(path);
         if (!resp.ok) throw new Error(`下载失败: ${path}`);
         const buf = await resp.arrayBuffer();
-        const folder = mode === "clk" ? "PRIVATE/SONY/PRO/CLK" : "PRIVATE/SONY/PRO/LUT";
+        const folder = isClk ? "PRIVATE/SONY/PRO/CLK" : "PRIVATE/SONY/PRO/LUT";
         const fname = path.split("/").pop();
         zip.file(`${folder}/${fname}`, buf);
       }
@@ -445,7 +674,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = mode === "clk" ? `a7iv-clk-pack-${items.length}.zip` : `a7iv-video-lut-pack-${items.length}.zip`;
+      a.download = `${prefix}-${isClk ? "clk" : "lut"}-${items.length}.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -458,49 +687,20 @@
     }
   }
 
-  function wireControls(mode) {
-    const srcFilter = $(`${mode}-source-filter`);
-    if (srcFilter) {
-      srcFilter.addEventListener("change", (e) => {
-        state[mode].source = e.target.value;
-        renderGallery(mode);
-      });
-    }
-    $(`${mode}-sort`).addEventListener("change", (e) => {
-      state[mode].sort = e.target.value;
-      renderGallery(mode);
-    });
-    $(`${mode}-search`).addEventListener("input", (e) => {
-      state[mode].query = e.target.value;
-      renderGallery(mode);
-    });
-    $(`btn-zip-${mode}`).addEventListener("click", () => downloadBatchZip(mode));
-  }
-
-  const THEME_CYCLE = ["auto", "dark", "light"];
-  const THEME_LABELS = { auto: "◐ 跟随系统", dark: "● 纯黑", light: "○ 浅色" };
-
-  function applyTheme(mode) {
-    const valid = THEME_CYCLE.includes(mode) ? mode : "auto";
-    document.documentElement.dataset.theme = valid;
-    localStorage.setItem("a7iv-theme", valid);
-    const btn = $("btn-theme-toggle");
-    if (btn) btn.textContent = THEME_LABELS[valid];
-  }
-
+  /* ==================== INIT ==================== */
   async function init() {
-    // Theme toggle (auto -> dark -> light)
-    applyTheme(localStorage.getItem("a7iv-theme") || "auto");
-    const themeBtn = $("btn-theme-toggle");
-    if (themeBtn) {
-      themeBtn.addEventListener("click", () => {
-        const cur = document.documentElement.dataset.theme || "auto";
-        const next = THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length];
-        applyTheme(next);
-      });
+    let savedMode = "darkroom";
+    try {
+      savedMode = localStorage.getItem("a7iv-mode-v3") || "darkroom";
+    } catch {
+      savedMode = "darkroom";
     }
+    applyMode(savedMode);
 
-    // Tab navigation
+    document.querySelectorAll(".mode-btn[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => applyMode(btn.dataset.mode));
+    });
+
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -511,12 +711,15 @@
       });
     });
 
+    document.querySelectorAll(".fmt-btn[data-fmt]").forEach((btn) => {
+      btn.addEventListener("click", () => setFormat(btn.dataset.fmt));
+    });
+
     const initialHash = location.hash.replace("#", "");
-    if (["clk", "cube", "converter"].includes(initialHash)) {
+    if (["library", "clk", "cube", "converter", "af"].includes(initialHash)) {
       switchTab(initialHash);
     }
 
-    // Copy SD path buttons
     document.querySelectorAll(".copy-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
@@ -530,7 +733,28 @@
       });
     });
 
-    // Modal close handlers
+    $("lib-sort").addEventListener("change", (e) => {
+      state.sort = e.target.value;
+      renderGallery();
+    });
+    $("lib-search").addEventListener("input", (e) => {
+      state.query = e.target.value;
+      renderGallery();
+    });
+    $("btn-zip-lib").addEventListener("click", () => {
+      downloadZipItems(getFiltered(), $("btn-zip-lib"), "a7iv-filtered");
+    });
+    $("btn-zip-selected").addEventListener("click", () => {
+      if (!manifest) return;
+      const selected = manifest.filters.filter((f) => state.collected.has(f.id));
+      downloadZipItems(selected, $("btn-zip-selected"), "a7iv-selected");
+    });
+    $("btn-clear-collect").addEventListener("click", () => {
+      state.collected.clear();
+      updateCollectBar();
+      renderGallery();
+    });
+
     $("modal-close").addEventListener("click", closeModal);
     $("detail-modal").addEventListener("click", (e) => {
       if (e.target === $("detail-modal")) closeModal();
@@ -539,9 +763,25 @@
       if (e.key === "Escape" && !$("detail-modal").hidden) closeModal();
     });
 
-    wireControls("clk");
-    wireControls("cube");
+    wireAfToggles();
 
+    // Load AF models catalog
+    try {
+      const afResp = await fetch("af-models.json");
+      if (afResp.ok) {
+        afCatalog = await afResp.json();
+        const totalEl = $("stat-af-total-label");
+        if (totalEl) totalEl.textContent = `共 ${(afCatalog.models || []).length} 个模型条目`;
+        renderAfCategoryPills();
+        if (afCatalog.models && afCatalog.models.length) {
+          selectAfModel(afCatalog.models[0].id);
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+
+    // Load Color Look / LUT manifest
     try {
       const resp = await fetch("manifest.json");
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -551,27 +791,17 @@
       const byGroup = (manifest.counts && manifest.counts.by_group) || {};
       const authorCount = byGroup.author ?? 0;
       const communityCount = byGroup.community ?? manifest.counts.total;
+      const countsEl = $("lib-counts-meta");
+      if (countsEl) {
+        countsEl.textContent = `${manifest.counts.total} 款 · ${authorCount} 作者转换 · ${communityCount} 第三方社区`;
+      }
 
-      $("stat-clk-total").textContent = manifest.counts.total;
-      if ($("stat-clk-author")) $("stat-clk-author").textContent = authorCount;
-      if ($("stat-clk-community")) $("stat-clk-community").textContent = communityCount;
-
-      $("stat-cube-total").textContent = manifest.counts.total;
-      if ($("stat-cube-author")) $("stat-cube-author").textContent = authorCount;
-      if ($("stat-cube-community")) $("stat-cube-community").textContent = communityCount;
-
-      renderGroupTabs("clk");
-      renderGroupTabs("cube");
-      renderCommunityTabs("clk");
-      renderCommunityTabs("cube");
-      renderBrandPills("clk");
-      renderBrandPills("cube");
-      renderGallery("clk");
-      renderGallery("cube");
+      renderGroupTabs();
+      renderCommunityTabs();
+      renderBrandPills();
+      renderGallery();
     } catch (err) {
-      const msg = `<div class="empty-result" style="grid-column:1/-1">无法加载 manifest.json（${escapeHtml(err.message)}）。请先运行 <code>python -B site/scripts/build_catalog.py</code> 并通过本地 HTTP 服务打开。</div>`;
-      $("clk-grid").innerHTML = msg;
-      $("cube-grid").innerHTML = msg;
+      $("lib-grid").innerHTML = `<div class="empty-result" style="grid-column:1/-1">无法加载 manifest.json（${escapeHtml(err.message)}）。请先运行 <code>python -B site/scripts/build_catalog.py</code> 并通过本地 HTTP 服务打开。</div>`;
     }
   }
 

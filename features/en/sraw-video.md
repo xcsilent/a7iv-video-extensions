@@ -23,7 +23,7 @@
 | Sensor Mode (Raw Geometry) | Frame Rate | Approximate `RAW6` Sustained Rate | Recommended Media |
 | --- | ---: | ---: | --- |
 | Full-Frame 3.5K (`3504×2336`) | 59.94p | ~**`490 MB/s`** | USB 3.2 Gen 2 (10 Gbps) SSD |
-| S35 4K 3:2 (`4672×3114`) | 50.00p | ~**`727 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD |
+| S35 4K 3:2 (`5024×3350`) | 50.00p | ~**`842 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD (≥ 850 MB/s post-SLC) |
 | S35 4K 16:9 (`4672×2628`) | 59.94p | ~**`736 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD |
 | Full-Frame 7K (`7008×3942`) | 29.97p | ~**`828 MB/s`** | High sustained-write USB 3.2 Gen 2 SSD (≥ 850 MB/s post-SLC) |
 | 5.8K 1.2x (`5760×3240`) | 50.00p | ~**`933 MB/s`** | Flagship sustained-write USB 3.2 Gen 2 SSD |

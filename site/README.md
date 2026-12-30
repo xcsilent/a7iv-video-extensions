@@ -6,10 +6,10 @@
 
 ## 包含模块
 
-1. **创意外观+ (`.clk`)**：拷贝至 SD 卡 `/PRIVATE/SONY/PRO/CLK/` 即可在相机内直接调用拍照直出，分为两大专区：
+1. **创意外观+ (`.clk`)**：拷贝至 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`**（插件双卡槽均自动扫描这两条路径）即可在相机内直接调用拍照/视频直出，分为两大专区：
    - **作者转换**：由本项目作者亲自转换并校验色差的滤镜（目前已收录 10 款「富士数码 · 官方 F-Log2」胶片模拟，后续持续扩展）。
    - **第三方社区**：按仓库作者提供子分页切换，收录 **Hearts-Ace (`#m4`)**（166 款）与 **Erlla (M4 Color Lab)**（32 款）开源社区滤镜，涵盖富士、理光、柯达、徕卡、佳能、尼康等品牌。
-2. **视频 LUT (`.cube`)**：与每款 `.clk` 一一对应的 17×17×17 索尼原生规格视频 `.cube`（输入 `S-Log3 / S-Gamut3.Cine`，输出 `Rec.709`，拷贝至 SD 卡 `/PRIVATE/SONY/PRO/LUT/`），支持机内 Log 拍摄监看与 `PPLUT1–4` 直出，也适用于达芬奇 / Premiere / FCPX。
+2. **视频 LUT (`.cube`)**：与每款 `.clk` 一一对应的 17×17×17 索尼原生规格视频 `.cube`（输入 `S-Log3 / S-Gamut3.Cine`，输出 `Rec.709`，拷贝至 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡 `/SONY/PRO/LUT/`**），支持机内 Log 拍摄监看与 `PPLUT1–4` 直出，也适用于达芬奇 / Premiere / FCPX。
 3. **纯本地双向格式转换（`.clk ⇄ 后期预设`）**：基于 Pyodide (WebAssembly + NumPy + Pillow) 在浏览器本地运行，文件不上传服务器：
    - **做成相机滤镜（`→ .clk`）**：支持 Lightroom / ACR `.xmp`、Adobe `.dcp`、dcpTool `.xml`、通用 sRGB `.cube`、Erlla / Hearts-Ace `.json` 以及 R5CUST4 多槽位 `.bin`。
    - **导出给后期软件（`.clk →`）**：支持一键导出 `.xmp`（33³）、`.dcp`、`.xml`、33³ sRGB `.cube` 与 17³ S-Log3 `.cube`，并支持上传本地照片实时拖动滑块试看效果。
