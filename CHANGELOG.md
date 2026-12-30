@@ -6,6 +6,19 @@
 
 ---
 
+## 上线在线滤镜模型库 A7 IV Color & AF Lab（GitHub Pages）与文档焕新（2026-12-30）
+
+正式通过 GitHub Pages 发布 **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)** 纯静态在线站，并同步更新中英文首页文档：
+
+1. **A7 IV Color & AF Lab 在线滤镜与对焦模型库（[site/](site/README.md)）**：
+   - 收录 **208 套创意外观+（`.clk`）**（10 套作者转换官方富士 F-Log2 胶片模拟 + 166 套 Hearts-Ace `#m4` + 32 套 Erlla）及 **1:1 配套 17³ `S-Log3 → Rec.709` 视频 `.cube` LUT**，内置 Pyodide WebAssembly 纯浏览器本地双向格式转换器（`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`）与本地样张实时对比。
+   - 上架首个自定义对焦模型 **`Car 2026 · AED2 v1`（`car_aed2_2026.afm`，`AFM1 v1` 容器、`1,029,916 B`、SHA-256 `5555e8b3042ab354d1416555f139c291794d42da36579a753866ccdd459b6dd1`）**，提供取景器 HUD / 机内 Fn 融合菜单交互预览与离线训练评估指标面板。
+   - 新增 `.github/workflows/deploy-pages.yml` 自动部署流程，推送 `main` 即自动发布至 GitHub Pages。
+2. **中英文首页文档调整（[README.md](README.md) / [README_EN.md](README_EN.md)）**：
+   - 补齐 3.2K 100p、双原生 ISO Cine EI、创意外观+（`.clk` v1）、自定义对焦模型（`.afm`）、副厂电池解限说明与 SD / CFA 卡导入路径速查表，并直链在线滤镜模型库。
+
+---
+
 ## SRAW Studio v0.11 与 Android USB 工具箱 v0.21（2026-12-27）
 
 同步桌面工作站 **SRAW Studio `v0.11`** 与原生 **Android USB-C OTG 工具箱 `v0.21`** 的最新源码、安全加固与版本升级：

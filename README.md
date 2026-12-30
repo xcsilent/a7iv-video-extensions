@@ -9,10 +9,10 @@
 > **救砖边界**：无 Multi 刷机线 + RP2040-Zero 启动桥时，仅靠软件备份关键分区**不等于**具备硬件级救砖能力。
 > **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、开源源码、配套工具与技术文档，需自备官方 Ver. 6.02 原件本地离线重建。
 
-**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展、智能对焦、刷机维护与色彩/RAW 后期闭环方案：包含 **7 档扩展视频（含 3.2K 100p）、USB-C SSD sRAW、双原生 ISO Cine EI、创意外观+（`.clk`）与自定义对焦识别模型（`.afm`）固件补丁**、跨平台原生桌面工作站 **[SRAW Studio](tools/sraw_studio/README.md)**（Rust + `wgpu`/`egui`）、免 Root / 免 Fastboot 的 **[Android USB-C OTG 工具箱](tools/a7iv_android_tool/README.md)**，以及在线滤镜与模型库 **[A7 IV Color & AF Lab](site/README.md)**。
+**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展、智能对焦、刷机维护与色彩/RAW 后期闭环方案：包含 **7 档扩展视频（含 3.2K 100p）、USB-C SSD sRAW、双原生 ISO Cine EI、创意外观+（`.clk`）与自定义对焦识别模型（`.afm`）固件补丁**、跨平台原生桌面工作站 **[SRAW Studio](tools/sraw_studio/README.md)**（Rust + `wgpu`/`egui`）、免 Root / 免 Fastboot 的 **[Android USB-C OTG 工具箱](tools/a7iv_android_tool/README.md)**，以及在线滤镜与模型库 **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)**（[站点说明](site/README.md)）。
 
 > [!TIP]
-> **🎨 在线滤镜模型库｜[A7 IV Color & AF Lab（`site/`）](site/README.md)**（详见[下方完整介绍](#在线滤镜模型库a7-iv-color--af-lab)）
+> **🎨 在线滤镜模型库｜[A7 IV Color & AF Lab（在线访问 ↗）](https://xcsilent.github.io/a7iv-video-extensions/)** · [站点说明](site/README.md)（详见[下方完整介绍](#在线滤镜模型库a7-iv-color--af-lab)）
 > - **208 套机内滤镜 + 1:1 配套视频 LUT**：含 10 套官方富士 F-Log2 胶片模拟、Hearts-Ace 166 套与 Erlla 32 套 `.clk` 及对应 17³ `S-Log3 → Rec.709` `.cube`，内置浏览器本地双向转换器（`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`）与本地样张实时对比。
 > - **自定义对焦识别模型库（`.afm` / `AFM1 v1`）**：支持 `AED2`（四文件双字典主力）与 `BED`（双文件轻量）双宿主共存、机身持久库上限 16 套，导入后直接融入原厂「脸/眼摄体检测」列表（含汽车/火车、飞机、昆虫等方向）。
 > - **存储卡导入路径速查**：`.clk` 放 **SD `/PRIVATE/SONY/PRO/CLK/`** · **CFA `/SONY/PRO/CLK/`**；`.cube` LUT 放 **SD `/PRIVATE/SONY/PRO/LUT/`** · **CFA `/SONY/PRO/LUT/`**；`.afm` 对焦模型放 **SD `/PRIVATE/SONY/PRO/AF/`** · **CFA `/SONY/PRO/AF/`**。
@@ -65,8 +65,8 @@
 | 新增功能 | 核心能力与支持规格 | 详细说明 |
 | --- | --- | --- |
 | **Cine EI / Cine EI Quick** | 解锁完整「Log 拍摄」菜单（`关 / 灵活 ISO / Cine EI Quick / Cine EI`），支持 `800 / 3200` 双原生基础 ISO 与 `< 1 ms` 硬件 `VFX MLUT EIGAIN` 实时监看补偿，不改变录制 MP4 物理基础 ISO 噪点与宽容度 | — |
-| **创意外观+（`.clk` v1）** | 照片与视频通用的自定义 `.clk` 风格，融入快捷入口、Main1 与 Fn 菜单（图标 `U+E662`）；支持 SD 卡 `/PRIVATE/SONY/PRO/CLK/` 与 CFA 卡 `/SONY/PRO/CLK/` | [A7 IV Color & AF Lab](site/README.md) |
-| **自定义对焦模型（`.afm`）** | 基于 SA07 片上神经网络的 `AED2`（四文件双字典）/ `BED`（双文件轻量）双宿主插件，支持上限 16 套机身持久库并直接融入原厂「脸/眼摄体检测」列表（SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`） | [A7 IV Color & AF Lab](site/README.md) |
+| **创意外观+（`.clk` v1）** | 照片与视频通用的自定义 `.clk` 风格，融入快捷入口、Main1 与 Fn 菜单（图标 `U+E662`）；支持 SD 卡 `/PRIVATE/SONY/PRO/CLK/` 与 CFA 卡 `/SONY/PRO/CLK/` | [在线滤镜库 ↗](https://xcsilent.github.io/a7iv-video-extensions/) |
+| **自定义对焦模型（`.afm`）** | 基于 SA07 片上神经网络的 `AED2`（四文件双字典）/ `BED`（双文件轻量）双宿主插件，支持上限 16 套机身持久库并直接融入原厂「脸/眼摄体检测」列表（SD `/PRIVATE/SONY/PRO/AF/` · CFA `/SONY/PRO/AF/`） | [在线模型库 ↗](https://xcsilent.github.io/a7iv-video-extensions/) |
 | **原生自定义 3D-LUT** | 导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，支持 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐 | [LUT 指南](features/custom-lut.md) |
 | **副厂镜头对焦协议解限** | 解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线验证](src/cp/tests/test_cp_lens_unfiltered.py) |
 | **副厂电池认证解限** | 解除机身单电池与竖拍手柄双槽位的副厂电池软认证弹窗与电量隐藏限制，完整保留内核 `upm.ko` 底层硬件安全保护 | — |
@@ -136,7 +136,7 @@
 
 ## 在线滤镜模型库：A7 IV Color & AF Lab
 
-配合机内 **创意外观+（`.clk`）**、**自定义 3D-LUT（`.cube`）** 与 **自定义对焦识别模型（`.afm`）**，本项目提供可直接在线访问的 **[A7 IV Color & AF Lab](site/README.md)**（纯静态页面，转换全程在浏览器本地离线运行）：
+配合机内 **创意外观+（`.clk`）**、**自定义 3D-LUT（`.cube`）** 与 **自定义对焦识别模型（`.afm`）**，本项目提供可直接在线访问的 **[A7 IV Color & AF Lab（https://xcsilent.github.io/a7iv-video-extensions/）](https://xcsilent.github.io/a7iv-video-extensions/)**（纯静态页面，转换全程在浏览器本地离线运行，详见 [site/README.md](site/README.md)）：
 
 - **创意外观+（`.clk`）精选滤镜库**：收录 **10 套作者转换的官方富士 F-Log2 胶片模拟**、**Hearts-Ace（`#m4`）166 套**与 **Erlla（M4 Color Lab）32 套**创意外观；拷入 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`** 即可机内照片/视频通用加载。
 - **1:1 配套视频 `.cube` LUT**：为滤镜库同步提供 17³ `S-Log3 / S-Gamut3.Cine → Rec.709` 视频监看与直出 LUT；拷入 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡 `/SONY/PRO/LUT/`** 即可在「管理用户 LUT」导入，打通静态照片 `.clk` 与 S-Log3 视频色彩统一。
@@ -254,7 +254,7 @@ a7iv-video-extensions/
 ├── assets/                        # 实拍对比图与静态资源
 ├── features/                      # 扩展格式、5.8K/4K/OG/S35/sRAW/LUT/坏点指南（含 en/）
 ├── docs/technical/                # 面向开发者的核心代码实现原理与架构图（含 en/）
-├── site/                          # A7 IV Color Lab 纯静态 GitHub Pages 滤镜库与 .clk 转换器
+├── site/                          # A7 IV Color & AF Lab 纯静态 GitHub Pages 滤镜/对焦模型库与 .clk 转换器
 ├── src/                           # 稳定主分支核心源码（AP/CP、构建脚本、离线回归测试）
 ├── tools/                         # SRAW Studio（sraw_studio/）、Android 工具箱（a7iv_android_tool/）、SSH 与维护脚本
 └── patch/                         # 零依赖重建脚本 apply.py、主线全分类 JSON 差分及 optional-ssh/ 补丁
@@ -271,7 +271,7 @@ a7iv-video-extensions/
 - **「扩展格式」菜单在哪里？为什么看不到 5.8K、S35 4K 3:2 或 3.2K 100p？**
   拨盘切至「电影（Movie）」，在「图像质量 → 文件格式」同级即可看到「扩展格式」，也可经 Main1 瓷贴、Fn 菜单或自定义键（Screen 212）快速切换。**`5.8K>4K 1.2x`、`5.8K>HD 1.2x`、`S35 4K 3:2` 与 `3.2K 100p` 均需先将机身切换为 PAL 制式**。任选原厂格式即可退出；切到照片/直接录像/S&Q 时自动隔离关闭。
 - **自定义 `.cube` LUT、`.clk` 创意外观+ 与 `.afm` 对焦模型在 SD 卡 / CFA 卡分别放哪里？换卡或拆电池会丢吗？**
-  `.cube` 视频 LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/LUT/`**，导入 `User1–User16` 后持久化于机身（需封包时按 [AGENTS.md](AGENTS.md) 建立 `/usr/data/lut -> /cert/lut` 软链）。`.clk` 创意外观+ 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡 `/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描）。`.afm` 对焦模型放 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`**，导入机身持久库（上限 16 套）后拔卡与断电冷重启均自动保留恢复。三类资源均可在 **[A7 IV Color & AF Lab](site/README.md)** 浏览或转换。
+  `.cube` 视频 LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/LUT/`**，导入 `User1–User16` 后持久化于机身（需封包时按 [AGENTS.md](AGENTS.md) 建立 `/usr/data/lut -> /cert/lut` 软链）。`.clk` 创意外观+ 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡 `/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描）。`.afm` 对焦模型放 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`**，导入机身持久库（上限 16 套）后拔卡与断电冷重启均自动保留恢复。三类资源均可在 **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)** 浏览或转换。
 - **自定义对焦模型（`.afm`）会影响原厂人/动物/鸟类识别吗？**
   不会。导入后的 `.afm` 模型直接融合到原厂「脸/眼摄体检测」列表与 Fn / 自定义键中，与原厂人、动物、鸟类并列自由切换；支持 `AED2`（四文件双字典）与 `BED`（双文件轻量）双宿主共存与无撕裂热重载，切回原厂选项即刻恢复原生字典。
 - **Cine EI 调整曝光指数（EI）会影响录制 MP4 的噪点或动态范围吗？**

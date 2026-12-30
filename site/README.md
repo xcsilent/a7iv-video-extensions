@@ -1,5 +1,7 @@
 # A7 IV Color & AF Lab（在线滤镜库、格式转换与自定义对焦模型）
 
+> **在线访问**：**[https://xcsilent.github.io/a7iv-video-extensions/](https://xcsilent.github.io/a7iv-video-extensions/)**（GitHub Pages 静态托管，格式转换全程在浏览器本地运行）
+
 面向 **Sony α7 IV (ILCE-7M4)** 的纯静态在线滤镜库、浏览器本地格式转换工具与自定义对焦模型展示站。
 
 > **设计文档与架构思路**：完整架构、色彩管线、分组逻辑、实测精度基线与复核清单见 [docs/color-lab-design.md](../docs/color-lab-design.md)。

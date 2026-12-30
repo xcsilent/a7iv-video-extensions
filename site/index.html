@@ -336,7 +336,7 @@
         <!-- Left: Live Viewfinder HUD + In-Camera Menu Preview -->
         <div class="panel-box af-viewer-panel">
           <div class="af-stage" id="af-stage">
-            <img class="af-stage-img" id="af-stage-img" src="assets/af/car_aed2_demo.webp" alt="Car 2026 · AED2 v3 对焦演示" decoding="async" />
+            <img class="af-stage-img" id="af-stage-img" src="assets/af/car_aed2_demo.webp" alt="Car 2026 · AED2 v1 对焦演示" decoding="async" />
             <div class="af-stage-vignette" aria-hidden="true"></div>
             <div class="af-grid-lines" aria-hidden="true"></div>
             <div class="af-crosshair" aria-hidden="true"></div>
@@ -355,20 +355,20 @@
               </div>
               <div class="af-sony-menu-row active" id="af-menu-active-row">
                 <span class="af-menu-ico custom" id="af-menu-badge">CAR</span>
-                <span id="af-menu-name">Car 2026（汽车识别）</span>
+                <span id="af-menu-name">Car 2026 · AED2 v1（汽车识别）</span>
               </div>
-              <div class="af-sony-menu-help" id="af-menu-help">Detects cars and road vehicles.</div>
+              <div class="af-sony-menu-help" id="af-menu-help">Detects cars and vehicles (AED2 v1).</div>
             </div>
 
             <div class="af-body-box" id="af-body-box">
-              <span class="af-body-tag" id="af-hud-tag">CAR · BED HOST 98.6%</span>
+              <span class="af-body-tag" id="af-hud-tag">CAR · AED2 v1 99.1%</span>
             </div>
             <div class="af-eye-box" id="af-eye-box">
-              <span class="af-eye-tag" id="af-eye-tag">CABIN 97.4%</span>
+              <span class="af-eye-tag" id="af-eye-tag">FRONT 98.2%</span>
             </div>
             <div class="af-hud" id="af-hud-bar">
-              <span id="af-hud-mode">AF-C · 广域跟踪 [Car 2026 · BED]</span>
-              <span id="af-hud-metrics">SA07 SRAM · 2-File BED</span>
+              <span id="af-hud-mode">AF-C · 广域跟踪 [Car 2026 · AED2]</span>
+              <span id="af-hud-metrics">SA07 Dual-Dict · 4-File AED2</span>
             </div>
           </div>
           <div class="af-viewer-bar">
@@ -387,11 +387,11 @@
           <div>
             <div class="af-spec-top-tags">
               <span class="header-meta" id="af-detail-cat">汽车 / 火车</span>
-              <span class="af-host-pill" id="af-detail-host">BED 宿主</span>
+              <span class="af-host-pill" id="af-detail-host">AED2 宿主</span>
             </div>
-            <h2 class="af-detail-title" id="af-detail-name">Car 2026（汽车识别）</h2>
+            <h2 class="af-detail-title" id="af-detail-name">Car 2026 · AED2 v1（汽车识别 · 主力）</h2>
             <p class="af-detail-desc" id="af-detail-desc">
-              基于 SA_AED2_SA07 v3 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型，内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。
+              基于 SA_AED2_SA07 v1 四文件双字典 + 双 s2f 映射表架构训练的汽车识别模型，内置原生 70×60 汽车图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。
             </p>
           </div>
           <div class="af-train-box" id="af-detail-metrics" hidden></div>
@@ -402,7 +402,7 @@
 
       <div class="toolbar-row" style="margin-top:16px">
         <div class="chip-row" id="af-cat-pills"></div>
-        <span class="header-meta" id="stat-af-total-label">共 4 个模型条目</span>
+        <span class="header-meta" id="stat-af-total-label">共 2 个模型条目</span>
       </div>
 
       <div class="af-card-grid" id="af-grid" aria-live="polite"></div>
