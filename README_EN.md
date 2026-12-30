@@ -148,6 +148,8 @@ Paired with on-camera **Creative Look+ (`.clk`)** and **Custom 3D-LUTs (`.cube`)
 | **Creative Look+ (`.clk`)** | `/PRIVATE/SONY/PRO/CLK/` | `/SONY/PRO/CLK/` | ASCII filenames recommended; plugin scans both paths on both slots |
 | **Custom 3D-LUT (`.cube`)** | `/PRIVATE/SONY/PRO/LUT/` | `/SONY/PRO/LUT/` | Standard Sony card path convention; persists in camera after import |
 
+> **Creative Look+ (`.clk`) Compatibility & Thanks**: This project's `.clk` plugin and converter use a different architecture and implementation; for community interoperability, the converter supports importing the public color recipe formats (`.json` / `.bin`) shared in the Hearts-Ace and Erlla repositories. Thanks to **Hearts-Ace** and **Erlla** for openly sharing their color-format work and community looks.
+
 ---
 
 ## Offline Rebuild, Optional SSH & Developer Reference
@@ -294,8 +296,8 @@ Thanks to the authors and contributors of the following upstream projects (the A
 
 | Project | Reference Scope |
 | --- | --- |
-| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | Firmware unpacking, FAT handling, update packaging, verifier patch, Ver. 6.02 checksums, USB OTG/handshake & on-camera USB menu reference, plus 32 M4 Color Lab looks. [Upstream License](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
-| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | 166 `#m4` creative look profiles featured in A7 IV Color Lab. |
+| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | Firmware unpacking, FAT handling, update packaging, verifier patch, Ver. 6.02 checksums, USB OTG/handshake & on-camera USB menu reference; thanks for sharing M4 Color Lab color formats and 32 community looks (this project's `.clk` uses a different architecture, supporting format conversion). [Upstream License](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
+| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | Thanks for sharing color-format documentation and 166 `#m4` community looks (this project's `.clk` uses a different architecture, supporting format conversion). |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | α7 IV 23.98p / 25p Open Gate research, non-standard frame muxing, readout reference data, and verifier logic. [Upstream License](https://github.com/ArcaneLantern/a7iv-open-gate-test/blob/2f2a02190808797a01b31a27d5eb17cfea3d4820/LICENSE) |
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | Fastboot-free installation research and design ideas. |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | Serial boot, RP2040 bridge, Fastboot payload, and eMMC access. |

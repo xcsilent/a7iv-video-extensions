@@ -44,6 +44,8 @@ python -m http.server 8080 -d a7iv-video-extensions/site
 
 ## 上游色彩来源与致谢
 
+> **说明**：本项目的 `.clk` 插件与转换器与 Hearts-Ace、Erlla 仓库采用不同的架构与实现，转换器结合公开仓库的色彩配方格式提供兼容转换。感谢两位作者公开分享色彩格式资料与社区滤镜。
+
 - **作者转换**：富士官方 GFX ETERNA 55 F-Log2 65³ LUT（经 `tools/clk/convert_flog2_cube.py` 精确转换至索尼 α7 IV `.clk` 与 `S-Log3 / S-Gamut3.Cine` 17³ `.cube`）
 - **第三方社区 · Hearts-Ace (`#m4`)**：[`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) · [在线库](https://hearts-ace.github.io/sony-a7r5-custom-firmware/#m4)
 - **第三方社区 · Erlla (M4 Color Lab)**：[`Erlla/sony-a7m4-custom-firmware`](https://github.com/Erlla/sony-a7m4-custom-firmware) · [在线库](https://erlla.github.io/sony-a7m4-custom-firmware/)

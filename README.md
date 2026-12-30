@@ -148,6 +148,8 @@
 | **创意外观+（`.clk`）** | `/PRIVATE/SONY/PRO/CLK/` | `/SONY/PRO/CLK/` | 建议 ASCII 文件名；插件双卡槽均兼容扫描两条路径 |
 | **自定义 3D-LUT（`.cube`）** | `/PRIVATE/SONY/PRO/LUT/` | `/SONY/PRO/LUT/` | 遵循索尼原厂卡槽路径规范，导入后持久化于机身 |
 
+> **创意外观+（`.clk`）格式兼容与致谢**：本项目的 `.clk` 插件与转换器采用不同的架构与实现；为便于社区滤镜互通，转换器结合公开仓库的色彩配方格式（`.json` / `.bin`）提供了兼容转换支持。感谢 **Hearts-Ace** 与 **Erlla** 公开分享色彩格式资料与丰富的社区滤镜。
+
 ---
 
 ## 离线复现、可选 SSH 与开发者参考
@@ -294,8 +296,8 @@ a7iv-video-extensions/
 
 | 项目 | 参考内容 |
 | --- | --- |
-| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | 固件解包、FAT 处理、更新包封装、校验器 patch、官方 6.02 校验资料、USB OTG/握手参考、机内 USB 菜单参考及 M4 Color Lab 32 套风格。[上游许可](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
-| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | A7 IV Color Lab 收录的 `#m4` 系列 166 套创意外观风格参考与上游创作。 |
+| [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware/tree/79c3663b1ac4fda98047c2c4f5769b9d60d25920) | 固件解包、FAT 处理、更新包封装、校验器 patch、官方 6.02 校验资料、USB OTG/握手与机内 USB 菜单参考；感谢公开 M4 Color Lab 色彩格式与 32 套社区风格（本项目 `.clk` 采用不同架构实现，支持格式兼容转换）。[上游许可](https://github.com/Erlla/sony-a7m4-custom-firmware/blob/79c3663b1ac4fda98047c2c4f5769b9d60d25920/LICENSE) |
+| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | 感谢公开色彩格式资料与 `#m4` 系列 166 套社区创意外观风格（本项目 `.clk` 采用不同架构实现，支持格式兼容转换）。 |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | α7 IV 23.98p / 25p Open Gate 实验、非标准画幅封装、理论读出时间对照及校验器逻辑参考。[上游许可](https://github.com/ArcaneLantern/a7iv-open-gate-test/blob/2f2a02190808797a01b31a27d5eb17cfea3d4820/LICENSE) |
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | 免 Fastboot 安装方案的研究与实现思路。 |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | 串行启动、RP2040 桥、Fastboot payload 与 eMMC 访问。 |
