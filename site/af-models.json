@@ -49,33 +49,38 @@
     },
     {
       "id": "airplane-aed2",
-      "name": "Airplane Tracker（飞机识别）",
+      "name": "Airplane 2026 · AED2 v1（飞机识别 · 主力）",
       "badge": "AIR",
       "category": "airplane",
       "category_label": "飞机",
       "host_slot": "AED2",
       "host_route": "Animal 通道 (4 文件)",
-      "status": "planned",
-      "status_label": "规划中",
+      "status": "available",
+      "status_label": "已上架 · 可下载",
       "target": "民航客机 / 战斗机机头与座舱",
-      "size_label": "~1.03 MB (1,029,192 B)",
+      "size_label": "~1.01 MB (1,029,928 B)",
       "icon_spec": "70×60 官方飞机图标 / AFMI",
-      "i18n_spec": "AFML 多语言（对齐 34 语）",
-      "menu_desc": "Detects airplanes and aircraft noses.",
-      "hud_tag": "AIRPLANE · AED2 HOST 98.3%",
-      "hud_mode": "AF-C · 远距追焦 [Airplane · AED2]",
+      "i18n_spec": "AFML 多语言（中 / 英 / 日）",
+      "menu_desc": "Detects airplanes and aircraft (AED2 v1).",
+      "hud_tag": "AIR · AED2 v1 98.7%",
+      "hud_mode": "AF-C · 远距追焦 [Airplane 2026 · AED2]",
       "hud_metrics": "SA07 Dual-Dict · 4-File AED2",
       "preview_image": "assets/af/airplane_demo.webp",
       "box": { "left": 29, "top": 33, "width": 60, "height": 39 },
       "eye": { "left": 78, "top": 34, "width": 10, "height": 13, "label": "NOSE 96.9%" },
-      "description": "规划中：面向机场拍机与航展高速掠过场景，优先锁定机头与驾驶舱位置；支持在 Fn 菜单与自定义键直接与原厂人/动物/鸟类快速切换。",
-      "training_metrics_title": "规划架构与进度",
-      "training_pipeline": "SA_AED2_SA07 v1 · Planned",
+      "description": "主力推荐：基于 SA_AED2_SA07 v1 四文件双字典（长宽比视角特化 + 天空飞鸟/风筝抗干扰）+ 双 s2f 映射表架构训练的飞机识别模型，面向机场拍机与航展高速掠过场景，内置原生 70×60 飞机图标与多语言说明，支持无撕裂热重载与冷启动自动恢复。",
+      "training_metrics_title": "训练与评估结果",
+      "training_pipeline": "SA_AED2_SA07 v1 · Model v1.0",
       "training_metrics": [
-        { "label": "目标架构", "value": "四文件双字典 + 双 s2f" },
-        { "label": "当前进度", "value": "规划中（待训练与实机验证）" }
+        { "label": "盲测 AUC（dicA / dicB）", "value": "0.9685 / 0.9770" },
+        { "label": "黄昏 + 虚焦 AUC", "value": "0.9000 / 0.9413" },
+        { "label": "关键点定位误差 (MAE)", "value": "2.78 px / 2.76 px" },
+        { "label": "整帧跟踪率（日间 / 黄昏）", "value": "96.3% / 96.3%" },
+        { "label": "暗双点误锁 (s2f ≥ 98%)", "value": "0.0%（500 组对抗）" },
+        { "label": "纯 int64 零饱和门禁", "value": "通过（0 溢出 / 0 饱和层）" }
       ],
-      "download_url": null
+      "sha256": "81e492cf49b5fa42d87fb94cfbd99c242ee4af03dc5e72234037ff4143f51dc6",
+      "download_url": "downloads/af/airplane_aed2_2026.afm"
     }
   ]
 }

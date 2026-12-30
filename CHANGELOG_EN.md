@@ -12,7 +12,7 @@ Published the pure-static **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7
 
 1. **A7 IV Color & AF Lab Online Look & AF Model Library ([site/](site/README.md))**:
    - Curates **208 Creative Look+ (`.clk`) looks** (10 author-converted official Fujifilm F-Log2 film simulations + 166 Hearts-Ace `#m4` + 32 Erlla) with **1:1 paired 17³ `S-Log3 → Rec.709` `.cube` video LUTs**, plus a 100% client-side Pyodide WebAssembly bidirectional converter (`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`) and live photo comparison slider.
-   - Publishes the first custom AF subject model **`Car 2026 · AED2 v1` (`car_aed2_2026.afm`, `AFM1 v1`, `1,029,916 B`, SHA-256 `5555e8b3042ab354d1416555f139c291794d42da36579a753866ccdd459b6dd1`)** with interactive viewfinder HUD / Fn merged-menu preview and offline training metrics panel.
+   - Publishes two custom AF subject models—**`Car 2026 · AED2 v1`** (`car_aed2_2026.afm`, `1,029,916 B`, SHA-256 `5555e8b3042ab354d1416555f139c291794d42da36579a753866ccdd459b6dd1`) and **`Airplane 2026 · AED2 v1`** (`airplane_aed2_2026.afm`, `1,029,928 B`, SHA-256 `81e492cf49b5fa42d87fb94cfbd99c242ee4af03dc5e72234037ff4143f51dc6`)—in the `AFM1 v1` container with interactive viewfinder HUD / Fn merged-menu previews and offline training metrics panels.
    - Adds `.github/workflows/deploy-pages.yml` to automatically deploy `site/` to GitHub Pages on pushes to `main`.
 2. **Bilingual README Refresh ([README.md](README.md) / [README_EN.md](README_EN.md))**:
    - Consolidates feature tables for 3.2K 100p, Dual Base ISO Cine EI, Creative Look+ (`.clk` v1), Custom AF Models (`.afm`), and third-party battery bypass, adds the SD / CFA card import path reference, and links directly to the live GitHub Pages site.
