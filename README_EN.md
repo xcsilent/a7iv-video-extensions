@@ -9,12 +9,13 @@
 > **Recovery Boundary**: Without a Multi flashing cable + RP2040-Zero boot bridge, software-only partition backups do **not** provide hardware-level unbrick capability.
 > **Transparency & Compliance**: This repository **does not distribute** any prebuilt `BODYDATA.DAT` containing Sony proprietary binaries. It publishes only classified JSON patch diffs, open-source code, companion tools, and documentation—extract your own official Ver. 6.02 firmware to rebuild locally offline.
 
-**A7 IV Video Extensions** is an open-source video extension, camera maintenance, and color/RAW post-production suite for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**: combining **7 extended video formats (including 3.2K 100p), USB-C SSD sRAW, Dual Base ISO Cine EI, and Creative Look+ (`.clk`) firmware patches**, the cross-platform native desktop workstation **[SRAW Studio](tools/sraw_studio/README_EN.md)** (Rust + `wgpu`/`egui`), the rootless, Fastboot-free **[Android USB-C OTG Toolbox](tools/a7iv_android_tool/README_EN.md)**, and the static online look & model library **[A7 IV Color & AF Lab](site/README.md)**.
+**A7 IV Video Extensions** is an open-source video extension, custom subject-recognition AF, camera maintenance, and color/RAW post-production suite for the **Sony α7 IV (ILCE-7M4, based on official firmware Ver. 6.02)**: combining **7 extended video formats (including 3.2K 100p), USB-C SSD sRAW, Dual Base ISO Cine EI, Creative Look+ (`.clk`), and Custom AF Subject Models (`.afm`) firmware patches**, the cross-platform native desktop workstation **[SRAW Studio](tools/sraw_studio/README_EN.md)** (Rust + `wgpu`/`egui`), the rootless, Fastboot-free **[Android USB-C OTG Toolbox](tools/a7iv_android_tool/README_EN.md)**, and the online look & model library **[A7 IV Color & AF Lab](site/README.md)**.
 
 > [!TIP]
 > **🎨 Online Look & Model Library | [A7 IV Color & AF Lab (`site/`)](site/README.md)** (see [full details below](#online-look--model-library-a7-iv-color--af-lab))
 > - **208 In-Camera Looks + 1:1 Paired Video LUTs**: Includes 10 official Fujifilm F-Log2 film simulations, 166 Hearts-Ace looks, and 32 Erlla looks as `.clk` + matching 17³ `S-Log3 → Rec.709` `.cube` LUTs, plus an in-browser local bidirectional converter (`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`) with live photo preview.
-> - **Card Import Path Quick Reference**: Copy Creative Look+ `.clk` to **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFexpress Type A (CFA) `/SONY/PRO/CLK/`**; copy video `.cube` LUTs to **SD `/PRIVATE/SONY/PRO/LUT/`** or **CFA `/SONY/PRO/LUT/`**. *(The custom `.afm` AF model section is still under active tuning in the main repo and will open once stabilized.)*
+> - **Custom AF Subject Model Library (`.afm` / `AFM1 v1`)**: Supports `AED2` (4-file dual-dictionary primary) and `BED` (2-file lightweight) dual-host coexistence with up to 16 persistent slots in camera, merging directly into Sony's native Subject Detection list (cars/trains, airplanes, insects, and custom targets).
+> - **Card Import Path Quick Reference**: `.clk` → **SD `/PRIVATE/SONY/PRO/CLK/`** · **CFA `/SONY/PRO/CLK/`**; `.cube` LUT → **SD `/PRIVATE/SONY/PRO/LUT/`** · **CFA `/SONY/PRO/LUT/`**; `.afm` AF models → **SD `/PRIVATE/SONY/PRO/AF/`** · **CFA `/SONY/PRO/AF/`**.
 
 | Field of View: 3.5K Full-Frame vs 5.8K Oversampled (1.22× Crop) | Detail & Sharpness: 3.5K Full-Frame vs 5.8K Oversampled 50p |
 | :---: | :---: |
@@ -65,10 +66,11 @@ Compare unlocked recording modes by **TV standard requirement, crop factor, and 
 
 </details>
 
-**Five Additional Camera-Wide Enhancements:**
+**Six Additional Camera-Wide Enhancements:**
 - **7-Format Extended Menu, Bad-Pixel Mapping & Exit FOV Guard**: Covers all **7 extended formats** (including 5.8K `0x0882` 1:1 crop, `0x5002` / `0x5220` 2×2 phase-preserving projection, and S35 3:2 `0x0822`/`0x0823` static defect tables), automatically mapping per-body factory and user defect tables to eliminate dark-frame hot pixels and preventing the transient `1.5×` FOV jump when exiting back to HD / 24p–30p ([Extended Format Overview](features/en/extended-format.md) · [Dark-Frame Tests & Mapping](features/en/bad-pixels.md)).
 - **Cine EI / Cine EI Quick (Dual Base ISO 800 / 3200)**: Unlocks the full `Log Shooting` menu (`Off / Flexible ISO / Cine EI Quick / Cine EI`) with manual or threshold-switched `800 / 3200` Base ISO and `< 1 ms` live hardware `VFX MLUT EIGAIN` monitoring compensation without altering recorded MP4 physical base-ISO noise or dynamic range; automatically restores neutral `1.0×` gain on exit and MP4 playback. Real-device verified across 4K60, 5.8K, and 3.2K 100p across cold boot and WBI warm resume.
 - **Creative Look+ (`.clk` v1)**: Adds still + movie custom `.clk` look support from **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFexpress Type A (CFA) `/SONY/PRO/CLK/`** (ASCII filenames recommended; both slots scan both paths automatically), integrated into quick-access, Main1, and Fn menus (Still+Movie icon `U+E662`) and paired with **[A7 IV Color & AF Lab](site/README.md)**.
+- **Custom AF Subject Models (`.afm` / `AFM1 v1`)**: Plugin-based subject-recognition framework running on the α7 IV's on-chip SA07 neural hardware, supporting **`AED2` (4-file dual-dictionary + dual `s2f` primary host)** and **`BED` (2-file single-dictionary lightweight host)** coexistence with tear-free hot reload. Copy single-file `*.afm` containers (up to `1.5 MiB`, bundling weights, `70×60` icons, and multilingual labels) to **SD `/PRIVATE/SONY/PRO/AF/`** or **CFA `/SONY/PRO/AF/`** and import into the camera's persistent library (up to **16 slots**)—models merge directly into the native Subject Detection list, Fn menu, and custom keys, surviving card removal and cold reboots. Both `SA_AED2 v3` dual-dictionary and `SA_BED` lightweight Car AF models passed bit-exact `int64` zero-saturation verification and on-camera tracking validation.
 - **Native Custom 3D-LUTs**: Imports `.cube` files (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring split, MP4 embedded LUTs, playback embedded LUT aligned with the stock Display LUT toggle, PPLUT baked output, custom-key switching, and Base ISO 800 alignment ([Custom LUT Guide](features/en/custom-lut.md)).
 - **Third-Party E-Mount Lens Protocol Bypass**: Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) by default ([Offline Regression Test](src/cp/tests/test_cp_lens_unfiltered.py)).
 
@@ -137,16 +139,18 @@ Paired with on-camera **USB-C SSD Video sRAW (SRAW v3)** recording, **[SRAW Stud
 
 ## Online Look & Model Library: A7 IV Color & AF Lab
 
-Paired with on-camera **Creative Look+ (`.clk`)** and **Custom 3D-LUTs (`.cube`)**, this project provides the live **[A7 IV Color & AF Lab](site/README.md)** web app (pure static site with 100% client-side local conversion):
+Paired with on-camera **Creative Look+ (`.clk`)**, **Custom 3D-LUTs (`.cube`)**, and **Custom AF Subject Models (`.afm`)**, this project provides the live **[A7 IV Color & AF Lab](site/README.md)** web app (pure static site with 100% client-side local conversion):
 
 - **Curated Creative Look+ (`.clk`) Gallery**: Includes **10 author-converted official Fujifilm F-Log2 film simulations**, **166 looks by Hearts-Ace (`#m4`)**, and **32 looks by Erlla (M4 Color Lab)**. Copy downloaded `.clk` files to **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFexpress Type A (CFA) `/SONY/PRO/CLK/`** for still and movie use.
 - **1:1 Paired Video `.cube` LUTs**: Ships matching 17³ `S-Log3 / S-Gamut3.Cine → Rec.709` video LUTs (**SD `/PRIVATE/SONY/PRO/LUT/`** or **CFA `/SONY/PRO/LUT/`**) so your S-Log3 monitoring and baked video output stay color-matched with your still `.clk` looks.
 - **In-Browser Local Converter (Pyodide WebAssembly)**: Runs 100% client-side with zero uploads—bidirectional **`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`** conversion plus live before/after slider preview on your own local photos.
+- **Custom AF Subject Model Library (`.afm` / `AFM1 v1`)**: Showcases `AED2` / `BED` dual-host models with an interactive Fn merged-menu & viewfinder HUD preview across cars/trains, airplanes, insects, and custom targets; copy `*.afm` files to **SD `/PRIVATE/SONY/PRO/AF/`** or **CFA `/SONY/PRO/AF/`** to import into the camera's persistent library.
 
 | File Type | SD Card Path | CFexpress Type A (CFA) Path | Notes |
 | --- | --- | --- | --- |
 | **Creative Look+ (`.clk`)** | `/PRIVATE/SONY/PRO/CLK/` | `/SONY/PRO/CLK/` | ASCII filenames recommended; plugin scans both paths on both slots |
 | **Custom 3D-LUT (`.cube`)** | `/PRIVATE/SONY/PRO/LUT/` | `/SONY/PRO/LUT/` | Standard Sony card path convention; persists in camera after import |
+| **Custom AF Models (`.afm`)** | `/PRIVATE/SONY/PRO/AF/` | `/SONY/PRO/AF/` | Up to 1.5 MiB per file, 16 persistent slots in camera; both slots scan automatically |
 
 > **Creative Look+ (`.clk`) Compatibility & Thanks**: This project's `.clk` plugin and converter use a different architecture and implementation; for community interoperability, the converter supports importing the public color recipe formats (`.json` / `.bin`) shared in the Hearts-Ace and Erlla repositories. Thanks to **Hearts-Ace** and **Erlla** for openly sharing their color-format work and community looks.
 
@@ -169,7 +173,7 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 <details>
 <summary><b>Expand: Official 6.02 Input & Target Output SHA-256 Trust Anchors</b></summary>
 
-> Note: The hashes below match the currently committed `patch/*.json` manifests on disk; updated `6.04` diffs covering 3.2K 100p, Cine EI, Creative Look+, and the unified plugin loader (`liba7iv_loader.so`) will refresh this table once synced.
+> Note: The hashes below match the currently committed `patch/*.json` manifests on disk; updated `6.04` diffs covering 3.2K 100p, Cine EI, Creative Look+, Custom AF Models (`.afm`), and the unified plugin loader (`liba7iv_loader.so`) will refresh this table once synced.
 
 **Official Ver. 6.02 Stock Inputs**
 
@@ -269,8 +273,10 @@ a7iv-video-extensions/
   Your **PC** rebuilds the patched binaries from official Ver. 6.02 and packages `BODYDATA.DAT`; the **Android Toolbox** handles on-camera partition backup, verifier public-key flashing, and report version changes. Without an Android phone, you can complete all on-camera steps on PC using Erlla's documentation.
 - **Where is the Extended Format menu, and why don't I see 5.8K, S35 4K 3:2, or 3.2K 100p?**
   Turn the mode dial to **Movie**; **Extended Format** appears alongside `Image Quality → File Format`, as well as via the Main1 File Format tile, Fn menu, or custom key (Screen 212). **`5.8K>4K 1.2x`, `5.8K>HD 1.2x`, `S35 4K 3:2`, and `3.2K 100p` require switching the camera to PAL**. Selecting any stock File Format exits extended mode; Still, Direct Movie, and S&Q modes isolate automatically.
-- **Where do `.cube` LUTs and `.clk` Creative Look+ files go on SD vs. CFA cards, and do they persist?**
-  Place `.cube` files in **SD `/PRIVATE/SONY/PRO/LUT/`** or **CFexpress Type A (CFA) `/SONY/PRO/LUT/`** and import into `User1–User16` via `Manage User LUTs` (as long as `/usr/data/lut -> /cert/lut` was created per [AGENTS_EN.md](AGENTS_EN.md), imported LUTs persist across card swaps and battery pulls). Place `.clk` Creative Look+ files in **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFA `/SONY/PRO/CLK/`** (ASCII filenames recommended; both slots scan automatically), and download or convert looks in **[A7 IV Color & AF Lab](site/README.md)**.
+- **Where do `.cube` LUTs, `.clk` looks, and `.afm` AF models go on SD vs. CFA cards, and do they persist?**
+  Place `.cube` files in **SD `/PRIVATE/SONY/PRO/LUT/`** or **CFexpress Type A (CFA) `/SONY/PRO/LUT/`** and import into `User1–User16` (persists across card swaps and battery pulls when `/usr/data/lut -> /cert/lut` is created per [AGENTS_EN.md](AGENTS_EN.md)). Place `.clk` looks in **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFA `/SONY/PRO/CLK/`** (ASCII filenames recommended; both slots scan automatically). Place `.afm` AF models in **SD `/PRIVATE/SONY/PRO/AF/`** or **CFA `/SONY/PRO/AF/`**—once imported into the camera's persistent library (up to 16 slots), they survive card removal and cold reboots. Browse or convert resources in **[A7 IV Color & AF Lab](site/README.md)**.
+- **Do custom `.afm` AF models affect stock Human / Animal / Bird subject detection?**
+  No. Imported `.afm` models merge alongside Sony's native Human, Animal, and Bird options in the Subject Detection list, Fn menu, and custom keys. Both `AED2` (4-file dual-dictionary) and `BED` (2-file lightweight) hosts coexist with tear-free hot reload, and selecting any stock option immediately restores the factory dictionary.
 - **Does changing the Exposure Index (EI) in Cine EI affect recorded MP4 noise or dynamic range?**
   No. Cine EI / Cine EI Quick locks physical recording to the `800 / 3200` Dual Base ISO pair; EI adjustments apply `< 1 ms` hardware `VFX MLUT EIGAIN` compensation to live monitoring only, leaving recorded MP4 physical gain and latitude unchanged and restoring neutral `1.0×` gain on exit or playback.
 - **How do I upgrade later or return to stock Sony Ver. 6.02?**
@@ -317,7 +323,7 @@ Source code, rebuild scripts, JSON patch manifests, and documentation in this re
 
 ## Sponsor Development / Buy Me a Coffee
 
-All reverse-engineering work, patch manifests, source code, SRAW Studio, the Android Toolbox, A7 IV Color Lab, and build documentation are **completely free and open-source**. If **A7 IV Video Extensions**—whether 5.8K oversampling, uncropped 4K60, 3.5K Open Gate, S35 4K 3:2, 3.2K 100p, Dual Base ISO Cine EI, Creative Look+ & Color Lab, external SSD video sRAW & SRAW Studio, native custom 3D-LUTs, third-party lens unlock, or the Android USB Toolbox—has helped your shooting or tinkering, feel free to buy the author a coffee to support ongoing hardware testing and maintenance.
+All reverse-engineering work, patch manifests, source code, SRAW Studio, the Android Toolbox, A7 IV Color & AF Lab, and build documentation are **completely free and open-source**. If **A7 IV Video Extensions**—whether 5.8K oversampling, uncropped 4K60, 3.5K Open Gate, S35 4K 3:2, 3.2K 100p, Dual Base ISO Cine EI, Creative Look+, Custom AF Models (`.afm`) & Color/AF Lab, external SSD video sRAW & SRAW Studio, native custom 3D-LUTs, third-party lens unlock, or the Android USB Toolbox—has helped your shooting or tinkering, feel free to buy the author a coffee to support ongoing hardware testing and maintenance.
 
 > Sponsorship is completely voluntary, does not gate any open-source feature, and does not constitute paid support, flashing services, or commercial warranty. Thank you for your support!
 

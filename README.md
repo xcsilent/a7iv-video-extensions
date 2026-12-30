@@ -9,12 +9,13 @@
 > **救砖边界**：无 Multi 刷机线 + RP2040-Zero 启动桥时，仅靠软件备份关键分区**不等于**具备硬件级救砖能力。
 > **透明与合规声明**：本仓库**不分发**任何包含 Sony 官方二进制的预构建 `BODYDATA.DAT`，仅公开全分类 JSON 补丁差分、开源源码、配套工具与技术文档，需自备官方 Ver. 6.02 原件本地离线重建。
 
-**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展、刷机维护与色彩/RAW 后期闭环方案：包含 **7 档扩展视频（含 3.2K 100p）、USB-C SSD sRAW、双原生 ISO Cine EI 与创意外观+（`.clk`）固件补丁**、跨平台原生桌面工作站 **[SRAW Studio](tools/sraw_studio/README.md)**（Rust + `wgpu`/`egui`）、免 Root / 免 Fastboot 的 **[Android USB-C OTG 工具箱](tools/a7iv_android_tool/README.md)**，以及纯静态在线滤镜模型库与格式转换站 **[A7 IV Color & AF Lab](site/README.md)**。
+**A7 IV Video Extensions** 是一套面向 **Sony α7 IV（ILCE-7M4，基于官方固件 Ver. 6.02）** 的开源视频扩展、智能对焦、刷机维护与色彩/RAW 后期闭环方案：包含 **7 档扩展视频（含 3.2K 100p）、USB-C SSD sRAW、双原生 ISO Cine EI、创意外观+（`.clk`）与自定义对焦识别模型（`.afm`）固件补丁**、跨平台原生桌面工作站 **[SRAW Studio](tools/sraw_studio/README.md)**（Rust + `wgpu`/`egui`）、免 Root / 免 Fastboot 的 **[Android USB-C OTG 工具箱](tools/a7iv_android_tool/README.md)**，以及在线滤镜与模型库 **[A7 IV Color & AF Lab](site/README.md)**。
 
 > [!TIP]
 > **🎨 在线滤镜模型库｜[A7 IV Color & AF Lab（`site/`）](site/README.md)**（详见[下方完整介绍](#在线滤镜模型库a7-iv-color--af-lab)）
 > - **208 套机内滤镜 + 1:1 配套视频 LUT**：含 10 套官方富士 F-Log2 胶片模拟、Hearts-Ace 166 套与 Erlla 32 套 `.clk` 及对应 17³ `S-Log3 → Rec.709` `.cube`，内置浏览器本地双向转换器（`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`）与本地样张实时对比。
-> - **存储卡导入路径速查**：创意外观+ `.clk` 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`**；视频 `.cube` LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡 `/SONY/PRO/LUT/`**。（站内自定义对焦模型 `.afm` 板块正随主仓库 AF 插件调优，待稳定后同步开放。）
+> - **自定义对焦识别模型库（`.afm` / `AFM1 v1`）**：支持 `AED2`（四文件双字典主力）与 `BED`（双文件轻量）双宿主共存、机身持久库上限 16 套，导入后直接融入原厂「脸/眼摄体检测」列表（含汽车/火车、飞机、昆虫等方向）。
+> - **存储卡导入路径速查**：`.clk` 放 **SD `/PRIVATE/SONY/PRO/CLK/`** · **CFA `/SONY/PRO/CLK/`**；`.cube` LUT 放 **SD `/PRIVATE/SONY/PRO/LUT/`** · **CFA `/SONY/PRO/LUT/`**；`.afm` 对焦模型放 **SD `/PRIVATE/SONY/PRO/AF/`** · **CFA `/SONY/PRO/AF/`**。
 
 | 视野对比：3.5K 全画幅 vs 5.8K 超采样（1.22× 裁切） | 锐度细节对比：3.5K 全画幅 vs 5.8K 超采样 50p |
 | :---: | :---: |
@@ -65,10 +66,11 @@
 
 </details>
 
-**同步解锁的五项机身基础增强：**
+**同步解锁的六项机身基础增强：**
 - **7 档扩展格式菜单、坏点校正与退档防跳变**：覆盖全部 **7 档扩展格式**（含 5.8K `0x0882` 1:1 裁剪、`0x5002` / `0x5220` 2×2 保相位投影及 `0x0822`/`0x0823` S35 3:2 静态坏点表），自动映射本机出厂与用户坏点表消除暗部亮点，并修复退出扩展格式切回 HD / 24p–30p 时的瞬态 `1.5×` 视野跳变（[扩展格式总览](features/extended-format.md) · [坏点实测与映射](features/bad-pixels.md)）。
 - **Cine EI / Cine EI Quick（双原生 ISO 800 / 3200）**：解锁「Log 拍摄」完整菜单（`关 / 灵活 ISO / Cine EI Quick / Cine EI`），支持手动或按阈值自动切换 `800 / 3200` 基础 ISO，通过硬件 `VFX MLUT EIGAIN` 实现 `< 1 ms` 实时监看补偿而不改变录制 MP4 的物理基础 ISO 噪点与宽容度，退出与 MP4 回放自动恢复 `1.0×` 中性增益；已完成 4K60 / 5.8K / 3.2K 100p 冷启动与 WBI 热唤醒实机验证。
 - **创意外观+（Creative Look+，`.clk` v1）**：支持照片与视频通用的自定义 `.clk` 风格文件，放入 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描这两条路径）即可在快捷入口、Main1 与 Fn 菜单（照片/视频双用图标 `U+E662`）直接调用，可与 **[A7 IV Color & AF Lab](site/README.md)** 配套使用。
+- **自定义对焦识别模型（Custom AF，`.afm` / `AFM1 v1`）**：基于 SA07 片上神经网络硬件的插件化识别模型框架，支持 **`AED2`（四文件双字典 + 双 `s2f` 主力宿主）**与 **`BED`（双文件单字典轻量宿主）**共存及无撕裂热重载；将单文件 `*.afm`（上限 `1.5 MiB`，内置权重、`70×60` 图标与多语言说明）拷入 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`** 导入机身持久库（上限 **16 套**）后，直接融入原厂「脸/眼摄体检测」、Fn 菜单与自定义键列表，拔卡冷重启自动恢复。已完成 `SA_AED2 v3` 双字典与 `SA_BED` 轻量汽车识别模型的全量 `int64` 零饱和门禁与 α7 IV 实机锁框验真。
 - **原生自定义 3D-LUT**：支持导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，涵盖 Log 监看分流、MP4 内嵌 LUT、回放内嵌 LUT 与原厂「显示 LUT」开关对齐、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐（[LUT 导入与直出指南](features/custom-lut.md)）。
 - **副厂镜头对焦协议解限**：默认解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤（[离线回归验证](src/cp/tests/test_cp_lens_unfiltered.py)）。
 
@@ -137,16 +139,18 @@
 
 ## 在线滤镜模型库：A7 IV Color & AF Lab
 
-配合机内 **创意外观+（`.clk`）** 与 **自定义 3D-LUT（`.cube`）**，本项目提供可直接在线访问的 **[A7 IV Color & AF Lab](site/README.md)**（纯静态页面，转换全程在浏览器本地离线运行）：
+配合机内 **创意外观+（`.clk`）**、**自定义 3D-LUT（`.cube`）** 与 **自定义对焦识别模型（`.afm`）**，本项目提供可直接在线访问的 **[A7 IV Color & AF Lab](site/README.md)**（纯静态页面，转换全程在浏览器本地离线运行）：
 
 - **创意外观+（`.clk`）精选滤镜库**：收录 **10 套作者转换的官方富士 F-Log2 胶片模拟**、**Hearts-Ace（`#m4`）166 套**与 **Erlla（M4 Color Lab）32 套**创意外观；拷入 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/CLK/`** 即可机内照片/视频通用加载。
 - **1:1 配套视频 `.cube` LUT**：为滤镜库同步提供 17³ `S-Log3 / S-Gamut3.Cine → Rec.709` 视频监看与直出 LUT；拷入 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡 `/SONY/PRO/LUT/`** 即可在「管理用户 LUT」导入，打通静态照片 `.clk` 与 S-Log3 视频色彩统一。
 - **浏览器本地双向转换器（Pyodide WebAssembly）**：无需安装 Python 或上传文件到服务器，在浏览器本地直接完成 **`.clk ⇄ .xmp / .dcp / .xml / .cube / .json / .bin`** 双向转换，并支持加载本地样张滑块实时预览。
+- **自定义对焦识别模型库（`.afm` / `AFM1 v1`）**：提供 `AED2` / `BED` 双宿主模型目录、机内 Fn 融合菜单与取景器 HUD 交互预览，覆盖汽车/火车、飞机、昆虫及其他自定义方向；拷入 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`** 导入机身持久库即可使用。
 
 | 导入类型 | SD 卡路径 | CFA 卡（CFexpress Type A）路径 | 备注 |
 | --- | --- | --- | --- |
 | **创意外观+（`.clk`）** | `/PRIVATE/SONY/PRO/CLK/` | `/SONY/PRO/CLK/` | 建议 ASCII 文件名；插件双卡槽均兼容扫描两条路径 |
 | **自定义 3D-LUT（`.cube`）** | `/PRIVATE/SONY/PRO/LUT/` | `/SONY/PRO/LUT/` | 遵循索尼原厂卡槽路径规范，导入后持久化于机身 |
+| **自定义对焦模型（`.afm`）** | `/PRIVATE/SONY/PRO/AF/` | `/SONY/PRO/AF/` | 单文件上限 1.5 MiB、机身持久库上限 16 套；双卡槽均自动扫描 |
 
 > **创意外观+（`.clk`）格式兼容与致谢**：本项目的 `.clk` 插件与转换器采用不同的架构与实现；为便于社区滤镜互通，转换器结合公开仓库的色彩配方格式（`.json` / `.bin`）提供了兼容转换支持。感谢 **Hearts-Ace** 与 **Erlla** 公开分享色彩格式资料与丰富的社区滤镜。
 
@@ -169,7 +173,7 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 <details>
 <summary><b>展开查看：官方 6.02 输入与目标输出 SHA-256 信任锚（自动核验基准）</b></summary>
 
-> 注：下表哈希对应当前仓库 `patch/*.json` 的落盘差分；3.2K 100p、Cine EI、创意外观+ 及统一插件加载器（`liba7iv_loader.so`）对应的 `6.04` 差分清单将在封包同步后刷新。
+> 注：下表哈希对应当前仓库 `patch/*.json` 的落盘差分；3.2K 100p、Cine EI、创意外观+、自定义对焦模型（`.afm`）及统一插件加载器（`liba7iv_loader.so`）对应的 `6.04` 差分清单将在封包同步后刷新。
 
 **官方 6.02 输入原件**
 
@@ -269,8 +273,10 @@ a7iv-video-extensions/
   **电脑**负责从官方 6.02 离线重建核心组件并封装 `BODYDATA.DAT`；**Android 工具箱**负责机身端分区备份、刷入公钥与修改版本号。没有安卓手机也可全程在电脑端按 Erlla 文档完成机身端步骤。
 - **「扩展格式」菜单在哪里？为什么看不到 5.8K、S35 4K 3:2 或 3.2K 100p？**
   拨盘切至「电影（Movie）」，在「图像质量 → 文件格式」同级即可看到「扩展格式」，也可经 Main1 瓷贴、Fn 菜单或自定义键（Screen 212）快速切换。**`5.8K>4K 1.2x`、`5.8K>HD 1.2x`、`S35 4K 3:2` 与 `3.2K 100p` 均需先将机身切换为 PAL 制式**。任选原厂格式即可退出；切到照片/直接录像/S&Q 时自动隔离关闭。
-- **自定义 `.cube` LUT 与 `.clk` 创意外观+ 在 SD 卡 / CFA 卡分别放哪里？换卡或拆电池会丢吗？**
-  `.cube` 视频 LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/LUT/`**，经「管理用户 LUT」导入 `User1–User16`（只要封包时按 [AGENTS.md](AGENTS.md) 建立了 `/usr/data/lut -> /cert/lut` 软链，导入后即持久化于机身，换卡或断电不丢失）。`.clk` 创意外观+ 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡 `/SONY/PRO/CLK/`**（建议使用 ASCII 文件名，双卡槽均自动扫描），可在 **[A7 IV Color & AF Lab](site/README.md)** 下载或本地转换。
+- **自定义 `.cube` LUT、`.clk` 创意外观+ 与 `.afm` 对焦模型在 SD 卡 / CFA 卡分别放哪里？换卡或拆电池会丢吗？**
+  `.cube` 视频 LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/LUT/`**，导入 `User1–User16` 后持久化于机身（需封包时按 [AGENTS.md](AGENTS.md) 建立 `/usr/data/lut -> /cert/lut` 软链）。`.clk` 创意外观+ 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡 `/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描）。`.afm` 对焦模型放 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`**，导入机身持久库（上限 16 套）后拔卡与断电冷重启均自动保留恢复。三类资源均可在 **[A7 IV Color & AF Lab](site/README.md)** 浏览或转换。
+- **自定义对焦模型（`.afm`）会影响原厂人/动物/鸟类识别吗？**
+  不会。导入后的 `.afm` 模型直接融合到原厂「脸/眼摄体检测」列表与 Fn / 自定义键中，与原厂人、动物、鸟类并列自由切换；支持 `AED2`（四文件双字典）与 `BED`（双文件轻量）双宿主共存与无撕裂热重载，切回原厂选项即刻恢复原生字典。
 - **Cine EI 调整曝光指数（EI）会影响录制 MP4 的噪点或动态范围吗？**
   不会。Cine EI / Cine EI Quick 将物理录制锁定在 `800 / 3200` 双原生基础 ISO，EI 变化仅通过硬件 `VFX MLUT EIGAIN` 在 `< 1 ms` 内补偿实时监看亮度，不改变录制 MP4 的传感器物理增益与宽容度，退出或回放时自动恢复 `1.0×` 中性状态。
 - **以后如何升级自定义包或退回 Sony 官方 6.02？**
@@ -317,7 +323,7 @@ a7iv-video-extensions/
 
 ## 赞助开发 / 请我喝杯咖啡
 
-本项目的所有逆向成果、补丁清单、源码、SRAW Studio、Android 工具箱、A7 IV Color Lab 与构建文档均**完全免费开源**。如果你喜欢 **A7 IV Video Extensions**，或者这些扩展功能（5.8K 超采样、全画幅 4K60、3.5K Open Gate、S35 4K 3:2、3.2K 100p、双原生 ISO Cine EI、创意外观+ 与在线滤镜库、外接 SSD 视频 sRAW 与 SRAW Studio、原生自定义 3D-LUT、副厂镜头解限及安卓 USB 工具箱）在你的创作或折腾中帮到了你，欢迎请作者喝杯咖啡，支持后续的真机测试、固件逆向与持续维护。
+本项目的所有逆向成果、补丁清单、源码、SRAW Studio、Android 工具箱、A7 IV Color & AF Lab 与构建文档均**完全免费开源**。如果你喜欢 **A7 IV Video Extensions**，或者这些扩展功能（5.8K 超采样、全画幅 4K60、3.5K Open Gate、S35 4K 3:2、3.2K 100p、双原生 ISO Cine EI、创意外观+、自定义对焦模型 `.afm` 与在线滤镜模型库、外接 SSD 视频 sRAW 与 SRAW Studio、原生自定义 3D-LUT、副厂镜头解限及安卓 USB 工具箱）在你的创作或折腾中帮到了你，欢迎请作者喝杯咖啡，支持后续的真机测试、固件逆向与持续维护。
 
 > 赞助完全自愿，不影响本仓库任何开源内容的使用，亦不构成任何形式的付费服务、代刷或商业担保。感谢每一份认可与鼓励！
 
