@@ -475,6 +475,281 @@ def test_clk_reverse_export_calibration() -> None:
             assert out_f.is_file() and out_f.stat().st_size > 100
 
 
+def test_audit_regressions() -> None:
+    """Regression suite locking all 2026-12-31 color-audit fixes (P0-1..P0-3, P1-2, P2-1..P2-3)."""
+    # 1. [P0-1] DNG ProfileToneCurve (Tag 50940) must evaluate & invert strictly in linear ProPhoto [0, 1]
+    acr_pts = np.array([[0.0, 0.0], [0.18039, 0.06063], [0.5, 0.35], [1.0, 1.0]], dtype=np.float64)
+    p18 = np.array([[0.18039, 0.18039, 0.18039]], dtype=np.float64)
+    out18 = apply_dng_tone_curve(p18, acr_pts)
+    assert abs(float(out18[0, 0]) - 0.06063) < 1e-4, f"Expected linear 0.06063, got {out18[0, 0]}"
+    rt18 = invert_dng_tone_curve(out18, acr_pts)
+    assert abs(float(rt18[0, 0]) - 0.18039) < 1e-4, f"ToneCurve linear inverse err: {rt18[0, 0]}"
+
+    # Exported .clk -> .dcp must write linear ProfileToneCurve (check +1 EV gray curve)
+    rec_bright, _ = fit_clk_recipe(
+        lambda x: linear_to_srgb(np.clip(srgb_to_linear(x) * 2.0, 0.0, 1.0)),
+        name="Plus1EV",
+        train_grid=11,
+        eval_grid=11,
+    )
+    dcp_bright, _ = clk_to_dcp_profile(rec_bright, eval_grid=11)
+    assert dcp_bright.tone_curve is not None
+    # At linear 0.18, +1 EV should map close to linear ~0.36 (not sRGB-domain ~0.25)
+    y_at_18 = float(np.interp(0.18, dcp_bright.tone_curve[:, 0], dcp_bright.tone_curve[:, 1]))
+    assert 0.30 < y_at_18 < 0.42, f"Exported +1EV linear ToneCurve at x=0.18 expected ~0.36, got {y_at_18}"
+
+    # 2. [P0-2] ProfileHueSatMap / ProfileLookTable encoding==1 must scale V in sRGB-encoded domain
+    for v_lin, vs, expected in ((0.18, 0.5, 0.04348), (0.50, 0.5, 0.11133), (0.18, 1.5, 0.43673)):
+        tbl = np.zeros((2, 2, 2, 3), dtype=np.float64)
+        tbl[..., 1] = 1.0
+        tbl[..., 2] = vs
+        rgb = np.array([[v_lin, v_lin, v_lin]], dtype=np.float64)
+        out = apply_dng_hsv_table(rgb, (2, 2, 2), tbl, encoding=1)
+        assert abs(float(out[0, 0]) - expected) < 1e-4, f"encoding=1 ({v_lin},{vs}) got {out[0, 0]}, exp {expected}"
+        inv = invert_dng_hsv_table(out, (2, 2, 2), tbl, encoding=1, iters=12)
+        assert abs(float(inv[0, 0]) - v_lin) < 1e-5, f"encoding=1 roundtrip ({v_lin},{vs}) got {inv[0, 0]}"
+        # Also verify v_divs==1 with encoding==1 does not crash
+        tbl1 = tbl[:1]
+        out1 = apply_dng_hsv_table(rgb, (2, 2, 1), tbl1, encoding=1)
+        assert abs(float(out1[0, 0]) - expected) < 1e-4
+
+    # 3. [P0-3] Toned B&W .xmp -> .clk must NOT set FLAG_MONOCHROME (preserve split-toning tint)
+    xmp_sepia = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:ConvertToGrayscale="True"
+    crs:SplitToningShadowHue="35"
+    crs:SplitToningShadowSaturation="50"
+    crs:SplitToningHighlightHue="45"
+    crs:SplitToningHighlightSaturation="40">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">SepiaTonedBW</rdf:li></rdf:Alt></crs:Name>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"""
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        p_sep = tdir / "sepia.xmp"
+        p_sep.write_text(xmp_sepia, encoding="utf-8")
+        prof_sep = load_xmp(p_sep)
+        rec_sep, rep_sep = fit_xmp_to_clk(prof_sep, train_grid=11, eval_grid=11)
+        assert (rec_sep.flags & FLAG_MONOCHROME) == 0, "Toned B&W XMP must not set FLAG_MONOCHROME"
+        dark = np.array([[0.2, 0.2, 0.2]], dtype=np.float64)
+        sim_d = simulate_clk_on_st_srgb(dark, rec_sep, illum=1)[0]
+        assert (sim_d[0] - sim_d[2]) * 255.0 > 12.0, f"Sepia shadow tint lost: {sim_d}"
+        assert rep_sep["metrics"]["de2000_mean"] < 1.5, f"Sepia B&W dE too high: {rep_sep['metrics']}"
+
+        # 4. [P1-2] Unsupported point-wise XMP tags emit warnings; neutral LR defaults do not false-alarm
+        xmp_unsup = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Vibrance="+20"
+    crs:GrayMixerRed="-15"
+    crs:ParametricShadows="+10"
+    crs:ParametricShadowSplit="25"
+    crs:ParametricMidtoneSplit="50"
+    crs:ParametricHighlightSplit="75"
+    crs:ColorGradeBlending="50"
+    crs:RedHue="+5">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">UnsupTest</rdf:li></rdf:Alt></crs:Name>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"""
+        p_un = tdir / "unsup.xmp"
+        p_un.write_text(xmp_unsup, encoding="utf-8")
+        prof_un = load_xmp(p_un)
+        joined = " ".join(prof_un.warnings)
+        for expected_tag in ("crs:Vibrance", "crs:GrayMixerRed", "crs:ParametricShadows", "crs:RedHue"):
+            assert expected_tag in joined, f"Missing warning for {expected_tag}: {prof_un.warnings}"
+        for neutral_tag in ("ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit", "ColorGradeBlending"):
+            assert neutral_tag not in joined, f"False alarm for neutral default {neutral_tag}: {prof_un.warnings}"
+
+        # 5. [P2-1] Pure-matrix DCP without HueSatMap & without base_dcp emits --base-dcp note
+        mat_only = DcpProfile(
+            profile_name="MatrixOnly",
+            color_matrix1=np.eye(3, dtype=np.float64),
+        )
+        _, rep_mat = fit_dcp_to_clk(mat_only, train_grid=9, eval_grid=9)
+        assert any("--base-dcp" in n for n in rep_mat["notes"]), f"Missing --base-dcp note: {rep_mat['notes']}"
+
+        # 6. [P2-2] fit_xmp_to_clk report metrics must match daylight illum=1 evaluation
+        from tools.clk.clk_profile_import import _detailed_metrics
+        recheck_m1 = _detailed_metrics(prof_sep.evaluate_srgb, rec_sep, illum=1, eval_grid=11)
+        assert rep_sep["metrics"]["de2000_mean"] == recheck_m1["de2000_mean"]
+
+        # 7. [P2-3] export_clk_to_xmp writes crs:RGBTableAmount="1.0" (not crs:LookTableAmount)
+        p_xmp_out = tdir / "out.xmp"
+        export_clk_to_xmp(rec_sep, p_xmp_out, divisions=9, eval_grid=9)
+        xmp_txt = p_xmp_out.read_text(encoding="utf-8")
+        assert 'crs:RGBTableAmount="1.0"' in xmp_txt
+        assert "LookTableAmount" not in xmp_txt
+
+        # 8. [R2 P2-1] Explicit SplitToning*=0 must NOT fall back to ColorGrade*; SplitToningBalance warns
+        xmp_zero_split = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:SplitToningShadowHue="0"
+    crs:SplitToningShadowSaturation="0"
+    crs:ColorGradeShadowHue="210"
+    crs:ColorGradeShadowSat="80"
+    crs:SplitToningBalance="+50">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">ZeroSplit</rdf:li></rdf:Alt></crs:Name>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"""
+        p_zs = tdir / "zero_split.xmp"
+        p_zs.write_text(xmp_zero_split, encoding="utf-8")
+        prof_zs = load_xmp(p_zs)
+        assert prof_zs.split_shadow_hue == 0.0 and prof_zs.split_shadow_sat == 0.0, prof_zs
+        assert any("crs:SplitToningBalance" in w for w in prof_zs.warnings), prof_zs.warnings
+
+        # 9. [R2 P2-1] Truncated Table_* payload raises clear ValueError; gamut_clip!=0 warns
+        trunc_raw = struct.pack("<4I", 1, 1, 3, 5) + b"\x00" * 10
+        trunc_b85 = _encode_adobe_base85_zlib(trunc_raw)
+        tid_bad = "ABCDEF0123456789ABCDEF0123456789"
+        p_trunc = tdir / "trunc.xmp"
+        p_trunc.write_text(
+            f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            f'<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" '
+            f'crs:RGBTable="{tid_bad}" crs:Table_{tid_bad}="{trunc_b85}"/></rdf:RDF></x:xmpmeta>',
+            encoding="utf-8",
+        )
+        try:
+            load_xmp(p_trunc)
+            raise AssertionError("Expected ValueError for truncated dng_rgb_table")
+        except ValueError as exc:
+            assert "Truncated dng_rgb_table" in str(exc), str(exc)
+
+        gc_raw = struct.pack("<4I", 1, 1, 3, 2) + (b"\x00" * (8 * 3 * 2)) + struct.pack("<3I2d", 0, 1, 1, 0.0, 2.0)
+        gc_b85 = _encode_adobe_base85_zlib(gc_raw)
+        p_gc = tdir / "gc.xmp"
+        p_gc.write_text(
+            f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            f'<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" '
+            f'crs:RGBTable="{tid_bad}" crs:Table_{tid_bad}="{gc_b85}"/></rdf:RDF></x:xmpmeta>',
+            encoding="utf-8",
+        )
+        prof_gc = load_xmp(p_gc)
+        assert any("gamut_clip=1" in w for w in prof_gc.warnings), prof_gc.warnings
+
+        # 10. [R2 P2-1] load_dcp rejects zero-denominator SRATIONAL & out-of-bounds offset, supports BYTE int
+        # Zero-denominator SRATIONAL (ColorMatrix1 0xC621)
+        hdr = b"II" + struct.pack("<HI", 0x4352, 8)
+        ifd_zero = struct.pack("<H", 1) + struct.pack("<HHII", 0xC621, 10, 9, 8 + 2 + 12 + 4) + struct.pack("<I", 0)
+        bad_srat = struct.pack("<18i", *([1, 0] + [1, 1] * 8))
+        p_zden = tdir / "zero_den.dcp"
+        p_zden.write_bytes(hdr + ifd_zero + bad_srat)
+        try:
+            load_dcp(p_zden)
+            raise AssertionError("Expected ValueError for zero SRATIONAL denominator")
+        except ValueError as exc:
+            assert "Zero denominator" in str(exc), str(exc)
+
+        # Out-of-bounds tag payload offset
+        ifd_oob = struct.pack("<H", 1) + struct.pack("<HHII", 0xC6F8, 2, 32, 9999) + struct.pack("<I", 0)
+        p_oob = tdir / "oob.dcp"
+        p_oob.write_bytes(hdr + ifd_oob)
+        try:
+            load_dcp(p_oob)
+            raise AssertionError("Expected ValueError for out-of-bounds DCP offset")
+        except ValueError as exc:
+            assert "out of bounds" in str(exc), str(exc)
+
+        # BYTE (type 1) integer tag (CalibrationIlluminant1 = 21) & empty count=0 tag rejection
+        ifd_byte = struct.pack("<H", 1) + struct.pack("<HHI4s", 0xC65A, 1, 1, bytes([21, 0, 0, 0])) + struct.pack("<I", 0)
+        p_byte = tdir / "byte_int.dcp"
+        p_byte.write_bytes(hdr + ifd_byte)
+        assert load_dcp(p_byte).illuminant1 == 21
+
+        ifd_empty_int = struct.pack("<H", 1) + struct.pack("<HHI4s", 0xC65A, 3, 0, b"\x00\x00\x00\x00") + struct.pack("<I", 0)
+        p_empty_int = tdir / "empty_int.dcp"
+        p_empty_int.write_bytes(hdr + ifd_empty_int)
+        try:
+            load_dcp(p_empty_int)
+            raise AssertionError("Expected ValueError for empty integer DCP tag")
+        except ValueError as exc:
+            assert "Empty or truncated integer" in str(exc), str(exc)
+
+        # 11. [R2 P1-2 & P2-3] Fallback (DEVLMX=0, LMX_3ILLUM=0) exports use daylight illum=1 & warn on default matrix
+        from tools.clk.rom_tables import CC1_ST_STILL_3X8
+        rec_fb = ClkRecipe(
+            name="FallbackCC1",
+            flags=FLAG_ENABLE_DEVGMA | FLAG_ENABLE_DEVLUT | 0x10,  # CC1=1, DEVLMX=0, LMX_3ILLUM=0
+            cc1_3x8=np.asarray(CC1_ST_STILL_3X8, dtype=np.int16),
+        )
+        _, rep_fb_dcp = export_clk_to_dcp(rec_fb, tdir / "fb.dcp", eval_grid=9)
+        assert any("default Sony ILCE-7M4 D65 ColorMatrix" in w for w in rep_fb_dcp["warnings"]), rep_fb_dcp["warnings"]
+        _, rep_fb_xmp = export_clk_to_xmp(rec_fb, tdir / "fb.xmp", divisions=9, eval_grid=9)
+        assert rep_fb_xmp["illum"] == 1, f"Fallback recipe must export at daylight illum=1, got {rep_fb_xmp['illum']}"
+        _, rep_fb_cube = export_clk_to_cube(rec_fb, tdir / "fb.cube", size=9, eval_grid=9)
+        assert rep_fb_cube["illum"] == 1, f"Fallback recipe cube must export at daylight illum=1, got {rep_fb_cube['illum']}"
+        # [R3 P0-2] Reverse export reports must include both canonical and legacy neutral/skin metric keys
+        for rep_chk, mk in ((rep_fb_dcp, "metrics_daylight"), (rep_fb_xmp, "metrics"), (rep_fb_cube, "metrics")):
+            for k in ("neutral_gray_de2000_mean", "skin_tone_de2000_mean", "neutral_de2000_mean", "skin_de2000_mean"):
+                assert k in rep_chk[mk], f"Missing {k} in {mk}: {rep_chk[mk]}"
+
+        # 12. [R3 P0-1] Inverted/negative .xmp tone curve (0,255 -> 177,0) raises clean ValueError (not IndexError)
+        xmp_inv = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:ConvertToGrayscale="True">
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 255</rdf:li><rdf:li>177, 0</rdf:li><rdf:li>255, 0</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"""
+        p_inv = tdir / "makePositive_BW.xmp"
+        p_inv.write_text(xmp_inv, encoding="utf-8")
+        try:
+            fit_xmp_to_clk(load_xmp(p_inv), train_grid=9, eval_grid=9)
+            raise AssertionError("Expected ValueError for inverted XMP tone curve")
+        except ValueError as exc:
+            assert "Inverted" in str(exc) or "non-monotonic" in str(exc), str(exc)
+
+        # 13. [R3 P1-2] Reversed-illuminant DCP (illuminant1=21 D65, illuminant2=17 StdA) maps higher-K to daylight
+        orig_dcp = _make_sample_dcp()
+        rev_dcp = DcpProfile(
+            profile_name="ReversedIllumDCP",
+            camera_model=orig_dcp.camera_model,
+            illuminant1=orig_dcp.illuminant2,  # 23 (5003K) first
+            illuminant2=orig_dcp.illuminant1,  # 17 (2856K) second
+            forward_matrix1=orig_dcp.forward_matrix2.copy(),
+            forward_matrix2=orig_dcp.forward_matrix1.copy(),
+            hue_sat_dims=orig_dcp.hue_sat_dims,
+            hue_sat_data1=orig_dcp.hue_sat_data2.copy(),
+            hue_sat_data2=orig_dcp.hue_sat_data1.copy(),
+            hue_sat_encoding=orig_dcp.hue_sat_encoding,
+            look_table_dims=orig_dcp.look_table_dims,
+            look_table_data=orig_dcp.look_table_data.copy(),
+            look_table_encoding=orig_dcp.look_table_encoding,
+            tone_curve=orig_dcp.tone_curve.copy(),
+            baseline_exposure_offset=orig_dcp.baseline_exposure_offset,
+        )
+        assert rev_dcp.illuminant_indices() == (2, 1)
+        rec_orig, _ = fit_dcp_to_clk(orig_dcp, name="OrderCheck", train_grid=11, eval_grid=11)
+        rec_rev, rep_rev = fit_dcp_to_clk(rev_dcp, name="OrderCheck", train_grid=11, eval_grid=11)
+        assert rec_orig.to_bytes() == rec_rev.to_bytes(), "Reversed-illuminant DCP must produce bit-exact .clk"
+        assert any("reversed" in n.lower() for n in rep_rev["notes"]), rep_rev["notes"]
+        # Cross-order base_dcp differential (rev_dcp vs orig_dcp) must reduce to identity
+        probe_c = np.array([[0.7, 0.3, 0.2], [0.2, 0.65, 0.35], [0.3, 0.4, 0.8]], dtype=np.float64)
+        out_cross = rev_dcp.eval_srgb(probe_c, illum_idx=1, base_dcp=orig_dcp)
+        assert float(np.max(delta_e_2000(out_cross, probe_c))) < 0.35
+
+        # 14. [R3 P2-1 & P2-2] Vectorized eval_pchip_curve duplicate-x stability + HDR v>1.0 extrapolation
+        from tools.clk.clk_profile_import import eval_pchip_curve
+        kx_dup = np.array([0.0, 0.5, 0.5, 1.0], dtype=np.float64)
+        ky_dup = np.array([0.0, 0.4, 0.6, 1.0], dtype=np.float64)
+        y_dup = eval_pchip_curve(np.array([0.0, 0.25, 0.5, 0.75, 1.0]), kx_dup, ky_dup)
+        assert np.all(np.isfinite(y_dup)) and np.all(np.diff(y_dup) >= -1e-9), y_dup
+        # HDR v > 1.0 must preserve highlight separation (not clamp to flat 1.0) & roundtrip cleanly
+        tc_hdr = np.array([[0.0, 0.0], [0.18, 0.14], [0.5, 0.55], [1.0, 1.0]], dtype=np.float64)
+        hdr_in = np.array([[1.2, 0.9, 0.6], [1.6, 1.1, 0.7]], dtype=np.float64)
+        hdr_out = apply_dng_tone_curve(hdr_in, tc_hdr)
+        assert float(hdr_out[1, 0]) > float(hdr_out[0, 0]) > 1.0, f"HDR highlight flattened: {hdr_out}"
+        hdr_rt = invert_dng_tone_curve(hdr_out, tc_hdr)
+        assert float(np.max(np.abs(hdr_rt - hdr_in))) < 1e-3, f"HDR tone curve roundtrip err: {hdr_rt - hdr_in}"
+
+
 def main() -> int:
     test_dcp_binary_and_xml_roundtrip()
     print("PASS test_dcp_binary_and_xml_roundtrip")
@@ -484,6 +759,8 @@ def main() -> int:
     print("PASS test_xmp_enhanced_rgb_table_and_preset")
     test_clk_reverse_export_calibration()
     print("PASS test_clk_reverse_export_calibration")
+    test_audit_regressions()
+    print("PASS test_audit_regressions")
     print("ALL_CLK_PROFILE_IMPORT_TESTS_PASSED")
     return 0
 

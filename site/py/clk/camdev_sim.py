@@ -23,6 +23,7 @@ from .clk_format import (
     FLAG_ENABLE_DEVGMA,
     FLAG_ENABLE_DEVLMX,
     FLAG_ENABLE_DEVLUT,
+    FLAG_LMX_3ILLUM,
     FLAG_MONOCHROME,
 )
 from .rom_tables import (
@@ -381,7 +382,7 @@ def invert_devlmx(
     c6_16x6: np.ndarray,
     *,
     sony_hue: bool = True,
-    n_iter: int = 6,
+    n_iter: int = 12,
 ) -> np.ndarray:
     """Invert 16-sector DevLmx iteratively: post-DevLmx linear RGB -> pre-DevLmx camera RGB."""
     arr = np.asarray(rgb_post, dtype=np.float64)
@@ -739,6 +740,18 @@ def apply_devlut(
 # Full CamDev Creative Look Forward Pass
 # ---------------------------------------------------------------------------
 
+def default_daylight_illum(flags: int) -> int:
+    """Return canonical scene daylight illuminant index (1).
+
+    Matches CXD90057 CP firmware (cp_clk.c:408): the scene illuminant stays at daylight (1)
+    for ST inversion and post-DevGma CC1 weights, while single-bank custom DevLmx recipes
+    (FLAG_ENABLE_DEVLMX=1, FLAG_LMX_3ILLUM=0) fold only the DevLmx bank lookup to bank 0
+    inside simulate_clk_from_camera_linear() / simulate_clk().
+    """
+    _ = flags
+    return 1
+
+
 def _has_active_cc1(recipe: ClkRecipe) -> bool:
     return bool((recipe.flags & FLAG_ENABLE_CC1) and np.any(recipe.cc1_3x8 != 0))
 
@@ -830,7 +843,11 @@ def simulate_clk_from_camera_linear(
     """
     weights = _illum_to_cc1_weights(illum) if cc1_weights is None else cc1_weights
     if recipe.flags & FLAG_ENABLE_DEVLMX:
-        c6 = recipe.devlmx_3x16x6[illum] if recipe.devlmx_3x16x6.ndim == 3 else recipe.devlmx_16x6
+        if recipe.devlmx_3x16x6.ndim == 3:
+            bank = illum if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+            c6 = recipe.devlmx_3x16x6[bank]
+        else:
+            c6 = recipe.devlmx_16x6
     else:
         c6 = np.asarray(DEVLMX_ST_STILL_3X16X6[illum], dtype=np.float64)
     x_rec = apply_devlmx(x_cam, c6, adobe_rgb=adobe_rgb, sony_hue=True)
@@ -854,8 +871,12 @@ def simulate_clk(
     use_cc1 = _has_active_cc1(recipe)
     x = np.asarray(rgb_lin, dtype=np.float64)
     if recipe.flags & FLAG_ENABLE_DEVLMX:
-        c6 = recipe.devlmx_3x16x6[illum] if recipe.devlmx_3x16x6.ndim == 3 else recipe.devlmx_16x6
-        x = apply_devlmx(x, c6, adobe_rgb=adobe_rgb, sony_hue=use_cc1)
+        if recipe.devlmx_3x16x6.ndim == 3:
+            bank = illum if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+            c6 = recipe.devlmx_3x16x6[bank]
+        else:
+            c6 = recipe.devlmx_16x6
+        x = apply_devlmx(x, c6, adobe_rgb=adobe_rgb, sony_hue=True)
     elif adobe_rgb:
         x = np.clip(x @ _M_ADOBERGB.T, 0.0, 4.0)
 
@@ -878,7 +899,14 @@ def simulate_clk(
             gain_c=recipe.gain_c,
             conv_sd=bool(recipe.flags & FLAG_DEVLUT_CONV_SD),
         )
+        if recipe.flags & FLAG_MONOCHROME:
+            ycc = ycc.copy()
+            ycc[..., 1] = 0.0
+            ycc[..., 2] = 0.0
         rgb_disp = ycbcr_to_rgb_bt601(ycc)
+    elif recipe.flags & FLAG_MONOCHROME:
+        y = 0.299 * rgb_disp[..., 0] + 0.587 * rgb_disp[..., 1] + 0.114 * rgb_disp[..., 2]
+        rgb_disp = np.stack([y, y, y], axis=-1)
 
     return np.clip(rgb_disp, 0.0, 1.0)
 

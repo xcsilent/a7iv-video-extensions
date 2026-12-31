@@ -55,6 +55,7 @@ from tools.clk.camdev_sim import (  # noqa: E402
     apply_devlmx,
     cc1_3x8_to_raw8,
     compose_devlmx_3illum,
+    default_daylight_illum,
     delta_e_2000,
     invert_rgb_to_ycbcr_cc1,
     linear_to_srgb,
@@ -160,6 +161,18 @@ GAMMA_NAMES = {
 }
 
 DNG_ILLUM_KELVIN = {
+    1: 5500,   # Daylight
+    2: 4200,   # Fluorescent
+    3: 2856,   # Tungsten (incandescent)
+    4: 5500,   # Flash
+    9: 5500,   # Fine weather
+    10: 6500,  # Cloudy weather
+    11: 7500,  # Shade
+    12: 6400,  # Daylight fluorescent (D 5700 - 7100K)
+    13: 5000,  # Day white fluorescent (N 4600 - 5500K)
+    14: 4150,  # Cool white fluorescent (W 3800 - 4500K)
+    15: 3450,  # White fluorescent (WW 3250 - 3800K)
+    16: 2940,  # Warm white fluorescent (L 2600 - 3250K)
     17: 2856,  # Standard Light A
     18: 4874,  # Standard Light B
     19: 6774,  # Standard Light C
@@ -169,6 +182,7 @@ DNG_ILLUM_KELVIN = {
     23: 5003,  # D50
     24: 3200,  # ISO Studio Tungsten
 }
+_DNG_DAYLIGHT_ILLUMS = frozenset({1, 4, 9, 10, 11, 12, 19, 20, 21, 22})
 
 
 def _srgb_to_space_matrix(primaries_id: int) -> tuple[np.ndarray, np.ndarray]:
@@ -254,16 +268,40 @@ def hsv_to_rgb_dng(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
     return np.stack([r, g, b], axis=-1)
 
 
+_SRGB_HIGHLIGHT_SLOPE = 1.055 / 2.4
+
+
+def _dng_srgb_encode_v(v_lin: np.ndarray) -> np.ndarray:
+    """Encode linear Value V with sRGB transfer curve on [0, 1] and C1-continuous linear extrapolation > 1."""
+    v = np.maximum(np.asarray(v_lin, dtype=np.float64), 0.0)
+    return np.where(
+        v <= 1.0,
+        linear_to_srgb(np.clip(v, 0.0, 1.0)),
+        1.0 + _SRGB_HIGHLIGHT_SLOPE * (v - 1.0),
+    )
+
+
+def _dng_srgb_decode_v(v_enc: np.ndarray) -> np.ndarray:
+    """Exact inverse of _dng_srgb_encode_v()."""
+    ve = np.maximum(np.asarray(v_enc, dtype=np.float64), 0.0)
+    return np.where(
+        ve <= 1.0,
+        srgb_to_linear(np.clip(ve, 0.0, 1.0)),
+        1.0 + (ve - 1.0) / _SRGB_HIGHLIGHT_SLOPE,
+    )
+
+
 def apply_dng_hsv_table(
     rgb_prophoto: np.ndarray,
     dims: tuple[int, int, int],
     data: np.ndarray,
     encoding: int = 0,
 ) -> np.ndarray:
-    """Apply DNG 1.4 HueSatMap or LookTable in ProPhoto RGB.
+    """Apply DNG 1.4/1.6 HueSatMap or LookTable in ProPhoto RGB.
 
     dims = (hue_divs, sat_divs, val_divs); data shape = (val_divs, hue_divs, sat_divs, 3)
     with channels (hue_shift_deg, sat_scale, val_scale).
+    When encoding == 1 (sRGB), V is sRGB-encoded before lookup & scaling, then decoded back to linear.
     """
     h_divs, s_divs, v_divs = dims
     tbl = np.asarray(data, dtype=np.float64).reshape(v_divs, h_divs, s_divs, 3)
@@ -285,9 +323,9 @@ def apply_dng_hsv_table(
         s0 = s1 = np.zeros_like(h0)
         fs = np.zeros_like(fh)
 
+    v_in = _dng_srgb_encode_v(v) if encoding == 1 else np.maximum(v, 0.0)
     if v_divs > 1:
-        v_in = linear_to_srgb(np.clip(v, 0.0, 1.0)) if encoding == 1 else np.clip(v, 0.0, 1.0)
-        vf = v_in * (v_divs - 1)
+        vf = np.clip(v_in, 0.0, 1.0) * (v_divs - 1)
         v0 = np.minimum(np.floor(vf).astype(np.int32), v_divs - 2)
         v1 = v0 + 1
         fv = (vf - v0)[..., None]
@@ -314,14 +352,43 @@ def apply_dng_hsv_table(
 
     h_out = (h + mod[..., 0] / 60.0) % 6.0
     s_out = np.clip(s * mod[..., 1], 0.0, 1.0)
-    v_out = np.clip(v * mod[..., 2], 0.0, 4.0)
+    if encoding == 1:
+        v_out = np.clip(_dng_srgb_decode_v(np.maximum(v_in * mod[..., 2], 0.0)), 0.0, 4.0)
+    else:
+        v_out = np.clip(v * mod[..., 2], 0.0, 4.0)
     return hsv_to_rgb_dng(h_out, s_out, v_out)
 
 
+def _clean_pchip_knots(knots_x: np.ndarray, knots_y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Ensure strictly increasing x knots by sorting and collapsing duplicate x values."""
+    kx = np.asarray(knots_x, dtype=np.float64).ravel()
+    ky = np.asarray(knots_y, dtype=np.float64).ravel()
+    if kx.size <= 1:
+        return kx, ky
+    if np.any(np.diff(kx) < 0.0):
+        order = np.argsort(kx, kind="mergesort")
+        kx = kx[order]
+        ky = ky[order]
+    if np.all(np.diff(kx) > 1e-12):
+        return kx, ky
+    # Collapse duplicate/nearly-duplicate x knots by averaging their y values
+    ux = [float(kx[0])]
+    uy_sum = [float(ky[0])]
+    uy_cnt = [1]
+    for i in range(1, kx.size):
+        if kx[i] - ux[-1] <= 1e-12:
+            uy_sum[-1] += float(ky[i])
+            uy_cnt[-1] += 1
+        else:
+            ux.append(float(kx[i]))
+            uy_sum.append(float(ky[i]))
+            uy_cnt.append(1)
+    return np.asarray(ux, dtype=np.float64), np.asarray([s / c for s, c in zip(uy_sum, uy_cnt)], dtype=np.float64)
+
+
 def eval_pchip_curve(x: np.ndarray, knots_x: np.ndarray, knots_y: np.ndarray) -> np.ndarray:
-    """Fritsch-Carlson monotone piecewise cubic Hermite spline (matches DNG / ACR tone curve)."""
-    kx = np.asarray(knots_x, dtype=np.float64)
-    ky = np.asarray(knots_y, dtype=np.float64)
+    """Vectorized Fritsch-Carlson monotone piecewise cubic Hermite spline (matches DNG / ACR tone curve)."""
+    kx, ky = _clean_pchip_knots(knots_x, knots_y)
     n = kx.size
     if n < 2:
         return np.asarray(x, dtype=np.float64)
@@ -333,13 +400,17 @@ def eval_pchip_curve(x: np.ndarray, knots_x: np.ndarray, knots_y: np.ndarray) ->
     m = np.zeros(n, dtype=np.float64)
     m[0] = delta[0]
     m[-1] = delta[-1]
-    for i in range(1, n - 1):
-        if delta[i - 1] * delta[i] > 0.0:
-            w1 = 2.0 * h[i] + h[i - 1]
-            w2 = h[i] + 2.0 * h[i - 1]
-            m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i])
-        else:
-            m[i] = 0.0
+
+    # Vectorized interior harmonic mean slopes (avoids Python loop on 16k-knot DCP curves)
+    d_prev = delta[:-1]
+    d_next = delta[1:]
+    same_sign = (d_prev * d_next) > 0.0
+    if np.any(same_sign):
+        w1 = 2.0 * h[1:] + h[:-1]
+        w2 = h[1:] + 2.0 * h[:-1]
+        safe_prev = np.where(same_sign, d_prev, 1.0)
+        safe_next = np.where(same_sign, d_next, 1.0)
+        m[1:-1] = np.where(same_sign, (w1 + w2) / (w1 / safe_prev + w2 / safe_next), 0.0)
 
     # End-point overshoot clamping (standard PCHIP)
     if abs(m[0]) > 3.0 * abs(delta[0]):
@@ -360,23 +431,44 @@ def eval_pchip_curve(x: np.ndarray, knots_x: np.ndarray, knots_y: np.ndarray) ->
     return h00 * ky[idx] + h10 * hi * m[idx] + h01 * ky[idx + 1] + h11 * hi * m[idx + 1]
 
 
+def _tone_curve_upper_slope(kx: np.ndarray, ky: np.ndarray) -> float:
+    """Compute bounded positive upper endpoint slope for HDR linear extrapolation beyond x=1.0."""
+    if kx.size < 2:
+        return 1.0
+    dx = float(kx[-1] - kx[-2])
+    dy = float(ky[-1] - ky[-2])
+    slope = dy / max(dx, 1e-6)
+    return float(np.clip(slope, 0.1, 4.0))
+
+
 def apply_dng_tone_curve(rgb_lin_prophoto: np.ndarray, curve_xy: np.ndarray) -> np.ndarray:
-    """Apply DNG 1.4 ProfileToneCurve with Adobe RGB-ratio hue preservation in sRGB-encoded ProPhoto."""
+    """Apply DNG ProfileToneCurve (Tag 50940) in linear ProPhoto preserving channel order/hue & HDR > 1."""
     pts = np.asarray(curve_xy, dtype=np.float64).reshape(-1, 2)
     if pts.shape[0] < 2 or (pts.shape[0] == 2 and np.allclose(pts, [[0.0, 0.0], [1.0, 1.0]])):
         return rgb_lin_prophoto
-    # DNG spec: ToneCurve is evaluated in sRGB-encoded domain, preserving channel ordering (hue)
-    enc = linear_to_srgb(np.clip(rgb_lin_prophoto, 0.0, 1.0))
-    orig_shape = enc.shape
-    flat = enc.reshape(-1, 3)
+    kx, ky = _clean_pchip_knots(pts[:, 0], pts[:, 1])
+    if kx.size < 2:
+        return rgb_lin_prophoto
+    x_hi = float(kx[-1])
+    y_hi = float(ky[-1])
+    slope_hi = _tone_curve_upper_slope(kx, ky)
+
+    def _eval_hdr(v: np.ndarray) -> np.ndarray:
+        base = np.maximum(eval_pchip_curve(np.clip(v, kx[0], x_hi), kx, ky), 0.0)
+        return np.where(v > x_hi, y_hi + slope_hi * (v - x_hi), base)
+
+    # DNG 1.6 spec (Tag 50940): ProfileToneCurve is specified in linear gamma, preserving channel ordering (hue)
+    lin = np.maximum(np.asarray(rgb_lin_prophoto, dtype=np.float64), 0.0)
+    orig_shape = lin.shape
+    flat = lin.reshape(-1, 3)
     order = np.argsort(flat, axis=1)
     rows = np.arange(flat.shape[0])
     s0 = flat[rows, order[:, 0]]
     s1 = flat[rows, order[:, 1]]
     s2 = flat[rows, order[:, 2]]
 
-    o0 = np.clip(eval_pchip_curve(s0, pts[:, 0], pts[:, 1]), 0.0, 1.0)
-    o2 = np.clip(eval_pchip_curve(s2, pts[:, 0], pts[:, 1]), 0.0, 1.0)
+    o0 = _eval_hdr(s0)
+    o2 = _eval_hdr(s2)
     span = s2 - s0
     ratio = np.where(span > 1e-8, (s1 - s0) / np.maximum(span, 1e-8), 0.0)
     o1 = o0 + ratio * (o2 - o0)
@@ -385,28 +477,45 @@ def apply_dng_tone_curve(rgb_lin_prophoto: np.ndarray, curve_xy: np.ndarray) -> 
     out[rows, order[:, 0]] = o0
     out[rows, order[:, 1]] = o1
     out[rows, order[:, 2]] = o2
-    return srgb_to_linear(out.reshape(orig_shape))
+    return out.reshape(orig_shape)
 
 
 def invert_dng_tone_curve(rgb_lin_prophoto: np.ndarray, curve_xy: np.ndarray) -> np.ndarray:
-    """Invert a monotone DNG 1.4 ProfileToneCurve with matching RGB-ratio hue preservation."""
+    """Invert a monotone linear-domain DNG ProfileToneCurve with matching RGB-ratio hue preservation & HDR > 1."""
     pts = np.asarray(curve_xy, dtype=np.float64).reshape(-1, 2)
     if pts.shape[0] < 2 or (pts.shape[0] == 2 and np.allclose(pts, [[0.0, 0.0], [1.0, 1.0]])):
         return rgb_lin_prophoto
-    grid_x = np.linspace(0.0, 1.0, 4096, dtype=np.float64)
-    grid_y = np.maximum.accumulate(np.clip(eval_pchip_curve(grid_x, pts[:, 0], pts[:, 1]), 0.0, 1.0))
+    kx, ky = _clean_pchip_knots(pts[:, 0], pts[:, 1])
+    if kx.size < 2:
+        return rgb_lin_prophoto
+    x_hi = float(kx[-1])
+    y_hi = float(ky[-1])
+    slope_hi = _tone_curve_upper_slope(kx, ky)
 
-    enc = linear_to_srgb(np.clip(rgb_lin_prophoto, 0.0, 1.0))
-    orig_shape = enc.shape
-    flat = enc.reshape(-1, 3)
+    # Dense sampling combining shadow-concentrated sRGB-spaced grid and uniform linear grid
+    grid_x = np.unique(
+        np.concatenate([
+            srgb_to_linear(np.linspace(0.0, 1.0, 2049, dtype=np.float64)),
+            np.linspace(0.0, 1.0, 2049, dtype=np.float64),
+        ])
+    )
+    grid_y = np.maximum.accumulate(np.clip(eval_pchip_curve(grid_x, kx, ky), 0.0, max(y_hi, 1.0)))
+
+    def _inv_hdr(o: np.ndarray) -> np.ndarray:
+        base = np.interp(np.clip(o, grid_y[0], y_hi), grid_y, grid_x)
+        return np.where(o > y_hi, x_hi + (o - y_hi) / slope_hi, base)
+
+    lin = np.maximum(np.asarray(rgb_lin_prophoto, dtype=np.float64), 0.0)
+    orig_shape = lin.shape
+    flat = lin.reshape(-1, 3)
     order = np.argsort(flat, axis=1)
     rows = np.arange(flat.shape[0])
     o0 = flat[rows, order[:, 0]]
     o1 = flat[rows, order[:, 1]]
     o2 = flat[rows, order[:, 2]]
 
-    s0 = np.interp(o0, grid_y, grid_x)
-    s2 = np.interp(o2, grid_y, grid_x)
+    s0 = _inv_hdr(o0)
+    s2 = _inv_hdr(o2)
     span = o2 - o0
     ratio = np.where(span > 1e-8, (o1 - o0) / np.maximum(span, 1e-8), 0.0)
     s1 = s0 + ratio * (s2 - s0)
@@ -415,7 +524,7 @@ def invert_dng_tone_curve(rgb_lin_prophoto: np.ndarray, curve_xy: np.ndarray) ->
     out[rows, order[:, 0]] = s0
     out[rows, order[:, 1]] = s1
     out[rows, order[:, 2]] = s2
-    return srgb_to_linear(out.reshape(orig_shape))
+    return out.reshape(orig_shape)
 
 
 def invert_dng_hsv_table(
@@ -425,10 +534,11 @@ def invert_dng_hsv_table(
     encoding: int = 0,
     iters: int = 8,
 ) -> np.ndarray:
-    """Invert a smooth DNG 1.4 HSV table via damped fixed-point iteration in HSV space."""
+    """Invert a smooth DNG 1.4/1.6 HSV table via damped fixed-point iteration in HSV space."""
     h_divs, s_divs, v_divs = dims
     tbl = np.asarray(data, dtype=np.float64).reshape(v_divs, h_divs, s_divs, 3)
     h_t, s_t, v_t = rgb_to_hsv_dng(np.maximum(rgb_prophoto_out, 0.0))
+    v_t_enc = _dng_srgb_encode_v(v_t) if encoding == 1 else v_t
     h, s, v = h_t.copy(), s_t.copy(), v_t.copy()
 
     for _ in range(iters):
@@ -444,9 +554,9 @@ def invert_dng_hsv_table(
         else:
             s0 = s1 = np.zeros_like(h0)
             fs = np.zeros_like(fh)
+        v_in = _dng_srgb_encode_v(v) if encoding == 1 else np.maximum(v, 0.0)
         if v_divs > 1:
-            v_in = linear_to_srgb(np.clip(v, 0.0, 1.0)) if encoding == 1 else np.clip(v, 0.0, 1.0)
-            vf = v_in * (v_divs - 1)
+            vf = np.clip(v_in, 0.0, 1.0) * (v_divs - 1)
             v0 = np.minimum(np.floor(vf).astype(np.int32), v_divs - 2)
             v1 = v0 + 1
             fv = (vf - v0)[..., None]
@@ -462,7 +572,11 @@ def invert_dng_hsv_table(
 
         h_new = (h_t - mod[..., 0] / 60.0) % 6.0
         s_new = np.clip(s_t / np.maximum(mod[..., 1], 1e-4), 0.0, 1.0)
-        v_new = np.clip(v_t / np.maximum(mod[..., 2], 1e-4), 0.0, 4.0)
+        if encoding == 1:
+            v_new_enc = np.maximum(v_t_enc / np.maximum(mod[..., 2], 1e-4), 0.0)
+            v_new = np.clip(_dng_srgb_decode_v(v_new_enc), 0.0, 4.0)
+        else:
+            v_new = np.clip(v_t / np.maximum(mod[..., 2], 1e-4), 0.0, 4.0)
 
         # Circular damped update on hue to prevent oscillation near wrap-around
         dh = ((h_new - h + 3.0) % 6.0) - 3.0
@@ -507,6 +621,16 @@ class DcpProfile:
             self.hue_sat_data1 is not None and self.hue_sat_data2 is not None
         )
 
+    def illuminant_indices(self) -> tuple[int, int]:
+        """Return (warm_idx, day_idx) in {1, 2} ordered by EXIF illuminant color temperature."""
+        if not self.has_dual_illuminant():
+            return (1, 2)
+        k1 = DNG_ILLUM_KELVIN.get(self.illuminant1)
+        k2 = DNG_ILLUM_KELVIN.get(self.illuminant2)
+        if k1 is not None and k2 is not None and k1 > k2:
+            return (2, 1)
+        return (1, 2)
+
     def _cam_to_prophoto_matrix(self, illum_idx: int) -> np.ndarray:
         """Compute white-balanced Camera Linear RGB -> Linear ProPhoto RGB (D50) 3x3 matrix."""
         fm = self.forward_matrix1 if illum_idx == 1 else (self.forward_matrix2 if self.forward_matrix2 is not None else self.forward_matrix1)
@@ -538,7 +662,7 @@ class DcpProfile:
             x = apply_dng_hsv_table(x, self.look_table_dims, self.look_table_data, encoding=self.look_table_encoding)
         if self.tone_curve is not None:
             x = apply_dng_tone_curve(x, self.tone_curve)
-        return np.clip(x, 0.0, 1.0)
+        return np.maximum(x, 0.0)
 
     def invert_prophoto_look(self, rgb_prophoto_out: np.ndarray, illum_idx: int = 2) -> np.ndarray:
         """Invert ToneCurve -> LookTable -> BaselineExposure -> HueSatMap in ProPhoto RGB."""
@@ -563,6 +687,7 @@ class DcpProfile:
         *,
         illum_idx: int = 2,
         base_dcp: "DcpProfile | None" = None,
+        base_illum_idx: int | None = None,
     ) -> np.ndarray:
         """Evaluate sRGB [0,1] -> sRGB [0,1] mapping for this DCP (optionally relative to base_dcp).
 
@@ -574,9 +699,20 @@ class DcpProfile:
         """
         lin_srgb = srgb_to_linear(rgb_srgb)
         if base_dcp is not None:
+            if base_illum_idx is None:
+                w_self, d_self = self.illuminant_indices()
+                w_base, d_base = base_dcp.illuminant_indices()
+                if illum_idx == w_self:
+                    b_idx = w_base
+                elif illum_idx == d_self:
+                    b_idx = d_base
+                else:
+                    b_idx = illum_idx
+            else:
+                b_idx = base_illum_idx
             pro_base_out = np.maximum(lin_srgb @ M_SRGB_TO_PROPHOTO.T, 0.0)
-            pro_base_in = base_dcp.invert_prophoto_look(pro_base_out, illum_idx=illum_idx)
-            m_base_c2p = base_dcp._cam_to_prophoto_matrix(illum_idx)
+            pro_base_in = base_dcp.invert_prophoto_look(pro_base_out, illum_idx=b_idx)
+            m_base_c2p = base_dcp._cam_to_prophoto_matrix(b_idx)
             m_tgt_c2p = self._cam_to_prophoto_matrix(illum_idx)
             if np.allclose(m_base_c2p, m_tgt_c2p, atol=1e-7):
                 pro_rgb = pro_base_in
@@ -606,7 +742,11 @@ def load_dcp(path: str | Path) -> DcpProfile:
         raise ValueError(f"Invalid DCP magic: 0x{magic:04X} (expected 0x4352)")
 
     ifd_off = struct.unpack_from(end + "I", data, 4)[0]
+    if ifd_off + 2 > len(data):
+        raise ValueError(f"DCP IFD offset out of range: {ifd_off} >= {len(data)}")
     tag_count = struct.unpack_from(end + "H", data, ifd_off)[0]
+    if ifd_off + 2 + 12 * tag_count > len(data):
+        raise ValueError(f"DCP IFD truncated: tag_count={tag_count}, len={len(data)}")
     tsizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 
     tags: dict[int, tuple[int, int, bytes]] = {}
@@ -619,6 +759,10 @@ def load_dcp(path: str | Path) -> DcpProfile:
             raw_v = val_raw[:sz]
         else:
             voff = struct.unpack_from(end + "I", val_raw, 0)[0]
+            if voff + sz > len(data):
+                raise ValueError(
+                    f"DCP tag 0x{tag:04X} payload out of bounds: offset={voff}, size={sz}, len={len(data)}"
+                )
             raw_v = data[voff : voff + sz]
         tags[tag] = (typ, count, raw_v)
 
@@ -630,9 +774,14 @@ def load_dcp(path: str | Path) -> DcpProfile:
     def get_int(t: int, default: int = 0) -> int:
         if t not in tags:
             return default
-        typ, _cnt, rv = tags[t]
-        fmt = {3: "H", 4: "I", 8: "h", 9: "i"}[typ]
-        return int(struct.unpack_from(end + fmt, rv, 0)[0])
+        typ, cnt, rv = tags[t]
+        fmt_map = {1: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i"}
+        if typ not in fmt_map:
+            raise ValueError(f"Unsupported integer TIFF type {typ} for DCP tag 0x{t:04X}")
+        need = struct.calcsize(end + fmt_map[typ])
+        if cnt < 1 or len(rv) < need:
+            raise ValueError(f"Empty or truncated integer DCP tag 0x{t:04X}: count={cnt}, bytes={len(rv)}")
+        return int(struct.unpack_from(end + fmt_map[typ], rv, 0)[0])
 
     def get_uints(t: int) -> tuple[int, ...] | None:
         if t not in tags:
@@ -646,7 +795,13 @@ def load_dcp(path: str | Path) -> DcpProfile:
             return None
         _typ, cnt, rv = tags[t]
         nums = struct.unpack(end + str(2 * cnt) + "i", rv)
-        return [nums[2 * i] / float(nums[2 * i + 1]) for i in range(cnt)]
+        out: list[float] = []
+        for i in range(cnt):
+            den = nums[2 * i + 1]
+            if den == 0:
+                raise ValueError(f"Zero denominator in SRATIONAL DCP tag 0x{t:04X} element {i}")
+            out.append(nums[2 * i] / float(den))
+        return out
 
     def get_floats(t: int) -> np.ndarray | None:
         if t not in tags:
@@ -937,6 +1092,44 @@ _SPATIAL_WARNING_TAGS = (
     "Texture",
     "Dehaze",
 )
+# Point-wise ACR/Lightroom parameters currently not modeled in parametric XMP evaluation.
+# Maps tag -> neutral default value (so LR's default Parametric*Split=25/50/75 or ColorGradeBlending=50 won't false-alarm).
+_UNSUPPORTED_POINT_WARNING_TAGS: dict[str, float] = {
+    "Vibrance": 0.0,
+    "GrayMixerRed": 0.0,
+    "GrayMixerOrange": 0.0,
+    "GrayMixerYellow": 0.0,
+    "GrayMixerGreen": 0.0,
+    "GrayMixerAqua": 0.0,
+    "GrayMixerBlue": 0.0,
+    "GrayMixerPurple": 0.0,
+    "GrayMixerMagenta": 0.0,
+    "ParametricShadows": 0.0,
+    "ParametricDarks": 0.0,
+    "ParametricLights": 0.0,
+    "ParametricHighlights": 0.0,
+    "ParametricShadowSplit": 25.0,
+    "ParametricMidtoneSplit": 50.0,
+    "ParametricHighlightSplit": 75.0,
+    "RedHue": 0.0,
+    "RedSaturation": 0.0,
+    "GreenHue": 0.0,
+    "GreenSaturation": 0.0,
+    "BlueHue": 0.0,
+    "BlueSaturation": 0.0,
+    "ShadowTint": 0.0,
+    "ColorGradeMidtoneHue": 0.0,
+    "ColorGradeMidtoneSat": 0.0,
+    "ColorGradeMidtoneLum": 0.0,
+    "ColorGradeGlobalHue": 0.0,
+    "ColorGradeGlobalSat": 0.0,
+    "ColorGradeGlobalLum": 0.0,
+    "ColorGradeShadowLum": 0.0,
+    "ColorGradeHighlightLum": 0.0,
+    "ColorGradeBlending": 50.0,
+    "ColorGradeBalance": 0.0,
+    "SplitToningBalance": 0.0,
+}
 
 
 def decode_adobe_base85_zlib(encoded: str) -> bytes:
@@ -1122,6 +1315,10 @@ def load_xmp(path: str | Path) -> XmpProfile:
         s = attr(key)
         return float(s) if s else default
 
+    def fattr_opt(key: str) -> float | None:
+        s = attr(key)
+        return float(s) if s else None
+
     # Name from <crs:Name><rdf:Alt><rdf:li> or filename stem
     name = ""
     name_el = desc.find(f".//{_CRS_NS}Name//{_RDF_NS}li")
@@ -1130,6 +1327,7 @@ def load_xmp(path: str | Path) -> XmpProfile:
     if not name:
         name = Path(path).stem
 
+    warnings: list[str] = []
     rgb_table: XmpRgbTable | None = None
     tid = attr("RGBTable")
     if tid:
@@ -1137,14 +1335,33 @@ def load_xmp(path: str | Path) -> XmpProfile:
         if not blob_s:
             raise ValueError(f"XMP declares crs:RGBTable={tid} but missing crs:Table_{tid}")
         raw = decode_adobe_base85_zlib(blob_s)
+        if len(raw) < 16:
+            raise ValueError(f"Truncated dng_rgb_table header: {len(raw)} bytes < 16")
         tag, ver, dims, div = struct.unpack_from("<4I", raw, 0)
         if tag != 1 or dims != 3 or div < 2 or div > 128:
             raise ValueError(f"Unsupported dng_rgb_table header: tag={tag}, ver={ver}, dims={dims}, div={div}")
         nbytes = (div ** 3) * 3 * 2
+        if len(raw) < 16 + nbytes:
+            raise ValueError(
+                f"Truncated dng_rgb_table payload for div={div}: got {len(raw)} bytes, need at least {16 + nbytes}"
+            )
         deltas = np.frombuffer(raw[16 : 16 + nbytes], dtype="<u2").reshape(div, div, div, 3).astype(np.int32)
         ftr = raw[16 + nbytes :]
         primaries, gamma, gamut_clip = struct.unpack_from("<3I", ftr, 0) if len(ftr) >= 12 else (0, 1, 0)
         min_amt, max_amt = struct.unpack_from("<2d", ftr, 12) if len(ftr) >= 28 else (0.0, 2.0)
+        if gamut_clip != 0:
+            warnings.append(
+                f"XMP dng_rgb_table specifies gamut_clip={gamut_clip}; wide-gamut boundary handling is approximated by sRGB clipping."
+            )
+        if min_amt > 1.0 + 1e-6 or max_amt < 1.0 - 1e-6:
+            warnings.append(
+                f"XMP dng_rgb_table amount bounds [{min_amt:g}, {max_amt:g}] exclude nominal 1.0; table was evaluated at 100% strength."
+            )
+        amt_attr = fattr_opt("RGBTableAmount")
+        if amt_attr is not None and abs(amt_attr - 1.0) > 1e-4:
+            warnings.append(
+                f"XMP specifies crs:RGBTableAmount={amt_attr:g}; table was evaluated at nominal 1.0 strength."
+            )
         grid = np.round(np.linspace(0, 65535, div)).astype(np.int32)
         r, g, b = np.meshgrid(grid, grid, grid, indexing="ij")
         table = ((np.stack([r, g, b], axis=-1) + deltas) & 0xFFFF) / 65535.0
@@ -1169,15 +1386,33 @@ def load_xmp(path: str | Path) -> XmpProfile:
         if c is not None:
             curves[key] = c
 
-    warnings: list[str] = []
     for sp_tag in _SPATIAL_WARNING_TAGS:
         v = fattr(sp_tag, 0.0)
         if abs(v) > 1e-6:
             warnings.append(f"Spatial ACR parameter crs:{sp_tag}={v:g} cannot be represented exactly in a point-wise LUT")
+    unsupported_present: list[str] = []
+    for pt_tag, neutral_val in _UNSUPPORTED_POINT_WARNING_TAGS.items():
+        if not attr(pt_tag):
+            continue
+        v = fattr(pt_tag, neutral_val)
+        if abs(v - neutral_val) > 1e-6:
+            unsupported_present.append(f"crs:{pt_tag}={v:g}")
+    if unsupported_present:
+        warnings.append(
+            "Unsupported parametric ACR/Lightroom tags were ignored during conversion: "
+            + ", ".join(unsupported_present)
+        )
 
     hsl_h = tuple(fattr(f"HueAdjustment{b}") for b in _HSL_BANDS)
     hsl_s = tuple(fattr(f"SaturationAdjustment{b}") for b in _HSL_BANDS)
     hsl_l = tuple(fattr(f"LuminanceAdjustment{b}") for b in _HSL_BANDS)
+
+    def _split_attr(primary_key: str, fallback_key: str) -> float:
+        v = fattr_opt(primary_key)
+        if v is not None:
+            return v
+        v_fb = fattr_opt(fallback_key)
+        return v_fb if v_fb is not None else 0.0
 
     return XmpProfile(
         name=name,
@@ -1192,10 +1427,10 @@ def load_xmp(path: str | Path) -> XmpProfile:
         hsl_hue=hsl_h,
         hsl_sat=hsl_s,
         hsl_lum=hsl_l,
-        split_shadow_hue=fattr("SplitToningShadowHue") or fattr("ColorGradeShadowHue"),
-        split_shadow_sat=fattr("SplitToningShadowSaturation") or fattr("ColorGradeShadowSat"),
-        split_highlight_hue=fattr("SplitToningHighlightHue") or fattr("ColorGradeHighlightHue"),
-        split_highlight_sat=fattr("SplitToningHighlightSaturation") or fattr("ColorGradeHighlightSat"),
+        split_shadow_hue=_split_attr("SplitToningShadowHue", "ColorGradeShadowHue"),
+        split_shadow_sat=_split_attr("SplitToningShadowSaturation", "ColorGradeShadowSat"),
+        split_highlight_hue=_split_attr("SplitToningHighlightHue", "ColorGradeHighlightHue"),
+        split_highlight_sat=_split_attr("SplitToningHighlightSaturation", "ColorGradeHighlightSat"),
         warnings=warnings,
     )
 
@@ -1263,8 +1498,9 @@ def fit_dcp_to_clk(
     Illuminant 2 -> DevLmx banks 1 & 2 [A1/A2 daylight]) when present in the DCP.
     """
     look_name = name or prof.profile_name or "CustomDCP"
-    fn_day = lambda rgb: prof.eval_srgb(rgb, illum_idx=2, base_dcp=base_dcp)
-    fn_warm = lambda rgb: prof.eval_srgb(rgb, illum_idx=1, base_dcp=base_dcp)
+    warm_idx, day_idx = prof.illuminant_indices()
+    fn_day = lambda rgb: prof.eval_srgb(rgb, illum_idx=day_idx, base_dcp=base_dcp)
+    fn_warm = lambda rgb: prof.eval_srgb(rgb, illum_idx=warm_idx, base_dcp=base_dcp)
 
     pts_srgb = build_training_grid(train_grid, extra_gray=65)
     st_y129 = np.asarray(DEVGMA_ST_STILL_COL6_Y129, dtype=np.float64)
@@ -1349,10 +1585,23 @@ def fit_dcp_to_clk(
     )
 
     notes: list[str] = []
-    if base_dcp is None and prof.hue_sat_dims is not None and (prof.forward_matrix1 is not None or prof.color_matrix1 is not None):
+    if base_dcp is None and (prof.forward_matrix1 is not None or prof.color_matrix1 is not None):
         notes.append(
-            "Converted DCP standalone (without --base-dcp); if this is a camera calibration DCP and you "
-            "want pure look delta relative to Sony ST / Adobe Standard, pass --base-dcp <baseline.dcp>."
+            "Converted DCP standalone without a baseline camera profile; if this is a camera calibration DCP and you "
+            "want pure look delta relative to Sony ST / Adobe Standard, provide a baseline DCP (Web: '基准相机配置', CLI: --base-dcp)."
+        )
+    day_code = prof.illuminant1 if day_idx == 1 else prof.illuminant2
+    warm_code = prof.illuminant1 if warm_idx == 1 else prof.illuminant2
+    if dual and day_idx == 1:
+        notes.append(
+            f"DCP illuminants were reversed (Illuminant1={prof.illuminant1} [{DNG_ILLUM_KELVIN.get(prof.illuminant1, '?')}K], "
+            f"Illuminant2={prof.illuminant2} [{DNG_ILLUM_KELVIN.get(prof.illuminant2, '?')}K]); "
+            "automatically mapped higher-K illuminant to daylight banks and lower-K illuminant to warm bank."
+        )
+    if dual and day_code not in _DNG_DAYLIGHT_ILLUMS:
+        notes.append(
+            f"DCP daylight calibration uses illuminant {day_code} ({DNG_ILLUM_KELVIN.get(day_code, '?')}K, non-D65/D55); "
+            "neutral gray stays D50-adapted, with minor second-order metamerism possible versus D65 Sony ST."
         )
 
     report: dict[str, object] = {
@@ -1363,6 +1612,8 @@ def fit_dcp_to_clk(
         "dual_illuminant": dual,
         "illuminant1": f"{prof.illuminant1} ({DNG_ILLUM_KELVIN.get(prof.illuminant1, '?')}K)",
         "illuminant2": f"{prof.illuminant2} ({DNG_ILLUM_KELVIN.get(prof.illuminant2, '?')}K)",
+        "day_illuminant": f"{day_code} ({DNG_ILLUM_KELVIN.get(day_code, '?')}K)",
+        "warm_illuminant": f"{warm_code} ({DNG_ILLUM_KELVIN.get(warm_code, '?')}K)",
         "has_hue_sat_map": prof.hue_sat_dims is not None,
         "has_look_table": prof.look_table_dims is not None,
         "has_tone_curve": prof.tone_curve is not None,
@@ -1401,7 +1652,7 @@ def fit_xmp_to_clk(
         use_devlut=not pure_mono,
         st_base=True,
     )
-    if prof.convert_to_grayscale:
+    if pure_mono:
         recipe.flags |= FLAG_MONOCHROME
 
     rgb_tbl_info = None
@@ -1436,7 +1687,7 @@ def fit_xmp_to_clk(
         "notes": notes,
         "flags": hex(recipe.flags),
         "devlut_clipped_vertices": base_rep["devlut_clipped_vertices"],
-        "metrics": _detailed_metrics(prof.evaluate_srgb, recipe, illum=0, eval_grid=eval_grid),
+        "metrics": _detailed_metrics(prof.evaluate_srgb, recipe, illum=1, eval_grid=eval_grid),
     }
     return recipe, report
 
@@ -1512,15 +1763,23 @@ def _eval_calibration_metrics(
     neutral, skin = _skin_and_neutral_probes()
     de_skin = delta_e_2000(np.clip(ref_fn(skin), 0.0, 1.0), np.clip(test_fn(skin), 0.0, 1.0))
     de_neu = delta_e_2000(np.clip(ref_fn(neutral), 0.0, 1.0), np.clip(test_fn(neutral), 0.0, 1.0))
+    neu_mean = round(float(np.mean(de_neu)), 4)
+    neu_max = round(float(np.max(de_neu)), 4)
+    skin_mean = round(float(np.mean(de_skin)), 4)
+    skin_max = round(float(np.max(de_skin)), 4)
     return {
         "de2000_mean": round(float(np.mean(de)), 4),
         "de2000_median": round(float(np.median(de)), 4),
         "de2000_p95": round(float(np.percentile(de, 95)), 4),
         "de2000_max": round(float(np.max(de)), 4),
-        "neutral_de2000_mean": round(float(np.mean(de_neu)), 4),
-        "neutral_de2000_max": round(float(np.max(de_neu)), 4),
-        "skin_de2000_mean": round(float(np.mean(de_skin)), 4),
-        "skin_de2000_max": round(float(np.max(de_skin)), 4),
+        "neutral_gray_de2000_mean": neu_mean,
+        "neutral_gray_de2000_max": neu_max,
+        "skin_tone_de2000_mean": skin_mean,
+        "skin_tone_de2000_max": skin_max,
+        "neutral_de2000_mean": neu_mean,
+        "neutral_de2000_max": neu_max,
+        "skin_de2000_mean": skin_mean,
+        "skin_de2000_max": skin_max,
         "rgb8_rmse": round(rmse, 4),
     }
 
@@ -1573,7 +1832,12 @@ def _solve_hsv_table_from_prophoto_map(
     # Exact wrapped hue delta in degrees [-180, +180], sat_scale, val_scale
     dh_deg = (((h_out - h_in + 3.0) % 6.0) - 3.0) * 60.0
     sat_scale = np.where(s_in > 1e-3, np.clip(s_out / np.maximum(s_in, 1e-3), 0.0, 2.5), 1.0)
-    val_scale = np.where(v_in > 1e-3, np.clip(v_out / np.maximum(v_in, 1e-3), 0.0005, 4.0), 1.0)
+    if encoding == 1:
+        v_in_enc = _dng_srgb_encode_v(v_in)
+        v_out_enc = _dng_srgb_encode_v(v_out)
+        val_scale = np.where(v_in_enc > 1e-3, np.clip(v_out_enc / np.maximum(v_in_enc, 1e-3), 0.0005, 4.0), 1.0)
+    else:
+        val_scale = np.where(v_in > 1e-3, np.clip(v_out / np.maximum(v_in, 1e-3), 0.0005, 4.0), 1.0)
 
     if monochrome:
         dh_deg = np.zeros_like(dh_deg)
@@ -1620,7 +1884,7 @@ def clk_to_dcp_profile(
         is_dual = bool(np.max(np.abs(rel_warm - rel_day)) > 3.0)
     else:
         is_dual = False
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     is_mono = bool(recipe.flags & FLAG_MONOCHROME)
     # Check whether simulated output is truly achromatic (avoid forcing sat=0 when DevLut tones B&W or residual > 0.01)
     _probe_rgb = np.array([[0.8, 0.2, 0.2], [0.2, 0.7, 0.3], [0.1, 0.3, 0.9]], dtype=np.float64)
@@ -1636,7 +1900,8 @@ def clk_to_dcp_profile(
         s_out = simulate_clk_on_st_srgb(s_in, recipe, illum=clk_illum)
         return np.maximum(srgb_to_linear(s_out) @ M_SRGB_TO_PROPHOTO.T, 0.0)
 
-    # 1. Extract strictly monotone 1D ProfileToneCurve from neutral gray ramp (daylight)
+    # 1. Extract strictly monotone linear-domain 1D ProfileToneCurve (Tag 50940) from neutral gray ramp
+    # Keep sRGB-spaced input knots for high shadow precision while storing linear ProPhoto (x, y) pairs.
     g_enc = np.linspace(0.0, 1.0, tone_knots, dtype=np.float64)
     g_lin = srgb_to_linear(g_enc)
     p_gray_in = np.repeat(g_lin[:, None], 3, axis=-1)
@@ -1647,12 +1912,12 @@ def clk_to_dcp_profile(
         0.0,
         1.0,
     )
-    y_gray_enc = np.maximum.accumulate(linear_to_srgb(y_gray_lin))
+    y_gray_lin = np.maximum.accumulate(y_gray_lin)
     # Ensure slight strict monotonicity for well-conditioned PCHIP & inverse lookup
-    for i in range(1, y_gray_enc.size):
-        if y_gray_enc[i] <= y_gray_enc[i - 1]:
-            y_gray_enc[i] = min(1.0, y_gray_enc[i - 1] + 1e-5)
-    tone_curve = np.stack([g_enc, y_gray_enc], axis=-1).astype(np.float32)
+    for i in range(1, y_gray_lin.size):
+        if y_gray_lin[i] <= y_gray_lin[i - 1]:
+            y_gray_lin[i] = min(1.0, y_gray_lin[i - 1] + 1e-6)
+    tone_curve = np.stack([g_lin, y_gray_lin], axis=-1).astype(np.float32)
 
     # 2. Solve daylight 3D ProfileLookTable in pre-ToneCurve ProPhoto space
     base_exp = base_dcp.baseline_exposure_offset if base_dcp is not None else 0.0
@@ -1765,6 +2030,12 @@ def clk_to_dcp_profile(
     )
 
     notes = _clk_export_warnings(recipe)
+    if base_dcp is None:
+        notes.append(
+            f"Exported DCP without a baseline DCP uses the default Sony ILCE-7M4 D65 ColorMatrix for both StdA "
+            f"and D65 illuminants (CameraModel='{cam_model}'). For exact tungsten calibration or other camera bodies, "
+            "provide a matching baseline DCP."
+        )
     # Detect neutral split-toning (cannot be represented by DNG 1.4 multiplicative HSV tables)
     neu_srgb = np.repeat(np.linspace(0.05, 0.95, 19, dtype=np.float64)[:, None], 3, axis=-1)
     neu_out = simulate_clk_on_st_srgb(neu_srgb, recipe, illum=day_illum)
@@ -1823,7 +2094,7 @@ def export_clk_to_dcp(
     saved = save_dcp(prof, out_path)
     # Reload binary .dcp to guarantee on-disk calibration metrics reflect exact TIFF/float32 serialization
     reloaded = load_dcp(saved)
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     report["saved_path"] = str(saved)
     report["saved_bytes"] = saved.stat().st_size
     report["metrics_daylight"] = _eval_calibration_metrics(
@@ -1861,7 +2132,7 @@ def export_clk_to_xml(
     )
     saved = export_dcptool_xml(prof, out_path)
     reloaded = load_dcptool_xml(saved)
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     report["target_format"] = "xml"
     report["saved_path"] = str(saved)
     report["saved_bytes"] = saved.stat().st_size
@@ -1902,7 +2173,7 @@ def export_clk_to_xmp(
     """
     if not (2 <= divisions <= 65):
         raise ValueError(f"divisions must be in 2..65, got {divisions}")
-    use_illum = illum if illum is not None else (1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0)
+    use_illum = illum if illum is not None else default_daylight_illum(recipe.flags)
 
     m_to, m_from = _srgb_to_space_matrix(primaries)
     axis = np.linspace(0.0, 1.0, divisions, dtype=np.float64)
@@ -1971,7 +2242,7 @@ def export_clk_to_xmp(
         f"{{{crs_ns}}}ConvertToGrayscale": "True" if pure_mono else "False",
         f"{{{crs_ns}}}RGBTable": tid,
         f"{{{crs_ns}}}Table_{tid}": blob_b85,
-        f"{{{crs_ns}}}LookTableAmount": "1.0",
+        f"{{{crs_ns}}}RGBTableAmount": "1.0",
         f"{{{crs_ns}}}Version": "15.0",
         f"{{{crs_ns}}}ProcessVersion": "11.0",
     }
@@ -2028,7 +2299,7 @@ def export_clk_to_cube(
 
     if not (2 <= size <= 65):
         raise ValueError(f"LUT size must be in 2..65, got {size}")
-    use_illum = illum if illum is not None else (1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0)
+    use_illum = illum if illum is not None else default_daylight_illum(recipe.flags)
 
     axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
     # Adobe .cube 3D LUT order: R varies fastest, then G, then B (outer loop B, mid G, inner R)

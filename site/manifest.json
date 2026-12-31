@@ -7024,9 +7024,9 @@
     },
     {
       "id": "ha-leica-leica_llmc",
-      "name": "徕卡单色 MC · LL MC",
+      "name": "徕卡 MC · LL MC",
       "short_name": "LLMC",
-      "clk_name": "徕卡单色 MC",
+      "clk_name": "徕卡 MC",
       "icon_label": "MC",
       "clk_filename": "leica_llmc.clk",
       "group": "community",
@@ -7092,7 +7092,7 @@
         {
           "path": "assets/previews/ha-leica-leica_llmc.webp",
           "role": "reference",
-          "label": "滤镜效果 (徕卡单色 MC · LL MC)"
+          "label": "滤镜效果 (徕卡 MC · LL MC)"
         }
       ]
     },

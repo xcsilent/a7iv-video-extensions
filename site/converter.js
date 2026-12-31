@@ -19,6 +19,8 @@
   let selectedFile = null;
   let lastClkBytes = null;
   let lastClkStem = "custom_look";
+  let lastPreviewFile = null;
+  let lastPreviewBeforeUrl = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -131,7 +133,11 @@ from tools.clk.clk_format import (
     ClkRecipe, FLAG_ENABLE_CC1, FLAG_ENABLE_DEVGMA, FLAG_ENABLE_DEVLMX,
     FLAG_ENABLE_DEVLUT, FLAG_HAS_SLIDERS, FLAG_LMX_3ILLUM, FLAG_MONOCHROME,
 )
-from tools.clk.camdev_sim import simulate_clk_on_linear_srgb, simulate_clk_on_st_srgb
+from tools.clk.camdev_sim import (
+    default_daylight_illum,
+    simulate_clk_on_linear_srgb,
+    simulate_clk_on_st_srgb,
+)
 from tools.clk.clk_convert import convert_erlla_json, convert_r5cust4_bin
 from tools.clk.clk_fit import fit_clk_recipe, load_cube_3d
 from tools.clk.clk_profile_import import (
@@ -171,8 +177,9 @@ def _slog3_to_lin(x):
 def _recipe_to_cube_str(recipe, title, size=17):
     ax = np.linspace(0.0, 1.0, size, dtype=np.float64)
     b, g, r = np.meshgrid(ax, ax, ax, indexing="ij")
-    lin_srgb = np.maximum(_slog3_to_lin(np.stack([r, g, b], axis=-1).reshape(-1, 3)) @ _M_SG3C.T, 0.0)
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    # Out-of-sRGB-gamut negative channels are clamped to 0.0 inside linear_srgb_to_camera_linear()
+    lin_srgb = _slog3_to_lin(np.stack([r, g, b], axis=-1).reshape(-1, 3)) @ _M_SG3C.T
+    day_illum = default_daylight_illum(recipe.flags)
     out = np.clip(simulate_clk_on_linear_srgb(lin_srgb, recipe, illum=day_illum), 0.0, 1.0)
     if recipe.flags & FLAG_MONOCHROME:
         y = 0.2126 * out[:, 0] + 0.7152 * out[:, 1] + 0.0722 * out[:, 2]
@@ -191,7 +198,7 @@ def _recipe_to_cube_str(recipe, title, size=17):
     return "\\n".join(head + body) + "\\n"
 
 def _swatches_hex(recipe):
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     out = np.clip(simulate_clk_on_st_srgb(COLORCHECKER_24_SRGB, recipe, illum=day_illum), 0.0, 1.0)
     if recipe.flags & FLAG_MONOCHROME:
         y = 0.2126 * out[:, 0] + 0.7152 * out[:, 1] + 0.0722 * out[:, 2]
@@ -199,11 +206,17 @@ def _swatches_hex(recipe):
     u8 = np.round(out * 255.0).astype(np.uint8)
     return [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in u8]
 
-def run_browser_convert(in_path, look_name, base_dcp_path, export_cube):
+def run_browser_convert(in_path, look_name, base_dcp_path, export_cube, orig_stem=""):
     p = Path(in_path)
     ext = p.suffix.lower()
+    raw_in_stem = (orig_stem or "").strip() or p.stem
     metrics = {}
     warnings_list = []
+
+    def _add_warns(ws):
+        for w in (ws or []):
+            if w and w not in warnings_list:
+                warnings_list.append(w)
 
     if ext in (".dcp", ".xml", ".xmp"):
         recipe, report = load_and_fit_profile(
@@ -211,22 +224,36 @@ def run_browser_convert(in_path, look_name, base_dcp_path, export_cube):
             name=look_name or None,
             base_dcp_path=Path(base_dcp_path) if base_dcp_path else None,
         )
+        if not look_name and recipe.name == p.stem and raw_in_stem != p.stem:
+            recipe.name = raw_in_stem[:24]
         if isinstance(report, dict):
             if isinstance(report.get("metrics"), dict):
                 metrics = report["metrics"]
             elif isinstance(report.get("metrics_daylight"), dict):
                 metrics = report["metrics_daylight"]
-            if report.get("warnings"):
-                warnings_list = list(report["warnings"])
+            _add_warns(report.get("warnings"))
+            _add_warns(report.get("notes"))
         recipes = [recipe]
     elif ext == ".cube":
         lut = load_cube_3d(p)
-        recipe, report = fit_clk_recipe(lut.evaluate, name=look_name or p.stem)
+        log_kw = re.search(
+            r"(s-?log[23]?|f-?log2?|v-?log|c-?log[23]?|d-?log|l-?log|logc[34]?|n-?log|redlog|log3g10|acescct|davinci.*intermediate|sgamut)",
+            f"{raw_in_stem} {lut.title or ''}",
+            re.IGNORECASE,
+        )
+        if log_kw:
+            _add_warns([
+                f"检测到文件名或标题包含 Log 关键词（{log_kw.group(0)}）：在线 .cube 导入默认按 sRGB / Rec.709 色彩空间拟合，"
+                "若输入为 Log 转换 LUT（如 S-Log3 / F-Log2 / V-Log），生成的机内 .clk 会出现严重灰雾或反差偏差，请确认输入是否为 sRGB .cube。"
+            ])
+        recipe, report = fit_clk_recipe(lut.evaluate, name=look_name or raw_in_stem)
         if isinstance(report, dict) and isinstance(report.get("metrics"), dict):
             metrics = report["metrics"]
         recipes = [recipe]
     elif ext == ".json":
         recipe = convert_erlla_json(p, name=look_name or None)
+        if not look_name and recipe.name == p.stem and raw_in_stem != p.stem:
+            recipe.name = raw_in_stem[:24]
         recipes = [recipe]
     elif ext == ".bin":
         recipes = convert_r5cust4_bin(p)
@@ -281,8 +308,11 @@ def run_browser_export_clk(clk_path, formats_json, camera_model, base_dcp_path):
     for fmt in formats:
         if fmt == "xmp":
             out_p = Path(f"/tmp/{stem}.xmp")
-            _, rep = export_clk_to_xmp(recipe, out_p, divisions=33, camera_model=cam)
-            data = out_p.read_bytes()
+            try:
+                _, rep = export_clk_to_xmp(recipe, out_p, divisions=33, camera_model=cam)
+                data = out_p.read_bytes()
+            finally:
+                out_p.unlink(missing_ok=True)
             m = rep.get("metrics") or {}
             _add_warn(rep.get("warnings"))
             if not primary_metrics:
@@ -298,8 +328,11 @@ def run_browser_export_clk(clk_path, formats_json, camera_model, base_dcp_path):
             })
         elif fmt == "dcp":
             out_p = Path(f"/tmp/{stem}.dcp")
-            _, rep = export_clk_to_dcp(recipe, out_p, base_dcp=base_dcp, camera_model=cam)
-            data = out_p.read_bytes()
+            try:
+                _, rep = export_clk_to_dcp(recipe, out_p, base_dcp=base_dcp, camera_model=cam)
+                data = out_p.read_bytes()
+            finally:
+                out_p.unlink(missing_ok=True)
             m = rep.get("metrics_daylight") or {}
             mw = rep.get("metrics_warm") or None
             _add_warn(rep.get("warnings"))
@@ -317,8 +350,11 @@ def run_browser_export_clk(clk_path, formats_json, camera_model, base_dcp_path):
             })
         elif fmt == "xml":
             out_p = Path(f"/tmp/{stem}.xml")
-            _, rep = export_clk_to_xml(recipe, out_p, base_dcp=base_dcp, camera_model=cam)
-            data = out_p.read_bytes()
+            try:
+                _, rep = export_clk_to_xml(recipe, out_p, base_dcp=base_dcp, camera_model=cam)
+                data = out_p.read_bytes()
+            finally:
+                out_p.unlink(missing_ok=True)
             m = rep.get("metrics_daylight") or {}
             mw = rep.get("metrics_warm") or None
             _add_warn(rep.get("warnings"))
@@ -336,8 +372,11 @@ def run_browser_export_clk(clk_path, formats_json, camera_model, base_dcp_path):
             })
         elif fmt == "cube_srgb":
             out_p = Path(f"/tmp/{stem}_sRGB_33.cube")
-            _, rep = export_clk_to_cube(recipe, out_p, size=33)
-            data = out_p.read_bytes()
+            try:
+                _, rep = export_clk_to_cube(recipe, out_p, size=33)
+                data = out_p.read_bytes()
+            finally:
+                out_p.unlink(missing_ok=True)
             m = rep.get("metrics") or {}
             _add_warn(rep.get("warnings"))
             if not primary_metrics:
@@ -377,8 +416,11 @@ def run_browser_export_clk(clk_path, formats_json, camera_model, base_dcp_path):
 
 def run_dcp_to_xml(dcp_path):
     out_p = Path("/tmp/exported.xml")
-    export_dcptool_xml(load_dcp(Path(dcp_path)), out_p)
-    return out_p.read_text(encoding="utf-8")
+    try:
+        export_dcptool_xml(load_dcp(Path(dcp_path)), out_p)
+        return out_p.read_text(encoding="utf-8")
+    finally:
+        out_p.unlink(missing_ok=True)
 
 def run_browser_preview(clk_b64, img_path):
     clk_bytes = base64.b64decode(clk_b64)
@@ -386,7 +428,7 @@ def run_browser_preview(clk_b64, img_path):
     im = Image.open(img_path).convert("RGB")
     im.thumbnail((1400, 1400))
     arr = np.asarray(im, dtype=np.float64) / 255.0
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     out = np.clip(simulate_clk_on_st_srgb(arr, recipe, illum=day_illum), 0.0, 1.0)
     if recipe.flags & FLAG_MONOCHROME:
         y = 0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]
@@ -431,13 +473,17 @@ def run_browser_preview(clk_b64, img_path):
   }
 
   function toAsciiFilenameStem(primary, fallback, defaultStem = "custom_look") {
-    const clean = (s) =>
-      String(s || "")
-        .replace(/\.[^.]+$/, "")
+    const clean = (s, stripExt) => {
+      let str = String(s || "");
+      if (stripExt) {
+        str = str.replace(/\.(cube|dcp|xml|xmp|json|bin|clk)$/i, "");
+      }
+      return str
         .replace(/[^0-9A-Za-z_-]+/g, "_")
         .replace(/^[_-]+|[_-]+$/g, "")
         .replace(/_+/g, "_");
-    return clean(primary) || clean(fallback) || defaultStem;
+    };
+    return clean(primary, false) || clean(fallback, true) || defaultStem;
   }
 
   function formatBytes(n) {
@@ -465,9 +511,29 @@ def run_browser_preview(clk_b64, img_path):
     $("conv-metrics").innerHTML = `
       <div class="metric-tile"><strong>${fmt(m.de2000_mean ?? m.mean_de ?? m.delta_e_mean)}</strong><span>平均色差 (ΔE00)</span></div>
       <div class="metric-tile"><strong>${fmt(m.de2000_p95 ?? m.p95_de ?? m.delta_e_p95)}</strong><span>95% 极值色差</span></div>
-      <div class="metric-tile"><strong>${fmt(m.neutral_gray_de2000_mean ?? m.gray_de)}</strong><span>灰阶色差</span></div>
-      <div class="metric-tile"><strong>${fmt(m.skin_tone_de2000_mean ?? m.skin_de)}</strong><span>肤色色差</span></div>
+      <div class="metric-tile"><strong>${fmt(m.neutral_gray_de2000_mean ?? m.neutral_de2000_mean ?? m.gray_de)}</strong><span>灰阶色差</span></div>
+      <div class="metric-tile"><strong>${fmt(m.skin_tone_de2000_mean ?? m.skin_de2000_mean ?? m.skin_de)}</strong><span>肤色色差</span></div>
     `;
+  }
+
+  function safeUnlinkFs(py, path) {
+    if (!py || !path) return;
+    try {
+      py.FS.unlink(path);
+    } catch (_) {
+      // ignore if already removed
+    }
+  }
+
+  function safeUploadFilename(filename, fallbackBase = "upload") {
+    const dot = filename.lastIndexOf(".");
+    const ext = dot > 0 ? filename.slice(dot).replace(/[^0-9A-Za-z.]/g, "") : "";
+    const stemRaw = dot > 0 ? filename.slice(0, dot) : filename;
+    const stemSafe = stemRaw
+      .replace(/[^0-9A-Za-z._-]+/g, "_")
+      .replace(/^[._-]+|[._-]+$/g, "")
+      .replace(/_+/g, "_");
+    return `${stemSafe || fallbackBase}${ext}`;
   }
 
   function renderWarnings(warnings) {
@@ -483,28 +549,38 @@ def run_browser_preview(clk_b64, img_path):
   async function handleForwardConvert(py) {
     appendLog(`[转换中] 正在解析并计算 ${selectedFile.name}...`);
 
-    const inPath = `/tmp/input_${selectedFile.name.replace(/[^0-9A-Za-z._-]/g, "_")}`;
+    py.FS.mkdirTree("/tmp/in");
+    const safeInName = safeUploadFilename(selectedFile.name, "upload");
+    const origStem = selectedFile.name.replace(/\.[^.]+$/, "").trim();
+    const inPath = `/tmp/in/${safeInName}`;
     py.FS.writeFile(inPath, new Uint8Array(await selectedFile.arrayBuffer()));
 
     let basePath = "";
     const baseInput = $("conv-base-dcp");
     if (baseInput.files && baseInput.files[0]) {
       const bf = baseInput.files[0];
-      basePath = `/tmp/base_${bf.name.replace(/[^0-9A-Za-z._-]/g, "_")}`;
+      basePath = `/tmp/base_${safeUploadFilename(bf.name, "base")}`;
       py.FS.writeFile(basePath, new Uint8Array(await bf.arrayBuffer()));
     }
 
     const lookName = $("conv-look-name").value.trim();
     const exportCube = $("conv-export-cube").checked;
 
-    py.globals.set("_in_path", inPath);
-    py.globals.set("_look_name", lookName);
-    py.globals.set("_base_path", basePath);
-    py.globals.set("_export_cube", exportCube);
+    let rawJson;
+    try {
+      py.globals.set("_in_path", inPath);
+      py.globals.set("_look_name", lookName);
+      py.globals.set("_base_path", basePath);
+      py.globals.set("_export_cube", exportCube);
+      py.globals.set("_orig_stem", origStem);
 
-    const rawJson = await py.runPythonAsync(
-      `run_browser_convert(_in_path, _look_name, _base_path, _export_cube)`
-    );
+      rawJson = await py.runPythonAsync(
+        `run_browser_convert(_in_path, _look_name, _base_path, _export_cube, _orig_stem)`
+      );
+    } finally {
+      safeUnlinkFs(py, inPath);
+      safeUnlinkFs(py, basePath);
+    }
     const res = JSON.parse(rawJson);
     const items = res.items || [];
     if (!items.length) throw new Error("未生成任何 .clk 配方");
@@ -543,7 +619,7 @@ def run_browser_preview(clk_b64, img_path):
         cubeBtn.onclick = () => triggerDownload(new Blob([first.cube_text], { type: "text/plain" }), `${lastClkStem}.cube`);
         dlRow.appendChild(cubeBtn);
       }
-    } else {
+    } else if (window.JSZip) {
       const zipBtn = document.createElement("button");
       zipBtn.type = "button";
       zipBtn.className = "btn btn-primary";
@@ -559,9 +635,33 @@ def run_browser_preview(clk_b64, img_path):
         triggerDownload(blob, `${lastClkStem}_bundle.zip`);
       };
       dlRow.appendChild(zipBtn);
+    } else {
+      appendLog("[提示] JSZip 组件未加载（可能因 CDN 不可用），已自动降级为单文件下载按钮。");
+      items.forEach((it, i) => {
+        const stem = `${String(i + 1).padStart(2, "0")}_${toAsciiFilenameStem(it.name, `look_${i + 1}`, `look_${i + 1}`)}`;
+        const clkBtn = document.createElement("button");
+        clkBtn.type = "button";
+        clkBtn.className = i === 0 ? "btn btn-primary" : "btn btn-secondary";
+        clkBtn.textContent = `下载 ${stem}.clk`;
+        clkBtn.onclick = () => triggerDownload(b64ToBlob(it.clk_b64, "application/octet-stream"), `${stem}.clk`);
+        dlRow.appendChild(clkBtn);
+        if (it.cube_text) {
+          const cubeBtn = document.createElement("button");
+          cubeBtn.type = "button";
+          cubeBtn.className = "btn btn-secondary";
+          cubeBtn.textContent = `下载 ${stem}.cube`;
+          cubeBtn.onclick = () => triggerDownload(new Blob([it.cube_text], { type: "text/plain" }), `${stem}.cube`);
+          dlRow.appendChild(cubeBtn);
+        }
+      });
     }
 
     appendLog(`[完成] 已生成 ${items.length} 款相机滤镜（${first.name}）`);
+    if (lastPreviewFile) {
+      await handlePreviewUpload(lastPreviewFile, { autoRefresh: true });
+    } else {
+      $("conv-preview-stage").hidden = true;
+    }
   }
 
   async function handleReverseExport(py) {
@@ -577,27 +677,33 @@ def run_browser_preview(clk_b64, img_path):
 
     appendLog(`[导出中] 正在将 ${selectedFile.name} 导出为 ${formats.join(" / ")}...`);
 
-    const clkPath = `/tmp/in_${selectedFile.name.replace(/[^0-9A-Za-z._-]/g, "_")}`;
+    const clkPath = `/tmp/in_${safeUploadFilename(selectedFile.name, "look")}`;
     py.FS.writeFile(clkPath, new Uint8Array(await selectedFile.arrayBuffer()));
 
     let basePath = "";
     const baseInput = $("conv-rev-base-dcp");
     if (baseInput.files && baseInput.files[0]) {
       const bf = baseInput.files[0];
-      basePath = `/tmp/rev_base_${bf.name.replace(/[^0-9A-Za-z._-]/g, "_")}`;
+      basePath = `/tmp/rev_base_${safeUploadFilename(bf.name, "base")}`;
       py.FS.writeFile(basePath, new Uint8Array(await bf.arrayBuffer()));
     }
 
     const camModel = $("conv-camera-model").value.trim() || "Sony ILCE-7M4";
 
-    py.globals.set("_rev_clk_path", clkPath);
-    py.globals.set("_rev_formats", JSON.stringify(formats));
-    py.globals.set("_rev_cam", camModel);
-    py.globals.set("_rev_base_path", basePath);
+    let rawJson;
+    try {
+      py.globals.set("_rev_clk_path", clkPath);
+      py.globals.set("_rev_formats", JSON.stringify(formats));
+      py.globals.set("_rev_cam", camModel);
+      py.globals.set("_rev_base_path", basePath);
 
-    const rawJson = await py.runPythonAsync(
-      `run_browser_export_clk(_rev_clk_path, _rev_formats, _rev_cam, _rev_base_path)`
-    );
+      rawJson = await py.runPythonAsync(
+        `run_browser_export_clk(_rev_clk_path, _rev_formats, _rev_cam, _rev_base_path)`
+      );
+    } finally {
+      safeUnlinkFs(py, clkPath);
+      safeUnlinkFs(py, basePath);
+    }
     const res = JSON.parse(rawJson);
     const exportsList = res.exports || [];
     if (!exportsList.length) throw new Error("未生成任何导出文件");
@@ -659,6 +765,11 @@ def run_browser_preview(clk_b64, img_path):
     }
 
     appendLog(`[完成] 已导出「${res.recipe_name}」→ ${exportsList.map((e) => e.filename).join("、")}`);
+    if (lastPreviewFile) {
+      await handlePreviewUpload(lastPreviewFile, { autoRefresh: true });
+    } else {
+      $("conv-preview-stage").hidden = true;
+    }
   }
 
   async function handleConvert() {
@@ -685,9 +796,11 @@ def run_browser_preview(clk_b64, img_path):
     if (!selectedFile) return;
     const btn = $("btn-dcp-to-xml");
     btn.disabled = true;
+    let py = null;
+    let inPath = "";
     try {
-      const py = await ensurePyodide();
-      const inPath = `/tmp/dcp_${selectedFile.name.replace(/[^0-9A-Za-z._-]/g, "_")}`;
+      py = await ensurePyodide();
+      inPath = `/tmp/dcp_${safeUploadFilename(selectedFile.name, "profile")}`;
       py.FS.writeFile(inPath, new Uint8Array(await selectedFile.arrayBuffer()));
       py.globals.set("_dcp_path", inPath);
       const xmlStr = await py.runPythonAsync(`run_dcp_to_xml(_dcp_path)`);
@@ -697,28 +810,41 @@ def run_browser_preview(clk_b64, img_path):
     } catch (err) {
       appendLog(`[失败] DCP -> XML 导出失败：${err.message}`);
     } finally {
+      safeUnlinkFs(py, inPath);
       updateActionButtons();
     }
   }
 
-  async function handlePreviewUpload(file) {
+  async function handlePreviewUpload(file, opts = {}) {
     if (!lastClkBytes || !file) return;
+    let py = null;
+    const imgPath = "/tmp/preview_src";
     try {
-      const py = await ensurePyodide();
-      appendLog(`[预览] 正在将滤镜效果应用到 ${file.name}...`);
-      const imgPath = `/tmp/sample_${Date.now()}`;
+      py = await ensurePyodide();
+      lastPreviewFile = file;
+      appendLog(
+        opts.autoRefresh
+          ? `[预览] 已随新滤镜自动刷新 ${file.name} 试看效果...`
+          : `[预览] 正在将滤镜效果应用到 ${file.name}...`
+      );
       py.FS.writeFile(imgPath, new Uint8Array(await file.arrayBuffer()));
       py.globals.set("_clk_b64", lastClkBytes);
       py.globals.set("_img_path", imgPath);
       const outB64 = await py.runPythonAsync(`run_browser_preview(_clk_b64, _img_path)`);
 
-      $("conv-img-before").src = URL.createObjectURL(file);
+      if (lastPreviewBeforeUrl) {
+        URL.revokeObjectURL(lastPreviewBeforeUrl);
+      }
+      lastPreviewBeforeUrl = URL.createObjectURL(file);
+      $("conv-img-before").src = lastPreviewBeforeUrl;
       $("conv-img-after").src = `data:image/jpeg;base64,${outB64}`;
       $("conv-preview-stage").hidden = false;
       window.__A7IV_UI__.bindSlider($("conv-slider-range"), $("conv-before-clip"), $("conv-slider-handle"));
       appendLog("[预览] 渲染完成，拖动滑块即可对比原图与滤镜效果。");
     } catch (err) {
       appendLog(`[预览失败] ${err.message}`);
+    } finally {
+      safeUnlinkFs(py, imgPath);
     }
   }
 
@@ -762,13 +888,16 @@ def run_browser_preview(clk_b64, img_path):
     });
     fi.addEventListener("change", () => {
       if (fi.files && fi.files[0]) setSelectedFile(fi.files[0]);
+      fi.value = "";
     });
 
     $("btn-init-pyodide").addEventListener("click", () => ensurePyodide());
     $("btn-run-convert").addEventListener("click", handleConvert);
     $("btn-dcp-to-xml").addEventListener("click", handleDcpToXml);
     $("conv-preview-input").addEventListener("change", (e) => {
-      if (e.target.files && e.target.files[0]) handlePreviewUpload(e.target.files[0]);
+      const f = e.target.files && e.target.files[0];
+      if (f) handlePreviewUpload(f);
+      e.target.value = "";
     });
 
     setConvMode("to-clk");

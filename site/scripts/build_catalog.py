@@ -45,6 +45,7 @@ if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
 from tools.clk.camdev_sim import (  # noqa: E402
+    default_daylight_illum,
     linear_srgb_to_camera_linear,
     simulate_clk_on_linear_srgb,
     simulate_clk_on_st_srgb,
@@ -216,7 +217,7 @@ COMMUNITY_LOCALIZE_EXACT: dict[str, tuple[str, str, str, str]] = {
     "ll brass":          ("徕卡黄铜 · LL Brass",             "徕卡黄铜",     "黄铜", "LBR"),
     "ll teal":           ("徕卡青调 · LL Teal",              "徕卡青调",     "青调", "LTL"),
     "ll gw":             ("徕卡黑白 GW · LL GW",             "徕卡黑白 GW",  "GW",   "GW"),
-    "ll mc":             ("徕卡单色 MC · LL MC",             "徕卡单色 MC",  "MC",   "MC"),
+    "ll mc":             ("徕卡 MC · LL MC",                 "徕卡 MC",      "MC",   "MC"),
     "leica m9 standard": ("徕卡 M9 标准 · Leica M9 Standard","徕卡 M9 标准", "M9",   "M9"),
     "leica m9 embedded": ("徕卡 M9 内置 · Leica M9 Embedded","徕卡 M9 内置", "M9",   "M9"),
     "leica m10r standard":("徕卡 M10R 标准 · M10r Standard", "徕卡 M10R 标准","M10",  "M10"),
@@ -386,7 +387,7 @@ _SWATCHES_24_X_CAM_DAY = st_srgb_to_camera_linear(COLORCHECKER_24_SRGB, illum=1)
 
 def export_slog3_cube_17(recipe: ClkRecipe, out_path: Path, title: str) -> None:
     """Export a 17^3 .cube 3D-LUT matching A7 IV native VFX MLUT (S-Log3/S-Gamut3.Cine -> Rec.709)."""
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     pre_x = _GRID_17_X_CAM_DAY if day_illum == 1 else None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
@@ -416,7 +417,7 @@ def export_slog3_cube_17(recipe: ClkRecipe, out_path: Path, title: str) -> None:
 
 
 def simulate_swatches_hex(recipe: ClkRecipe) -> list[str]:
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     pre_x = _SWATCHES_24_X_CAM_DAY if day_illum == 1 else None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
@@ -456,7 +457,7 @@ def _render_preview_webp(
     *,
     base_x_cam_day: np.ndarray | None = None,
 ) -> None:
-    day_illum = 1 if (recipe.flags & FLAG_LMX_3ILLUM) else 0
+    day_illum = default_daylight_illum(recipe.flags)
     pre_x = base_x_cam_day if (day_illum == 1 and base_x_cam_day is not None) else None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)

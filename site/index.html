@@ -130,7 +130,7 @@
             <input id="conv-file-input" type="file" accept=".clk,.dcp,.xml,.xmp,.cube,.json,.bin" hidden />
             <div class="dropzone-icon">⬆</div>
             <div class="dropzone-title" id="conv-drop-title">点击选择，或把 <code>.xmp</code> / <code>.dcp</code> / <code>.xml</code> / <code>.cube</code> / <code>.json</code> / <code>.bin</code> 拖到这里</div>
-            <div class="dropzone-sub" id="conv-file-meta">直接拖入 .clk 会自动切到导出模式；包含多款滤镜的 .bin 会自动打包为 ZIP</div>
+            <div class="dropzone-sub" id="conv-file-meta">注意：输入 <code>.cube</code> 需为 <strong>sRGB / Rec.709</strong> 色彩空间（非 S-Log3 / F-Log2 等 Log LUT）；拖入 <code>.clk</code> 会自动切到导出模式，多槽位 <code>.bin</code> 自动打包 ZIP</div>
           </div>
 
           <div id="conv-opts-forward" class="conv-opts-group">
@@ -152,6 +152,7 @@
                 <span>顺便生成 S-Log3 视频 LUT（17³ <code>.cube</code>，用于机内监看或 PPLUT 直出）</span>
               </label>
             </div>
+            <div class="header-meta">提示：导入 <code>.cube</code> 时需为 <strong>sRGB / Rec.709</strong> 色彩空间（请勿直接拖入 S-Log3 / F-Log2 / V-Log 等 Log 还原 LUT）。</div>
           </div>
 
           <div id="conv-opts-reverse" class="conv-opts-group" hidden>

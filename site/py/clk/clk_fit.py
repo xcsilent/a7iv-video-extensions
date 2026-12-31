@@ -32,6 +32,7 @@ from .camdev_sim import (
     apply_devlmx,
     cc1_3x8_to_raw8,
     compose_devlmx_3illum,
+    default_daylight_illum,
     delta_e_2000,
     devlmx_sector_weights,
     devlut_compand_chroma,
@@ -55,6 +56,7 @@ from .clk_format import (
     FLAG_ENABLE_DEVLMX,
     FLAG_ENABLE_DEVLUT,
     FLAG_LMX_3ILLUM,
+    FLAG_MONOCHROME,
 )
 from .rom_tables import (
     CC1_ST_STILL_3X8,
@@ -121,14 +123,24 @@ def load_cube_3d(path: str | Path) -> CubeLut3D:
     rows: list[tuple[float, float, float]] = []
 
     for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.split("#", 1)[0].strip()
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Parse TITLE before stripping trailing '#' comments so quoted titles like "Kodak #1" stay intact
+        if stripped.upper().startswith("TITLE") and (len(stripped) == 5 or stripped[5].isspace()):
+            rest = stripped[5:].strip()
+            if rest.startswith('"'):
+                end_q = rest.find('"', 1)
+                title = rest[1:end_q] if end_q != -1 else rest[1:]
+            else:
+                title = rest.split("#", 1)[0].strip()
+            continue
+        line = stripped.split("#", 1)[0].strip()
         if not line:
             continue
         parts = line.split()
         key = parts[0].upper()
-        if key == "TITLE":
-            title = line[5:].strip().strip('"')
-        elif key == "LUT_3D_SIZE":
+        if key == "LUT_3D_SIZE":
             if len(parts) < 2:
                 raise ValueError(f"Malformed LUT_3D_SIZE line: {raw!r}")
             size = int(parts[1])
@@ -142,6 +154,12 @@ def load_cube_3d(path: str | Path) -> CubeLut3D:
             if len(parts) < 4:
                 raise ValueError(f"Malformed DOMAIN_MAX line: {raw!r}")
             domain_max = np.array([float(v) for v in parts[1:4]], dtype=np.float64)
+        elif key == "LUT_3D_INPUT_RANGE":
+            if len(parts) < 3:
+                raise ValueError(f"Malformed LUT_3D_INPUT_RANGE line: {raw!r}")
+            lo, hi = float(parts[1]), float(parts[2])
+            domain_min = np.array([lo, lo, lo], dtype=np.float64)
+            domain_max = np.array([hi, hi, hi], dtype=np.float64)
         elif len(parts) == 3:
             try:
                 rows.append((float(parts[0]), float(parts[1]), float(parts[2])))
@@ -212,6 +230,23 @@ def load_hald_as_cube(path: str | Path) -> CubeLut3D:
 # Stage 1: DevGma 129-knot tone curve fit
 # ---------------------------------------------------------------------------
 
+def _validate_monotonic_tone_response(y_raw: np.ndarray) -> None:
+    """Reject inverted/negative or completely flat tone curves that Sony monotonic DevGma cannot represent."""
+    y = np.clip(np.asarray(y_raw, dtype=np.float64), 0.0, 1.0)
+    if y.size < 2:
+        return
+    max_drop = float(np.max(np.maximum.accumulate(y) - y))
+    if float(y[0]) > float(y[-1]) + 0.05 or max_drop > 0.35:
+        raise ValueError(
+            "Inverted or strongly non-monotonic tone curves (e.g. negative-to-positive inversion) "
+            "are not supported by Sony hardware monotonic DevGma."
+        )
+    if float(np.max(y) - np.min(y)) < 1e-4:
+        raise ValueError(
+            "Flat/constant tone curve (zero luminance span) cannot be fitted to Sony hardware DevGma."
+        )
+
+
 def fit_devgma_129(
     target_fn: Callable[[np.ndarray], np.ndarray],
     *,
@@ -238,6 +273,7 @@ def fit_devgma_129(
         gray_rgb = np.stack([probe, probe, probe], axis=-1)
         out_rgb = np.clip(target_fn(gray_rgb), 0.0, 1.0)
         y_all = _KR_601 * out_rgb[:, 0] + _KG_601 * out_rgb[:, 1] + _KB_601 * out_rgb[:, 2]
+        _validate_monotonic_tone_response(y_all)
         y_all = np.maximum.accumulate(np.clip(y_all, 0.0, 1.0))
         # Preserve exact ST_col6 Q17 peak cap (130946) when input hits plateau so identity is exact
         return np.clip(np.round(y_all * DEVGMA_UNIT_Q17), 0, 0x3FFFF).astype(np.uint32)
@@ -255,6 +291,7 @@ def fit_devgma_129(
     gray_rgb = np.stack([probe, probe, probe], axis=-1)
     out_rgb = np.clip(target_fn(gray_rgb), 0.0, 1.0)
     y_in_range = _KR_601 * out_rgb[:, 0] + _KG_601 * out_rgb[:, 1] + _KB_601 * out_rgb[:, 2]
+    _validate_monotonic_tone_response(y_in_range)
     y_in_range = np.maximum.accumulate(np.clip(y_in_range, 0.0, 1.0))
 
     fl_norm = np.asarray(DEVGMA_FL_STILL_COL6_Y129, dtype=np.float64) / float(DEVGMA_UNIT_Q17)
@@ -289,6 +326,10 @@ def _invert_devgma_monotone(
     knots_x = np.asarray(devgma_knots_x(shift12), dtype=np.float64) / float(DEVGMA_WHITE_X)
     knots_y = np.asarray(y129, dtype=np.float64) / float(DEVGMA_UNIT_Q17)
     plateau_idx = int(np.argmax(knots_y))
+    if plateau_idx <= 0:
+        # Degenerate flat/inverted curve guard: never index an empty slopes array
+        x_safe = np.clip(np.asarray(rgb_disp, dtype=np.float64), 0.0, 1.0)
+        return x_safe, np.full_like(x_safe, 0.15)
     kx = knots_x[: plateau_idx + 1]
     ky = knots_y[: plateau_idx + 1]
     # Strictly increasing tie-breaker for np.interp inversion
@@ -298,6 +339,8 @@ def _invert_devgma_monotone(
 
     # Local derivative dy/dx at x_inv (caps extreme low-end gain)
     slopes = np.diff(ky) / np.maximum(np.diff(kx), 1e-6)
+    if slopes.size == 0:
+        return x_inv, np.full_like(x_inv, 0.15)
     seg_idx = np.clip(np.searchsorted(kx, x_inv, side="right") - 1, 0, slopes.size - 1)
     dydx = np.clip(slopes[seg_idx], 0.15, 8.0)
     return x_inv, dydx
@@ -582,6 +625,16 @@ def build_training_grid(grid_size: int = 17, extra_gray: int = 65) -> np.ndarray
     return pts
 
 
+_NEUTRAL65_SRGB = np.repeat(np.linspace(0.04, 0.96, 65, dtype=np.float64)[:, None], 3, axis=-1)
+
+_SKIN12_SRGB = np.array([
+    [0.45, 0.32, 0.26], [0.76, 0.58, 0.51], [0.85, 0.69, 0.60],
+    [0.64, 0.45, 0.36], [0.33, 0.22, 0.17], [0.91, 0.78, 0.70],
+    [0.54, 0.37, 0.28], [0.71, 0.52, 0.41], [0.80, 0.63, 0.50],
+    [0.60, 0.44, 0.38], [0.40, 0.27, 0.21], [0.88, 0.72, 0.64],
+], dtype=np.float64)
+
+
 def evaluate_fit(
     rgb_eval: np.ndarray,
     rgb_tgt_eval: np.ndarray,
@@ -589,12 +642,18 @@ def evaluate_fit(
     *,
     st_base: bool = True,
     illum: int = 1,
+    pre_x_cam: np.ndarray | None = None,
+    target_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+    input_space: str = "srgb",
 ) -> dict[str, float]:
-    """Compute CIEDE2000 & RGB RMSE metrics between hardware simulation and target."""
-    pred = simulate_clk_on_st_srgb(rgb_eval, recipe, illum=illum) if st_base else simulate_clk(rgb_eval, recipe, illum=illum)
+    """Compute CIEDE2000 & RGB RMSE metrics (including neutral gray & skin-tone probes)."""
+    if st_base:
+        pred = simulate_clk_on_st_srgb(rgb_eval, recipe, illum=illum, pre_x_cam=pre_x_cam)
+    else:
+        pred = simulate_clk(rgb_eval, recipe, illum=illum)
     de = delta_e_2000(pred, rgb_tgt_eval)
     rgb_err = np.sqrt(np.mean((pred - rgb_tgt_eval) ** 2)) * 255.0
-    return {
+    out: dict[str, float] = {
         "de2000_mean": round(float(np.mean(de)), 4),
         "de2000_median": round(float(np.median(de)), 4),
         "de2000_p95": round(float(np.percentile(de, 95)), 4),
@@ -602,6 +661,42 @@ def evaluate_fit(
         "de2000_max": round(float(np.max(de)), 4),
         "rgb8_rmse": round(float(rgb_err), 3),
     }
+    if target_fn is not None:
+        if st_base:
+            neu_in = _NEUTRAL65_SRGB if input_space == "srgb" else st_col6_to_linear(_NEUTRAL65_SRGB)
+            sk_in = _SKIN12_SRGB if input_space == "srgb" else st_col6_to_linear(_SKIN12_SRGB)
+            de_neu = delta_e_2000(
+                simulate_clk_on_st_srgb(_NEUTRAL65_SRGB, recipe, illum=illum),
+                np.clip(target_fn(neu_in), 0.0, 1.0),
+            )
+            de_sk = delta_e_2000(
+                simulate_clk_on_st_srgb(_SKIN12_SRGB, recipe, illum=illum),
+                np.clip(target_fn(sk_in), 0.0, 1.0),
+            )
+        else:
+            neu_lin = srgb_to_linear(_NEUTRAL65_SRGB)
+            sk_lin = srgb_to_linear(_SKIN12_SRGB)
+            neu_in = _NEUTRAL65_SRGB if input_space == "srgb" else neu_lin
+            sk_in = _SKIN12_SRGB if input_space == "srgb" else sk_lin
+            de_neu = delta_e_2000(
+                simulate_clk(neu_lin, recipe, illum=illum),
+                np.clip(target_fn(neu_in), 0.0, 1.0),
+            )
+            de_sk = delta_e_2000(
+                simulate_clk(sk_lin, recipe, illum=illum),
+                np.clip(target_fn(sk_in), 0.0, 1.0),
+            )
+        out["neutral_gray_de2000_mean"] = round(float(np.mean(de_neu)), 4)
+        out["neutral_gray_de2000_max"] = round(float(np.max(de_neu)), 4)
+        out["skin_tone_de2000_mean"] = round(float(np.mean(de_sk)), 4)
+        out["skin_tone_de2000_max"] = round(float(np.max(de_sk)), 4)
+    else:
+        spread = np.max(rgb_eval, axis=-1) - np.min(rgb_eval, axis=-1)
+        neu_mask = spread < 1e-6
+        if np.any(neu_mask):
+            out["neutral_gray_de2000_mean"] = round(float(np.mean(de[neu_mask])), 4)
+            out["neutral_gray_de2000_max"] = round(float(np.max(de[neu_mask])), 4)
+    return out
 
 
 def fit_clk_recipe(
@@ -677,6 +772,11 @@ def fit_clk_recipe(
             flags |= FLAG_ENABLE_DEVLUT
         else:
             lut = np.zeros((3, 405), dtype=np.int8)
+
+        # Auto-enable hardware FLAG_MONOCHROME when the target LUT is strictly achromatic
+        is_pure_mono = float(np.max(np.max(y_tgt, axis=-1) - np.min(y_tgt, axis=-1))) < 0.005
+        if is_pure_mono:
+            flags |= FLAG_MONOCHROME
     else:
         pts_lin = st_col6_to_linear(pts_srgb) if st_base else srgb_to_linear(pts_srgb)
         pts_in = pts_srgb if input_space == "srgb" else pts_lin
@@ -700,6 +800,10 @@ def fit_clk_recipe(
         else:
             lut = np.zeros((3, 405), dtype=np.int8)
 
+        is_pure_mono = float(np.max(np.max(y_tgt, axis=-1) - np.min(y_tgt, axis=-1))) < 0.005
+        if is_pure_mono:
+            flags |= FLAG_MONOCHROME
+
     recipe = ClkRecipe(
         name=name,
         flags=flags,
@@ -714,7 +818,114 @@ def fit_clk_recipe(
     ev_in = ev_srgb if input_space == "srgb" else ev_lin
     ev_tgt = np.clip(target_fn(ev_in), 0.0, 1.0)
 
-    metrics = evaluate_fit(ev_srgb if st_base else ev_lin, ev_tgt, recipe, st_base=st_base, illum=1)
+    ev_x_cam = st_srgb_to_camera_linear(ev_srgb, illum=1) if st_base else None
+    metrics = evaluate_fit(
+        ev_srgb if st_base else ev_lin,
+        ev_tgt,
+        recipe,
+        st_base=st_base,
+        illum=1,
+        pre_x_cam=ev_x_cam,
+    )
+
+    # Multi-candidate validation selection (P1-1): compare initial lmx_smooth against strongly
+    # regularized DevLmx (0.5 / 1.0) and stock-ST fallback (no custom DevLmx) using hold-out
+    # full-gamut error + skin-tone accuracy so high-saturation LUTs never oscillate into skin
+    # tones while clean matrix/native Sony looks keep full DevLmx precision.
+    if (
+        st_base
+        and input_space == "srgb"
+        and use_devlmx
+        and use_devlut
+        and not is_pure_mono
+        and int(np.max(np.abs(c6_rel))) > 0
+    ):
+        skin_tgt = np.clip(target_fn(_SKIN12_SRGB), 0.0, 1.0)
+        skin_x_cam = st_srgb_to_camera_linear(_SKIN12_SRGB, illum=1)
+
+        def _cand_score(rec_c: ClkRecipe, m_c: dict[str, float]) -> tuple[float, float]:
+            skin_pred = simulate_clk_on_st_srgb(_SKIN12_SRGB, rec_c, illum=1, pre_x_cam=skin_x_cam)
+            skin_de = float(np.mean(delta_e_2000(skin_pred, skin_tgt)))
+            return m_c["de2000_mean"] + 0.35 * skin_de + 0.04 * m_c["de2000_max"], skin_de
+
+        base_score, best_skin = _cand_score(recipe, metrics)
+        candidates: list[tuple[ClkRecipe, int, np.ndarray, np.ndarray, np.ndarray, dict[str, int], dict[str, float]]] = []
+
+        # Strongly regularized DevLmx candidates prevent high-leverage sector 4..6 oscillation.
+        # Fast-path skip when initial fit already achieves clean skin accuracy & smooth coefficients
+        # (avoids 2 extra DevLmx+DevLut rounds in browser Pyodide WASM on well-behaved LUTs).
+        if best_skin > 1.0 or int(np.max(np.abs(c6_rel))) > 150:
+            extra_lams = [lam for lam in (0.5, 1.0) if lmx_smooth < lam * 0.5]
+        else:
+            extra_lams = []
+        for lam_cand in extra_lams:
+            c6_d = fit_devlmx_16x6(
+                x_cam,
+                pre_cc1_tgt,
+                y129,
+                lam_smooth=lam_cand,
+                coeff_limit=2048,
+                sony_hue=True,
+                base_lmx=st_lmx_day,
+                valid_mask=unclipped_tgt,
+            )
+            c6_r = np.round(relative_devlmx_16x6(c6_d, st_lmx_day)).astype(np.int16)
+            lmx_c = compose_devlmx_3illum(c6_r, DEVLMX_ST_STILL_3X16X6)
+            lmx_c[1] = c6_d
+            rgb_pre_c = apply_devgma(apply_devlmx(x_cam, c6_d, sony_hue=True), y129)
+            lut_c, clip_c = fit_devlut_3x405(rgb_pre_c, y_tgt, lam_smooth=lut_smooth, cc1_raw8=st_raw8)
+            rec_c = ClkRecipe(
+                name=name,
+                flags=flags,
+                devgma_y129=y129,
+                devlmx_3x16x6=lmx_c,
+                devlut_3x405=lut_c,
+            )
+            m_c = evaluate_fit(ev_srgb, ev_tgt, rec_c, st_base=True, illum=1, pre_x_cam=ev_x_cam)
+            candidates.append((rec_c, flags, c6_r, lmx_c, lut_c, clip_c, m_c))
+
+        # No-DevLmx (stock ST DevLmx + DevLut) fallback candidate
+        rgb_pre_st = apply_devgma(apply_devlmx(x_cam, st_lmx_day, sony_hue=True), y129)
+        lut_no_lmx, clipped_no_lmx = fit_devlut_3x405(
+            rgb_pre_st, y_tgt, lam_smooth=lut_smooth, cc1_raw8=st_raw8
+        )
+        flags_no_lmx = flags & ~(FLAG_ENABLE_DEVLMX | FLAG_LMX_3ILLUM)
+        lmx_no = np.asarray(DEVLMX_ST_STILL_3X16X6, dtype=np.int16).copy()
+        rec_no_lmx = ClkRecipe(
+            name=name,
+            flags=flags_no_lmx,
+            devgma_y129=y129,
+            devlmx_3x16x6=lmx_no,
+            devlut_3x405=lut_no_lmx,
+        )
+        metrics_no_lmx = evaluate_fit(ev_srgb, ev_tgt, rec_no_lmx, st_base=True, illum=1, pre_x_cam=ev_x_cam)
+        candidates.append((
+            rec_no_lmx,
+            flags_no_lmx,
+            np.zeros((16, 6), dtype=np.int16),
+            lmx_no,
+            lut_no_lmx,
+            clipped_no_lmx,
+            metrics_no_lmx,
+        ))
+
+        # Order-independent global argmin over candidates, compared once against baseline with hysteresis
+        scored = [(_cand_score(c[0], c[6])[0], c) for c in candidates]
+        best_cand_score, best_cand = min(scored, key=lambda pair: pair[0])
+        if best_cand_score + 0.02 < base_score:
+            recipe, flags, c6_rel, lmx3, lut, clipped, metrics = best_cand
+
+    # Populate full neutral gray & skin-tone metrics on the final selected recipe (P0-2)
+    metrics = evaluate_fit(
+        ev_srgb if st_base else ev_lin,
+        ev_tgt,
+        recipe,
+        st_base=st_base,
+        illum=1,
+        pre_x_cam=ev_x_cam,
+        target_fn=target_fn,
+        input_space=input_space,
+    )
     report: dict[str, object] = {
         "name": name,
         "input_space": input_space,
@@ -739,7 +950,12 @@ def apply_clk_to_image(in_path: str | Path, out_path: str | Path, recipe: ClkRec
     with Image.open(in_path) as raw_im:
         im = raw_im.convert("RGB")
         arr = np.asarray(im, dtype=np.float64) / 255.0
-    out = simulate_clk_on_st_srgb(arr, recipe) if st_base else simulate_clk(srgb_to_linear(arr), recipe)
+    day_illum = default_daylight_illum(recipe.flags)
+    out = (
+        simulate_clk_on_st_srgb(arr, recipe, illum=day_illum)
+        if st_base
+        else simulate_clk(srgb_to_linear(arr), recipe, illum=day_illum)
+    )
     out8 = np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
     dst = Path(out_path)
     dst.parent.mkdir(parents=True, exist_ok=True)

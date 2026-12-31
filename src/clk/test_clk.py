@@ -651,10 +651,130 @@ def test_custom_icons() -> None:
     print("CUSTOM_ICON_TESTS_OK")
 
 
+def test_audit_fit_and_sim_regressions() -> None:
+    """Regression checks for P2-5 (pure B&W .cube auto-monochrome) and P2-6 (TITLE #, invert_devlmx, simulate_clk)."""
+    from tools.clk.camdev_sim import invert_devlmx, linear_to_srgb, srgb_to_lab
+    from tools.clk.clk_fit import load_cube_3d
+    from tools.clk.clk_format import FLAG_MONOCHROME
+
+    # 1. [P2-5] Pure monochrome target automatically enables FLAG_MONOCHROME with zero chroma residual
+    def _bw_luma(rgb: np.ndarray) -> np.ndarray:
+        y = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+        return np.stack([y, y, y], axis=-1)
+
+    rec_bw, _ = fit_clk_recipe(_bw_luma, name="PureBWCube", train_grid=11, eval_grid=11)
+    assert (rec_bw.flags & FLAG_MONOCHROME) != 0, "Pure B&W target must set FLAG_MONOCHROME"
+    ax = np.linspace(0.0, 1.0, 9)
+    bb, gg, rr = np.meshgrid(ax, ax, ax, indexing="ij")
+    grid9 = np.stack([rr, gg, bb], axis=-1).reshape(-1, 3)
+    out_bw = simulate_clk_on_st_srgb(grid9, rec_bw, illum=1)
+    lab_bw = srgb_to_lab(out_bw)
+    assert float(np.max(np.hypot(lab_bw[..., 1], lab_bw[..., 2]))) < 1e-4
+
+    # 2. [P2-6] load_cube_3d keeps '#' inside quoted TITLE
+    with tempfile.TemporaryDirectory() as td:
+        cube_p = Path(td) / "hash_title.cube"
+        lines = ['TITLE "Kodak #1 Gold" # trailing comment', "LUT_3D_SIZE 2"]
+        for b in (0.0, 1.0):
+            for g in (0.0, 1.0):
+                for r in (0.0, 1.0):
+                    lines.append(f"{r:.1f} {g:.1f} {b:.1f}")
+        cube_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lut = load_cube_3d(cube_p)
+        assert lut.title == "Kodak #1 Gold", f"TITLE truncated: {lut.title!r}"
+
+    # 3. [P2-6] simulate_clk non-CC1 branch zeroes chroma under FLAG_MONOCHROME
+    rec_mono_nocc1 = ClkRecipe(name="MonoNoCC1", flags=FLAG_ENABLE_DEVGMA | FLAG_MONOCHROME)
+    sat = np.array([[0.8, 0.1, 0.1], [0.1, 0.8, 0.2]])
+    out_m = simulate_clk(sat, rec_mono_nocc1)
+    assert float(np.max(np.abs(out_m - out_m[:, :1]))) < 1e-9
+
+    # 4. [P2-6] invert_devlmx default n_iter=12 tight max dE on 17^3 grid
+    st_lmx = np.asarray(DEVLMX_ST_STILL_3X16X6[1], dtype=np.float64)
+    ax17 = np.linspace(0.0, 1.0, 17)
+    b17, g17, r17 = np.meshgrid(ax17, ax17, ax17, indexing="ij")
+    pts17 = np.stack([r17, g17, b17], axis=-1).reshape(-1, 3)
+    y_fwd = apply_devlmx(pts17, st_lmx, sony_hue=True)
+    x_inv = invert_devlmx(y_fwd, st_lmx, sony_hue=True)
+    y_chk = apply_devlmx(x_inv, st_lmx, sony_hue=True)
+    max_de = float(np.max(delta_e_2000(linear_to_srgb(np.clip(y_fwd, 0, 1)), linear_to_srgb(np.clip(y_chk, 0, 1)))))
+    assert max_de < 0.5, f"invert_devlmx default max dE too high: {max_de}"
+
+    # 5. [R3 P1-1] Firmware cp_clk.c:408 alignment: default_daylight_illum always returns 1 (scene daylight),
+    #    while (DEVLMX=1, LMX_3ILLUM=0) folds ONLY devlmx bank lookup to bank 0 while keeping daylight CC1/ST.
+    from tools.clk.camdev_sim import default_daylight_illum, simulate_clk_from_camera_linear, st_srgb_to_camera_linear
+    from tools.clk.rom_tables import CC1_ST_STILL_3X8
+    assert default_daylight_illum(0) == 1
+    assert default_daylight_illum(FLAG_LMX_3ILLUM) == 1
+    assert default_daylight_illum(FLAG_ENABLE_DEVLMX | FLAG_LMX_3ILLUM) == 1
+    assert default_daylight_illum(FLAG_ENABLE_DEVLMX) == 1
+
+    # Distinct bank 0 (custom ST day) vs bank 1 (wildly shifted) + custom CC1 with distinct warm/day weights
+    lmx_single = np.asarray(DEVLMX_ST_STILL_3X16X6, dtype=np.int16).copy()
+    lmx_single[0] = DEVLMX_ST_STILL_3X16X6[1]
+    lmx_single[1] = np.full((16, 6), 500, dtype=np.int16)  # must NOT be read when LMX_3ILLUM=0
+    cc1_diff = np.asarray(CC1_ST_STILL_3X8, dtype=np.int16).copy()
+    cc1_diff[0] = np.array([-400, -400, -400, -400, 0, 0, 0, 0], dtype=np.int16)  # strong warm shift
+    rec_10 = ClkRecipe(
+        name="SingleBankLMX",
+        flags=FLAG_ENABLE_DEVGMA | FLAG_ENABLE_DEVLMX | FLAG_ENABLE_CC1,  # DEVLMX=1, LMX_3ILLUM=0
+        cc1_3x8=cc1_diff,
+        devgma_y129=np.asarray(DEVGMA_ST_STILL_COL6_Y129, dtype=np.uint32),
+        devlmx_3x16x6=lmx_single,
+    )
+    # Reference recipe with LMX_3ILLUM=1 where bank 1 equals lmx_single[0]
+    lmx_ref3 = lmx_single.copy()
+    lmx_ref3[1] = lmx_single[0]
+    rec_11_ref = ClkRecipe(
+        name="Ref3BankLMX",
+        flags=FLAG_ENABLE_DEVGMA | FLAG_ENABLE_DEVLMX | FLAG_LMX_3ILLUM | FLAG_ENABLE_CC1,
+        cc1_3x8=cc1_diff,
+        devgma_y129=np.asarray(DEVGMA_ST_STILL_COL6_Y129, dtype=np.uint32),
+        devlmx_3x16x6=lmx_ref3,
+    )
+    probe_cc = np.array([[0.75, 0.25, 0.20], [0.20, 0.70, 0.30], [0.20, 0.35, 0.80]], dtype=np.float64)
+    out_10 = simulate_clk_on_st_srgb(probe_cc, rec_10, illum=1)
+    out_11_ref = simulate_clk_on_st_srgb(probe_cc, rec_11_ref, illum=1)
+    out_10_warm = simulate_clk_on_st_srgb(probe_cc, rec_10, illum=0)
+    assert float(np.max(np.abs(out_10 - out_11_ref))) < 1e-12, "Single-bank (1,0) must read bank 0 with daylight CC1/ST"
+    assert float(np.max(np.abs(out_10 - out_10_warm))) > 0.05, "Daylight (illum=1) must differ from warm CC1 (illum=0)"
+
+    # 6. [R3 P0-1] Inverted/negative tone curve raises clean ValueError (never IndexError)
+    from tools.clk.clk_fit import _invert_devgma_monotone
+    try:
+        fit_clk_recipe(lambda x: 1.0 - x, name="InvertedCube", train_grid=9, eval_grid=9)
+        raise AssertionError("Expected ValueError for inverted tone curve")
+    except ValueError as exc:
+        assert "Inverted" in str(exc) or "non-monotonic" in str(exc), str(exc)
+    # Direct flat y129 call into _invert_devgma_monotone must also not raise IndexError
+    flat_y = np.full(129, 131072, dtype=np.uint32)
+    x_inv_flat, dydx_flat = _invert_devgma_monotone(np.array([[0.5, 0.5, 0.5]]), flat_y)
+    assert x_inv_flat.shape == (1, 3) and dydx_flat.shape == (1, 3)
+
+    # 7. [R3 P0-2] evaluate_fit / fit_clk_recipe report includes neutral_gray and skin_tone metrics
+    _, rep_m = fit_clk_recipe(look_portra_400, name="MetricKeys", train_grid=11, eval_grid=11)
+    for k in ("neutral_gray_de2000_mean", "neutral_gray_de2000_max", "skin_tone_de2000_mean", "skin_tone_de2000_max"):
+        assert k in rep_m["metrics"] and np.isfinite(rep_m["metrics"][k]), f"Missing metric key {k}: {rep_m['metrics']}"
+
+    # 8. [R3 P2-3] load_cube_3d parses LUT_3D_INPUT_RANGE instead of silently swallowing it
+    with tempfile.TemporaryDirectory() as td:
+        p_rng = Path(td) / "input_range.cube"
+        lines = ["LUT_3D_SIZE 2", "LUT_3D_INPUT_RANGE -0.2 1.5"]
+        for b in (0.0, 1.0):
+            for g in (0.0, 1.0):
+                for r in (0.0, 1.0):
+                    lines.append(f"{r:.1f} {g:.1f} {b:.1f}")
+        p_rng.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lut_r = load_cube_3d(p_rng)
+        assert np.allclose(lut_r.domain_min, [-0.2, -0.2, -0.2])
+        assert np.allclose(lut_r.domain_max, [1.5, 1.5, 1.5])
+
+
 def main() -> int:
     test_rom_and_format()
     test_custom_icons()
     test_simulator_invariants()
+    test_audit_fit_and_sim_regressions()
     run_benchmarks()
     print("ALL_CLK_TESTS_AND_BENCHMARKS_PASSED")
     return 0
