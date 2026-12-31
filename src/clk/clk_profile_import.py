@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 from typing import Callable
@@ -591,6 +592,30 @@ def invert_dng_hsv_table(
 # Format 1 & 2: Binary .dcp & dcpTool .xml
 # ---------------------------------------------------------------------------
 
+# Adobe Camera Raw (ACR3) default display tone curve in linear ProPhoto RGB [0, 1].
+# Exact Adobe DNG SDK dng_tone_curve_acr3_default::Evaluate (dng_render.cpp kTable,
+# identical to RawTherapee rtengine/dcp.cc adobe_camera_raw_default_curve[]).
+# Applied by ACR/Lightroom whenever a DCP omits ProfileToneCurve (Tag 0xC6FC).
+ACR3_DEFAULT_TONE_CURVE = np.array([
+    [0.00, 0.00000],
+    [0.02, 0.02104],
+    [0.06, 0.09874],
+    [0.10, 0.19491],
+    [0.18, 0.38809],
+    [0.25, 0.52069],
+    [0.35, 0.66176],
+    [0.50, 0.80486],
+    [0.75, 0.93986],
+    [0.90, 0.98266],
+    [1.00, 1.00000],
+], dtype=np.float64)
+
+_VALID_CURVE_MODES = ("auto", "raw_acr3", "display")
+_RE_NON_LINEAR_GUARD = re.compile(r"\b(?:non|bi|tri|co)[-\s]*linear\b", re.IGNORECASE)
+_RE_LINEAR_BASE = re.compile(r"(?<![a-z])linear(?![a-z])|线性|リニア", re.IGNORECASE)
+_PROPHOTO_LUMA_WEIGHTS = np.array([0.2880402, 0.7118741, 0.0000857], dtype=np.float64)
+
+
 @dataclass
 class DcpProfile:
     profile_name: str = "CustomDCP"
@@ -647,6 +672,16 @@ class DcpProfile:
             return M_XYZ_D50_TO_PROPHOTO @ fm_approx
         return M_SRGB_TO_PROPHOTO.copy()
 
+    def effective_tone_curve(self) -> np.ndarray:
+        """Return explicit ProfileToneCurve or Adobe ACR3 default display curve when omitted."""
+        return self.tone_curve if self.tone_curve is not None else ACR3_DEFAULT_TONE_CURVE
+
+    def has_identity_tone_curve(self) -> bool:
+        """Return True when an explicit ProfileToneCurve is effectively linear y=x."""
+        if self.tone_curve is None or self.tone_curve.shape[0] < 2:
+            return False
+        return bool(np.allclose(self.tone_curve[:, 1], self.tone_curve[:, 0], atol=1e-4))
+
     def eval_prophoto_look(self, rgb_prophoto_lin: np.ndarray, illum_idx: int = 2) -> np.ndarray:
         """Evaluate HueSatMap + BaselineExposure + LookTable + ToneCurve in ProPhoto RGB."""
         x = np.maximum(np.asarray(rgb_prophoto_lin, dtype=np.float64), 0.0)
@@ -660,15 +695,13 @@ class DcpProfile:
             x = x * (2.0 ** self.baseline_exposure_offset)
         if self.look_table_dims is not None and self.look_table_data is not None:
             x = apply_dng_hsv_table(x, self.look_table_dims, self.look_table_data, encoding=self.look_table_encoding)
-        if self.tone_curve is not None:
-            x = apply_dng_tone_curve(x, self.tone_curve)
+        x = apply_dng_tone_curve(x, self.effective_tone_curve())
         return np.maximum(x, 0.0)
 
     def invert_prophoto_look(self, rgb_prophoto_out: np.ndarray, illum_idx: int = 2) -> np.ndarray:
         """Invert ToneCurve -> LookTable -> BaselineExposure -> HueSatMap in ProPhoto RGB."""
         x = np.maximum(np.asarray(rgb_prophoto_out, dtype=np.float64), 0.0)
-        if self.tone_curve is not None:
-            x = invert_dng_tone_curve(x, self.tone_curve)
+        x = invert_dng_tone_curve(x, self.effective_tone_curve())
         if self.look_table_dims is not None and self.look_table_data is not None:
             x = invert_dng_hsv_table(x, self.look_table_dims, self.look_table_data, encoding=self.look_table_encoding)
         if abs(self.baseline_exposure_offset) > 1e-6:
@@ -688,6 +721,7 @@ class DcpProfile:
         illum_idx: int = 2,
         base_dcp: "DcpProfile | None" = None,
         base_illum_idx: int | None = None,
+        curve_mode: str = "auto",
     ) -> np.ndarray:
         """Evaluate sRGB [0,1] -> sRGB [0,1] mapping for this DCP (optionally relative to base_dcp).
 
@@ -696,7 +730,13 @@ class DcpProfile:
         ProPhoto look (ToneCurve -> LookTable -> Exposure -> HueSatMap -> ForwardMatrix^-1) back
         into linear camera RGB, then applying this target DCP forward. Consequently, target == base
         reduces to an exact identity transform without double-applying sensor calibration.
+
+        curve_mode controls standalone (base_dcp=None) input normalization:
+          - 'auto' / 'raw_acr3': invert ACR3_DEFAULT_TONE_CURVE in linear ProPhoto RGB.
+          - 'display': treat linear ProPhoto input directly without ACR3 inversion.
         """
+        if curve_mode not in _VALID_CURVE_MODES:
+            raise ValueError(f"Unsupported curve_mode={curve_mode!r}; expected one of {_VALID_CURVE_MODES}")
         lin_srgb = srgb_to_linear(rgb_srgb)
         if base_dcp is not None:
             if base_illum_idx is None:
@@ -720,7 +760,14 @@ class DcpProfile:
                 cam_rgb = np.maximum(pro_base_in @ np.linalg.inv(m_base_c2p).T, 0.0)
                 pro_rgb = np.maximum(cam_rgb @ m_tgt_c2p.T, 0.0)
         else:
-            pro_rgb = np.maximum(lin_srgb @ M_SRGB_TO_PROPHOTO.T, 0.0)
+            pro_in = np.maximum(lin_srgb @ M_SRGB_TO_PROPHOTO.T, 0.0)
+            if curve_mode == "display":
+                pro_rgb = pro_in
+            else:
+                # Input rgb_srgb is already display-referred (e.g. Sony ST / ACR default display curve);
+                # invert ACR3_DEFAULT_TONE_CURVE before applying the target DCP's RAW-to-display look
+                # so ProfileToneCurve acts differentially rather than double-applying a display S-curve.
+                pro_rgb = invert_dng_tone_curve(pro_in, ACR3_DEFAULT_TONE_CURVE)
         pro_out = self.eval_prophoto_look(pro_rgb, illum_idx=illum_idx)
         lin_out = np.clip(pro_out @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0)
         return linear_to_srgb(lin_out)
@@ -1161,11 +1208,9 @@ class XmpRgbTable:
     min_amount: float
     max_amount: float
 
-    def evaluate_srgb(self, rgb_srgb: np.ndarray) -> np.ndarray:
-        m_to, m_from = _srgb_to_space_matrix(self.primaries)
-        lin_in = srgb_to_linear(rgb_srgb)
-        sp_lin = np.clip(lin_in @ m_to.T, 0.0, 1.0)
-        u = _encode_gamma(sp_lin, self.gamma) * (self.divisions - 1)
+    def _eval_table_linear(self, sp_lin: np.ndarray) -> np.ndarray:
+        sp_lin_c = np.clip(np.asarray(sp_lin, dtype=np.float64), 0.0, 1.0)
+        u = _encode_gamma(sp_lin_c, self.gamma) * (self.divisions - 1)
         n = self.divisions
         i0 = np.minimum(np.floor(u).astype(np.int32), n - 2)
         f = u - i0
@@ -1177,7 +1222,23 @@ class XmpRgbTable:
         c10 = t[r0 + 1, g0, b0] * (1.0 - fb) + t[r0 + 1, g0, b0 + 1] * fb
         c11 = t[r0 + 1, g0 + 1, b0] * (1.0 - fb) + t[r0 + 1, g0 + 1, b0 + 1] * fb
         y_enc = (c00 * (1.0 - fg) + c01 * fg) * (1.0 - fr) + (c10 * (1.0 - fg) + c11 * fg) * fr
-        sp_out_lin = _decode_gamma(y_enc, self.gamma)
+        return _decode_gamma(y_enc, self.gamma)
+
+    def evaluate_srgb(self, rgb_srgb: np.ndarray) -> np.ndarray:
+        m_to, m_from = _srgb_to_space_matrix(self.primaries)
+        lin_in = srgb_to_linear(rgb_srgb)
+        sp_out_lin = self._eval_table_linear(lin_in @ m_to.T)
+        srgb_lin_out = np.clip(sp_out_lin @ m_from.T, 0.0, 1.0)
+        return linear_to_srgb(srgb_lin_out)
+
+    def evaluate_from_prophoto_linear(self, pro_lin: np.ndarray) -> np.ndarray:
+        """Evaluate directly from linear ProPhoto RGB without intermediate sRGB clipping."""
+        m_to, m_from = _srgb_to_space_matrix(self.primaries)
+        if self.primaries == 2:
+            sp_lin = pro_lin
+        else:
+            sp_lin = pro_lin @ (m_to @ M_PROPHOTO_TO_SRGB).T
+        sp_out_lin = self._eval_table_linear(sp_lin)
         srgb_lin_out = np.clip(sp_out_lin @ m_from.T, 0.0, 1.0)
         return linear_to_srgb(srgb_lin_out)
 
@@ -1202,10 +1263,30 @@ class XmpProfile:
     split_highlight_sat: float = 0.0
     warnings: list[str] = field(default_factory=list)
 
-    def evaluate_srgb(self, rgb_srgb: np.ndarray) -> np.ndarray:
+    def is_linear_base(self) -> bool:
+        """Return True when this Enhanced XMP targets a Linear-Base DCP (bakes display tone curve in RGBTable)."""
+        if self.rgb_table is None:
+            return False
+        cp = self.camera_profile or ""
+        if _RE_NON_LINEAR_GUARD.search(cp):
+            return False
+        return bool(_RE_LINEAR_BASE.search(cp))
+
+    def evaluate_srgb(self, rgb_srgb: np.ndarray, *, curve_mode: str = "auto") -> np.ndarray:
+        if curve_mode not in _VALID_CURVE_MODES:
+            raise ValueError(f"Unsupported curve_mode={curve_mode!r}; expected one of {_VALID_CURVE_MODES}")
         x = np.clip(np.asarray(rgb_srgb, dtype=np.float64), 0.0, 1.0)
         if self.rgb_table is not None:
-            x = self.rgb_table.evaluate_srgb(x)
+            use_acr3_inv = (curve_mode == "raw_acr3") or (curve_mode == "auto" and self.is_linear_base())
+            if use_acr3_inv:
+                # Linear-Base Enhanced XMPs (e.g. 'SonyA7R6 Linear Base') bake a full RAW-to-display
+                # tone curve inside RGBTable. Undo ACR3_DEFAULT_TONE_CURVE in linear ProPhoto RGB
+                # (matching DNG/ACR working space) and feed directly into RGBTable without sRGB clipping.
+                pro_in = np.maximum(srgb_to_linear(x) @ M_SRGB_TO_PROPHOTO.T, 0.0)
+                pro_pre = invert_dng_tone_curve(pro_in, ACR3_DEFAULT_TONE_CURVE)
+                x = self.rgb_table.evaluate_from_prophoto_linear(pro_pre)
+            else:
+                x = self.rgb_table.evaluate_srgb(x)
 
         # Exposure & Monochrome conversion in linear light (matches ACR/Lightroom pipeline order)
         if abs(self.exposure) > 1e-6 or self.convert_to_grayscale:
@@ -1304,12 +1385,17 @@ def _parse_xmp_curve(desc: ET.Element, tag: str) -> np.ndarray | None:
 def load_xmp(path: str | Path) -> XmpProfile:
     """Parse an Adobe Lightroom / ACR Enhanced Profile or Develop Preset .xmp file."""
     root = ET.parse(path).getroot()
-    desc = root.find(f".//{_RDF_NS}Description")
-    if desc is None:
+    descs = root.findall(f".//{_RDF_NS}Description")
+    if not descs:
         raise ValueError(f"Missing rdf:Description in XMP: {path}")
 
     def attr(key: str, default: str = "") -> str:
-        return desc.attrib.get(_CRS_NS + key, default)
+        full = _CRS_NS + key
+        for d in descs:
+            val = d.attrib.get(full)
+            if val is not None and val != "":
+                return val
+        return default
 
     def fattr(key: str, default: float = 0.0) -> float:
         s = attr(key)
@@ -1321,9 +1407,11 @@ def load_xmp(path: str | Path) -> XmpProfile:
 
     # Name from <crs:Name><rdf:Alt><rdf:li> or filename stem
     name = ""
-    name_el = desc.find(f".//{_CRS_NS}Name//{_RDF_NS}li")
-    if name_el is not None and name_el.text:
-        name = name_el.text.strip()
+    for d in descs:
+        name_el = d.find(f".//{_CRS_NS}Name//{_RDF_NS}li")
+        if name_el is not None and name_el.text:
+            name = name_el.text.strip()
+            break
     if not name:
         name = Path(path).stem
 
@@ -1382,9 +1470,11 @@ def load_xmp(path: str | Path) -> XmpProfile:
         ("green", "ToneCurvePV2012Green"),
         ("blue", "ToneCurvePV2012Blue"),
     ):
-        c = _parse_xmp_curve(desc, tag)
-        if c is not None:
-            curves[key] = c
+        for d in descs:
+            c = _parse_xmp_curve(d, tag)
+            if c is not None:
+                curves[key] = c
+                break
 
     for sp_tag in _SPATIAL_WARNING_TAGS:
         v = fattr(sp_tag, 0.0)
@@ -1489,6 +1579,7 @@ def fit_dcp_to_clk(
     *,
     name: str | None = None,
     base_dcp: DcpProfile | None = None,
+    curve_mode: str = "auto",
     train_grid: int = 17,
     eval_grid: int = 21,
 ) -> tuple[ClkRecipe, dict[str, object]]:
@@ -1497,10 +1588,12 @@ def fit_dcp_to_clk(
     Preserves dual-illuminant calibration (Illuminant 1 -> DevLmx bank 0 [B/warm],
     Illuminant 2 -> DevLmx banks 1 & 2 [A1/A2 daylight]) when present in the DCP.
     """
+    if curve_mode not in _VALID_CURVE_MODES:
+        raise ValueError(f"Unsupported curve_mode={curve_mode!r}; expected one of {_VALID_CURVE_MODES}")
     look_name = name or prof.profile_name or "CustomDCP"
     warm_idx, day_idx = prof.illuminant_indices()
-    fn_day = lambda rgb: prof.eval_srgb(rgb, illum_idx=day_idx, base_dcp=base_dcp)
-    fn_warm = lambda rgb: prof.eval_srgb(rgb, illum_idx=warm_idx, base_dcp=base_dcp)
+    fn_day = lambda rgb: prof.eval_srgb(rgb, illum_idx=day_idx, base_dcp=base_dcp, curve_mode=curve_mode)
+    fn_warm = lambda rgb: prof.eval_srgb(rgb, illum_idx=warm_idx, base_dcp=base_dcp, curve_mode=curve_mode)
 
     pts_srgb = build_training_grid(train_grid, extra_gray=65)
     st_y129 = np.asarray(DEVGMA_ST_STILL_COL6_Y129, dtype=np.float64)
@@ -1585,11 +1678,27 @@ def fit_dcp_to_clk(
     )
 
     notes: list[str] = []
-    if base_dcp is None and (prof.forward_matrix1 is not None or prof.color_matrix1 is not None):
-        notes.append(
-            "Converted DCP standalone without a baseline camera profile; if this is a camera calibration DCP and you "
-            "want pure look delta relative to Sony ST / Adobe Standard, provide a baseline DCP (Web: '基准相机配置', CLI: --base-dcp)."
-        )
+    if base_dcp is None:
+        if curve_mode != "display" and prof.has_identity_tone_curve():
+            notes.append(
+                "WARNING: DCP declares an explicit linear identity ProfileToneCurve (y=x) while standalone ACR3 "
+                "display-curve inversion is active, which will darken display-referred sRGB inputs. Pass "
+                "curve_mode='display' or supply a matching linear --base-dcp if a linear look delta is unintended."
+            )
+        elif curve_mode != "display":
+            notes.append(
+                "Standalone DCP normalized against Adobe ACR3 default display curve (dng_tone_curve_acr3_default) "
+                "so ProfileToneCurve acts differentially on Sony A7M4 ST baseline without double-applying an S-curve."
+            )
+        if abs(prof.baseline_exposure_offset) > 1e-4:
+            notes.append(
+                f"DCP BaselineExposureOffset={prof.baseline_exposure_offset:+.2f} EV is applied in linear ProPhoto space."
+            )
+        if prof.forward_matrix1 is not None or prof.color_matrix1 is not None:
+            notes.append(
+                "Converted DCP standalone without a baseline camera profile; if this is a camera calibration DCP and you "
+                "want pure look delta relative to Sony ST / Adobe Standard, provide a baseline DCP (Web: '基准相机配置', CLI: --base-dcp)."
+            )
     day_code = prof.illuminant1 if day_idx == 1 else prof.illuminant2
     warm_code = prof.illuminant1 if warm_idx == 1 else prof.illuminant2
     if dual and day_idx == 1:
@@ -1631,10 +1740,13 @@ def fit_xmp_to_clk(
     prof: XmpProfile,
     *,
     name: str | None = None,
+    curve_mode: str = "auto",
     train_grid: int = 17,
     eval_grid: int = 21,
 ) -> tuple[ClkRecipe, dict[str, object]]:
     """Fit an Adobe Lightroom/ACR .xmp profile (Enhanced RGBTable or Preset) into a .clk v1 recipe."""
+    if curve_mode not in _VALID_CURVE_MODES:
+        raise ValueError(f"Unsupported curve_mode={curve_mode!r}; expected one of {_VALID_CURVE_MODES}")
     look_name = name or prof.name or "CustomXMP"
     pure_mono = (
         prof.convert_to_grayscale
@@ -1643,8 +1755,9 @@ def fit_xmp_to_clk(
         and prof.split_highlight_sat <= 0.0
         and not any(k in prof.tone_curves for k in ("red", "green", "blue"))
     )
+    eval_fn = lambda rgb: prof.evaluate_srgb(rgb, curve_mode=curve_mode)
     recipe, base_rep = fit_clk_recipe(
-        prof.evaluate_srgb,
+        eval_fn,
         name=look_name,
         input_space="srgb",
         train_grid=train_grid,
@@ -1669,7 +1782,22 @@ def fit_xmp_to_clk(
 
     notes: list[str] = []
     cp_low = prof.camera_profile.lower()
-    if cp_low and ("adobe" in cp_low or (cp_low not in ("st", "camera st", "sony st") and "standard" in cp_low)):
+    use_acr3_inv = prof.rgb_table is not None and (
+        (curve_mode == "raw_acr3") or (curve_mode == "auto" and prof.is_linear_base())
+    )
+    if use_acr3_inv:
+        notes.append(
+            f"XMP targets Linear-Base profile crs:CameraProfile='{prof.camera_profile}' (curve_mode={curve_mode}); "
+            "automatically normalized against ACR3 default display curve in linear ProPhoto RGB so the LUT's "
+            "embedded S-curve is not double-applied on Sony A7M4 ST baseline."
+        )
+        if prof.rgb_table is not None and (prof.rgb_table.primaries != 2 or prof.rgb_table.gamma != 2):
+            notes.append(
+                f"WARNING: Linear-Base ACR3 normalization triggered on non-ProPhoto/non-Gamma1.8 RGBTable "
+                f"(primaries={prof.rgb_table.primaries}, gamma={prof.rgb_table.gamma}); pass curve_mode='display' "
+                "if this LUT expects display-referred input."
+            )
+    elif cp_low and ("adobe" in cp_low or (cp_low not in ("st", "camera st", "sony st") and "standard" in cp_low)):
         notes.append(
             f"XMP targets crs:CameraProfile='{prof.camera_profile}'. Direct conversion fits the LUT accurately "
             "onto Sony A7M4 ST baseline; any residual vs Lightroom RAW reflects the Sony ST vs Adobe Standard base delta."
@@ -1687,7 +1815,7 @@ def fit_xmp_to_clk(
         "notes": notes,
         "flags": hex(recipe.flags),
         "devlut_clipped_vertices": base_rep["devlut_clipped_vertices"],
-        "metrics": _detailed_metrics(prof.evaluate_srgb, recipe, illum=1, eval_grid=eval_grid),
+        "metrics": _detailed_metrics(eval_fn, recipe, illum=1, eval_grid=eval_grid),
     }
     return recipe, report
 
@@ -1697,6 +1825,7 @@ def load_and_fit_profile(
     *,
     name: str | None = None,
     base_dcp_path: str | Path | None = None,
+    curve_mode: str = "auto",
     train_grid: int = 17,
     eval_grid: int = 21,
 ) -> tuple[ClkRecipe, dict[str, object]]:
@@ -1709,16 +1838,16 @@ def load_and_fit_profile(
         base_dcp = load_dcptool_xml(bp) if bp.suffix.lower() == ".xml" else load_dcp(bp)
 
     if ext == ".dcp":
-        return fit_dcp_to_clk(load_dcp(p), name=name, base_dcp=base_dcp, train_grid=train_grid, eval_grid=eval_grid)
+        return fit_dcp_to_clk(load_dcp(p), name=name, base_dcp=base_dcp, curve_mode=curve_mode, train_grid=train_grid, eval_grid=eval_grid)
     if ext == ".xmp":
-        return fit_xmp_to_clk(load_xmp(p), name=name, train_grid=train_grid, eval_grid=eval_grid)
+        return fit_xmp_to_clk(load_xmp(p), name=name, curve_mode=curve_mode, train_grid=train_grid, eval_grid=eval_grid)
     if ext == ".xml":
         # Auto-detect <dcpData> (dcpTool XML) vs <x:xmpmeta> (XMP saved as .xml)
         root_tag = ET.parse(p).getroot().tag
         if root_tag == "dcpData":
-            return fit_dcp_to_clk(load_dcptool_xml(p), name=name, base_dcp=base_dcp, train_grid=train_grid, eval_grid=eval_grid)
+            return fit_dcp_to_clk(load_dcptool_xml(p), name=name, base_dcp=base_dcp, curve_mode=curve_mode, train_grid=train_grid, eval_grid=eval_grid)
         if root_tag.endswith("xmpmeta") or root_tag.endswith("RDF"):
-            return fit_xmp_to_clk(load_xmp(p), name=name, train_grid=train_grid, eval_grid=eval_grid)
+            return fit_xmp_to_clk(load_xmp(p), name=name, curve_mode=curve_mode, train_grid=train_grid, eval_grid=eval_grid)
         raise ValueError(f"Unsupported XML root element <{root_tag}> in {p} (expected <dcpData> or <x:xmpmeta>)")
     raise ValueError(f"Unsupported profile extension {ext!r} (expected .dcp, .xml, or .xmp)")
 
@@ -1862,15 +1991,15 @@ def clk_to_dcp_profile(
     *,
     base_dcp: DcpProfile | None = None,
     camera_model: str = "Sony ILCE-7M4",
-    look_dims: tuple[int, int, int] = (36, 16, 16),
+    look_dims: tuple[int, int, int] = (36, 16, 24),
     hue_sat_dims: tuple[int, int, int] = (36, 16, 8),
-    tone_knots: int = 33,
+    tone_knots: int = 65,
     eval_grid: int = 21,
 ) -> tuple[DcpProfile, dict[str, object]]:
     """Convert an ILCE-7M4 .clk recipe into a calibrated DNG 1.4 DcpProfile (.dcp / dcpTool .xml).
 
     Mathematical pipeline decomposition:
-      1. Neutral 1D ProfileToneCurve (33 monotone knots in sRGB-encoded ProPhoto) extracted from
+      1. Neutral 1D ProfileToneCurve (65 monotone knots in sRGB-encoded ProPhoto) extracted from
          the daylight .clk neutral gray response (preserving exact DNG black/white & gamma).
       2. 3D ProfileLookTable (36x16x16 ProPhoto HSV, encoding=1 sRGB-V) analytically solved via
          exact ToneCurve^-1(T_clk(p)) with smooth sRGB-boundary extrapolation for wide-gamut nodes.
@@ -1886,19 +2015,44 @@ def clk_to_dcp_profile(
         is_dual = False
     day_illum = default_daylight_illum(recipe.flags)
     is_mono = bool(recipe.flags & FLAG_MONOCHROME)
-    # Check whether simulated output is truly achromatic (avoid forcing sat=0 when DevLut tones B&W or residual > 0.01)
-    _probe_rgb = np.array([[0.8, 0.2, 0.2], [0.2, 0.7, 0.3], [0.1, 0.3, 0.9]], dtype=np.float64)
+    # Check whether simulated output is truly achromatic or toned-monochrome (e.g. sepia B&W)
+    # using equal-luma saturated probes so wide-gamut ProPhoto extrapolation never leaks input chroma.
+    _probe_rgb = np.array([[0.85, 0.29, 0.29], [0.22, 0.56, 0.22], [0.35, 0.35, 0.95]], dtype=np.float64)
     _probe_out = simulate_clk_on_st_srgb(_probe_rgb, recipe, illum=day_illum)
     force_zero_sat = is_mono and float(np.max(np.max(_probe_out, axis=-1) - np.min(_probe_out, axis=-1))) < 0.01
+    _probe_sum = np.maximum(np.sum(_probe_out, axis=-1, keepdims=True), 1e-6)
+    _probe_rg = _probe_out[:, :2] / _probe_sum
+    _chroma_spread = float(np.max(np.linalg.norm(_probe_rg - _probe_rg.mean(axis=0, keepdims=True), axis=-1)))
+    is_toned_mono = is_mono or (_chroma_spread < 0.025)
+
+    def _extrapolate_clk_prophoto(p_base: np.ndarray, p_base_clipped: np.ndarray, p_clk_out: np.ndarray) -> np.ndarray:
+        """Extrapolate out-of-sRGB-gamut ProPhoto deltas via luminance gain + local chroma retention."""
+        delta = p_base - p_base_clipped
+        y_bc = (p_base_clipped @ _PROPHOTO_LUMA_WEIGHTS)[..., None]
+        y_out = (p_clk_out @ _PROPHOTO_LUMA_WEIGHTS)[..., None]
+        d_y = (delta @ _PROPHOTO_LUMA_WEIGHTS)[..., None]
+        if force_zero_sat or is_toned_mono:
+            # Preserve exact neutral/sepia chromaticity while scaling luminance smoothly for wide-gamut highlights
+            luma_scale = np.clip(1.0 + d_y / np.maximum(y_bc, 1e-4), 0.0, 2.0)
+            return np.maximum(p_clk_out * luma_scale, 0.0)
+        d_c = delta - d_y
+        g_y = np.clip(y_out / np.maximum(y_bc, 1e-4), 0.0, 2.0)
+        c_bc = np.linalg.norm(p_base_clipped - y_bc, axis=-1, keepdims=True)
+        c_out = np.linalg.norm(p_clk_out - y_out, axis=-1, keepdims=True)
+        k_c = np.clip(c_out / np.maximum(c_bc, 1e-4), 0.0, 1.0)
+        return np.maximum(p_clk_out + g_y * d_y + k_c * d_c, 0.0)
 
     def _clk_prophoto_from_srgb_base(p_pro: np.ndarray, clk_illum: int, base_illum_idx: int) -> np.ndarray:
         if base_dcp is not None:
             p_base = base_dcp.eval_prophoto_look(p_pro, illum_idx=base_illum_idx)
         else:
-            p_base = p_pro
-        s_in = linear_to_srgb(np.clip(p_base @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0))
+            p_base = apply_dng_tone_curve(p_pro, ACR3_DEFAULT_TONE_CURVE)
+        s_lin_in = np.clip(p_base @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0)
+        p_base_clipped = np.maximum(s_lin_in @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        s_in = linear_to_srgb(s_lin_in)
         s_out = simulate_clk_on_st_srgb(s_in, recipe, illum=clk_illum)
-        return np.maximum(srgb_to_linear(s_out) @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        p_clk_out = np.maximum(srgb_to_linear(s_out) @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        return _extrapolate_clk_prophoto(p_base, p_base_clipped, p_clk_out)
 
     # 1. Extract strictly monotone linear-domain 1D ProfileToneCurve (Tag 50940) from neutral gray ramp
     # Keep sRGB-spaced input knots for high shadow precision while storing linear ProPhoto (x, y) pairs.
@@ -1907,11 +2061,7 @@ def clk_to_dcp_profile(
     p_gray_in = np.repeat(g_lin[:, None], 3, axis=-1)
     p_gray_out = _clk_prophoto_from_srgb_base(p_gray_in, clk_illum=day_illum, base_illum_idx=2)
     # Neutral luminance in ProPhoto linear (Y_ProPhoto = 0.28804*R + 0.71187*G + 0.00009*B)
-    y_gray_lin = np.clip(
-        0.2880402 * p_gray_out[:, 0] + 0.7118741 * p_gray_out[:, 1] + 0.0000857 * p_gray_out[:, 2],
-        0.0,
-        1.0,
-    )
+    y_gray_lin = np.clip(p_gray_out @ _PROPHOTO_LUMA_WEIGHTS, 0.0, 1.0)
     y_gray_lin = np.maximum.accumulate(y_gray_lin)
     # Ensure slight strict monotonicity for well-conditioned PCHIP & inverse lookup
     for i in range(1, y_gray_lin.size):
@@ -1924,19 +2074,18 @@ def clk_to_dcp_profile(
 
     def _daylight_pre_tc(p_after_hs_exp: np.ndarray) -> np.ndarray:
         if base_dcp is not None:
-            # Undo base_dcp's baseline_exposure & HueSatMap2? No: evaluate directly on p_in
-            # when HueSatMap2 is kept as identity/base_dcp.hue_sat_data2:
-            # Wait: p_after_hs_exp already has base_dcp's HueSatMap2 + exposure applied.
             p_b = p_after_hs_exp
             if base_dcp.look_table_dims is not None and base_dcp.look_table_data is not None:
                 p_b = apply_dng_hsv_table(p_b, base_dcp.look_table_dims, base_dcp.look_table_data, encoding=base_dcp.look_table_encoding)
-            if base_dcp.tone_curve is not None:
-                p_b = apply_dng_tone_curve(p_b, base_dcp.tone_curve)
-            s_in = linear_to_srgb(np.clip(p_b @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0))
+            p_b = apply_dng_tone_curve(p_b, base_dcp.effective_tone_curve())
         else:
-            s_in = linear_to_srgb(np.clip(p_after_hs_exp @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0))
+            p_b = apply_dng_tone_curve(p_after_hs_exp, ACR3_DEFAULT_TONE_CURVE)
+        s_lin_in = np.clip(p_b @ M_PROPHOTO_TO_SRGB.T, 0.0, 1.0)
+        p_b_clipped = np.maximum(s_lin_in @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        s_in = linear_to_srgb(s_lin_in)
         s_out = simulate_clk_on_st_srgb(s_in, recipe, illum=day_illum)
-        p_tgt = np.maximum(srgb_to_linear(s_out) @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        p_clk_out = np.maximum(srgb_to_linear(s_out) @ M_SRGB_TO_PROPHOTO.T, 0.0)
+        p_tgt = _extrapolate_clk_prophoto(p_b, p_b_clipped, p_clk_out)
         return invert_dng_tone_curve(p_tgt, tone_curve)
 
     look_data = _solve_hsv_table_from_prophoto_map(
@@ -2078,7 +2227,7 @@ def export_clk_to_dcp(
     *,
     base_dcp: DcpProfile | None = None,
     camera_model: str = "Sony ILCE-7M4",
-    look_dims: tuple[int, int, int] = (36, 16, 16),
+    look_dims: tuple[int, int, int] = (36, 16, 24),
     hue_sat_dims: tuple[int, int, int] = (36, 16, 8),
     eval_grid: int = 21,
 ) -> tuple[Path, dict[str, object]]:
@@ -2117,7 +2266,7 @@ def export_clk_to_xml(
     *,
     base_dcp: DcpProfile | None = None,
     camera_model: str = "Sony ILCE-7M4",
-    look_dims: tuple[int, int, int] = (36, 16, 16),
+    look_dims: tuple[int, int, int] = (36, 16, 24),
     hue_sat_dims: tuple[int, int, int] = (36, 16, 8),
     eval_grid: int = 21,
 ) -> tuple[Path, dict[str, object]]:
@@ -2352,6 +2501,7 @@ def main(argv: list[str] | None = None) -> int:
     p_conv.add_argument("-o", "--out", type=Path, required=True, help="Output .clk path")
     p_conv.add_argument("--name", default=None, help="Override display name (max 24 UTF-8 bytes)")
     p_conv.add_argument("--base-dcp", type=Path, default=None, help="Optional baseline camera .dcp/.xml for camera-matched DCP bridging")
+    p_conv.add_argument("--curve-mode", choices=_VALID_CURVE_MODES, default="auto", help="Standalone curve normalization mode: auto (default), raw_acr3, or display")
     p_conv.add_argument("--icon", type=Path, default=None, help="Custom normal-state PNG icon (scaled to 70x35)")
     p_conv.add_argument("--icon-sel", type=Path, default=None, help="Optional selected-state PNG icon")
     p_conv.add_argument("--icon-label", default=None, help="Override 1-3 char Sony box badge label")
@@ -2413,7 +2563,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         return 0
 
-    recipe, report = load_and_fit_profile(args.input, name=args.name, base_dcp_path=args.base_dcp)
+    recipe, report = load_and_fit_profile(args.input, name=args.name, base_dcp_path=args.base_dcp, curve_mode=args.curve_mode)
     if args.no_icon:
         recipe.icon = None
     elif args.icon is not None:

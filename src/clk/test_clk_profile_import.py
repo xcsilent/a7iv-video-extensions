@@ -494,9 +494,12 @@ def test_audit_regressions() -> None:
     )
     dcp_bright, _ = clk_to_dcp_profile(rec_bright, eval_grid=11)
     assert dcp_bright.tone_curve is not None
-    # At linear 0.18, +1 EV should map close to linear ~0.36 (not sRGB-domain ~0.25)
+    # Exported DCP composes +1 EV on top of ACR3_DEFAULT_TONE_CURVE (ACR3(0.18)=0.36 -> +1 EV ~0.72)
     y_at_18 = float(np.interp(0.18, dcp_bright.tone_curve[:, 0], dcp_bright.tone_curve[:, 1]))
-    assert 0.30 < y_at_18 < 0.42, f"Exported +1EV linear ToneCurve at x=0.18 expected ~0.36, got {y_at_18}"
+    assert 0.65 < y_at_18 < 0.78, f"Exported +1EV ACR3-composed ToneCurve at x=0.18 expected ~0.72, got {y_at_18}"
+    # And when evaluated on sRGB 0.50 (lin 0.214), +1 EV must map to sRGB ~0.684 (lin 0.428)
+    g50 = dcp_bright.eval_srgb(np.array([[0.5, 0.5, 0.5]], dtype=np.float64))[0, 0]
+    assert abs(float(g50) - 0.684) < 0.03, f"Exported +1EV eval_srgb(0.5) expected ~0.684, got {g50}"
 
     # 2. [P0-2] ProfileHueSatMap / ProfileLookTable encoding==1 must scale V in sRGB-encoded domain
     for v_lin, vs, expected in ((0.18, 0.5, 0.04348), (0.50, 0.5, 0.11133), (0.18, 1.5, 0.43673)):
@@ -748,6 +751,105 @@ def test_audit_regressions() -> None:
         assert float(hdr_out[1, 0]) > float(hdr_out[0, 0]) > 1.0, f"HDR highlight flattened: {hdr_out}"
         hdr_rt = invert_dng_tone_curve(hdr_out, tc_hdr)
         assert float(np.max(np.abs(hdr_rt - hdr_in))) < 1e-3, f"HDR tone curve roundtrip err: {hdr_rt - hdr_in}"
+
+        # 15. [R4] ACR3 default tone-curve differential for RAW DCPs & Linear-Base XMPs (no double S-curve)
+        from tools.clk.clk_profile_import import ACR3_DEFAULT_TONE_CURVE
+        dcp_raw_std = DcpProfile(profile_name="RawStd", tone_curve=ACR3_DEFAULT_TONE_CURVE.copy())
+        dcp_adobe_base = DcpProfile(profile_name="AdobeStd", tone_curve=None)
+        gray_probe = np.array([[0.18, 0.18, 0.18], [0.50, 0.50, 0.50], [0.85, 0.85, 0.85]], dtype=np.float64)
+        out_no_base = dcp_raw_std.eval_srgb(gray_probe, illum_idx=2, base_dcp=None)
+        out_with_base = dcp_raw_std.eval_srgb(gray_probe, illum_idx=2, base_dcp=dcp_adobe_base)
+        assert float(np.max(np.abs(out_no_base - gray_probe))) < 1e-3, f"RAW DCP double-curve drift: {out_no_base}"
+        assert float(np.max(np.abs(out_with_base - gray_probe))) < 1e-3, f"Adobe base_dcp drift: {out_with_base}"
+        # Linear-Base XMP whose RGBTable encodes ACR3_DEFAULT_TONE_CURVE must reduce to identity on ST
+        n_div = 17
+        lin_grid = np.linspace(0.0, 1.0, n_div, dtype=np.float64)
+        rr, gg, bb = np.meshgrid(lin_grid, lin_grid, lin_grid, indexing="ij")
+        pts_enc = np.stack([rr, gg, bb], axis=-1)
+        pts_lin_in = np.power(pts_enc, 1.8)
+        pts_lin_out = apply_dng_tone_curve(pts_lin_in, ACR3_DEFAULT_TONE_CURVE)
+        tbl_acr3 = np.power(np.clip(pts_lin_out, 0.0, 1.0), 1.0 / 1.8)
+        from tools.clk.clk_profile_import import XmpProfile, XmpRgbTable
+        xmp_lin_base = XmpProfile(
+            name="LinearBaseStd",
+            camera_profile="SonyA7R6 Linear Base",
+            rgb_table=XmpRgbTable(divisions=n_div, table=tbl_acr3, primaries=2, gamma=2, gamut_clip=0, min_amount=0.0, max_amount=2.0),
+        )
+        assert xmp_lin_base.is_linear_base()
+        out_xmp_lin = xmp_lin_base.evaluate_srgb(gray_probe)
+        assert float(np.max(np.abs(out_xmp_lin - gray_probe))) < 0.015, f"Linear-Base XMP double-curve drift: {out_xmp_lin}"
+
+        # 16. [R4 Audit Fixes] Exact ACR3 kTable, ProPhoto-space XMP inversion, sepia wide-gamut chroma,
+        #     nested rdf:Description, Non-Linear regex guard, curve_mode override & explicit linear DCP warning.
+        # 16a. Exact Adobe DNG SDK dng_tone_curve_acr3_default kTable knots
+        assert np.isclose(ACR3_DEFAULT_TONE_CURVE[1, 1], 0.02104, atol=1e-5)
+        assert np.isclose(ACR3_DEFAULT_TONE_CURVE[4, 1], 0.38809, atol=1e-5)
+        assert np.isclose(ACR3_DEFAULT_TONE_CURVE[7, 1], 0.80486, atol=1e-5)
+        # 16b. ProPhoto-space ACR3 inversion on saturated Red/Orange/Cyan avoids sRGB-space 32.8 dE bug
+        sat_probe = np.array([[1.0, 0.1, 0.1], [1.0, 0.5, 0.0], [0.0, 0.9, 0.9], [0.1, 0.1, 1.0]], dtype=np.float64)
+        out_xmp_sat = xmp_lin_base.evaluate_srgb(sat_probe)
+        assert float(np.max(delta_e_2000(out_xmp_sat, sat_probe))) < 1.2, (
+            f"ProPhoto-space Linear-Base XMP saturated error too high: {delta_e_2000(out_xmp_sat, sat_probe)}"
+        )
+        # 16c. Hardened is_linear_base() regex & curve_mode='display' override
+        for neg_cp in ("Camera Non-Linear", "Bilinear Film", "Collinear Base", "Adobe Standard"):
+            assert not XmpProfile(name="Neg", camera_profile=neg_cp, rgb_table=xmp_lin_base.rgb_table).is_linear_base(), neg_cp
+        for pos_cp in ("SonyA7R6 Linear Base", "A7M4 线性基准", "Sony リニアベース", "Camera Linear"):
+            assert XmpProfile(name="Pos", camera_profile=pos_cp, rgb_table=xmp_lin_base.rgb_table).is_linear_base(), pos_cp
+        out_disp_override = xmp_lin_base.evaluate_srgb(gray_probe, curve_mode="display")
+        assert float(out_disp_override[1, 0]) > float(out_xmp_lin[1, 0]) + 0.12, "curve_mode='display' must bypass ACR3 inversion"
+        # 16d. Nested <crs:Look><rdf:Description> parsing in load_xmp()
+        nested_xmp_path = Path(td) / "nested_desc.xmp"
+        nested_xmp_path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+            ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+            '  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">\n'
+            '   <crs:Look><rdf:Description crs:CameraProfile="SonyA7R6 Linear Base" crs:Exposure2012="+0.25"/></crs:Look>\n'
+            '  </rdf:Description>\n'
+            ' </rdf:RDF>\n'
+            '</x:xmpmeta>\n',
+            encoding="utf-8",
+        )
+        nested_prof = load_xmp(nested_xmp_path)
+        assert nested_prof.camera_profile == "SonyA7R6 Linear Base" and abs(nested_prof.exposure - 0.25) < 1e-6
+        # 16e. Explicit linear identity ProfileToneCurve DCP warning + non-ProPhoto XMP warning
+        dcp_id_tc = DcpProfile(
+            profile_name="LinearIdentity",
+            tone_curve=np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float64),
+            baseline_exposure_offset=0.25,
+        )
+        assert dcp_id_tc.has_identity_tone_curve()
+        _, rep_id_tc = fit_dcp_to_clk(dcp_id_tc, name="LinId", train_grid=9, eval_grid=9)
+        assert any("explicit linear identity" in n.lower() for n in rep_id_tc["notes"]), rep_id_tc["notes"]
+        assert any("baselineexposureoffset" in n.lower() for n in rep_id_tc["notes"]), rep_id_tc["notes"]
+        xmp_srgb_lin = XmpProfile(
+            name="SrgbLinearWarn",
+            camera_profile="Custom Linear",
+            rgb_table=XmpRgbTable(divisions=n_div, table=tbl_acr3, primaries=0, gamma=1, gamut_clip=0, min_amount=0.0, max_amount=2.0),
+        )
+        _, rep_srgb_lin = fit_xmp_to_clk(xmp_srgb_lin, name="SrgbLin", train_grid=9, eval_grid=9)
+        assert any("non-prophoto" in n.lower() for n in rep_srgb_lin["notes"]), rep_srgb_lin["notes"]
+        # 16f. Wide-gamut ProPhoto monochrome & sepia-toned B&W zero chroma leakage in clk_to_dcp_profile
+        from tools.clk.clk_profile_import import rgb_to_hsv_dng
+        sepia_fn = lambda rgb: np.clip(
+            np.stack([
+                (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) * 1.08,
+                (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) * 0.96,
+                (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) * 0.80,
+            ], axis=-1),
+            0.0,
+            1.0,
+        )
+        sepia_rec, _ = fit_clk_recipe(sepia_fn, name="SepiaBW", train_grid=11, eval_grid=11, st_base=True)
+        sepia_rec.flags |= FLAG_MONOCHROME
+        sepia_dcp, _ = clk_to_dcp_profile(sepia_rec, look_dims=(18, 8, 12), tone_knots=33, eval_grid=11)
+        oog_pro = np.array([[0.05, 0.05, 0.85], [0.05, 0.85, 0.05], [0.05, 0.75, 0.75]], dtype=np.float64)
+        sepia_oog_out = sepia_dcp.eval_prophoto_look(oog_pro, illum_idx=2)
+        # No out-of-gamut blue/green/cyan chroma may leak: R >= G >= B (warm sepia) or near-neutral, never B > R!
+        assert np.all(sepia_oog_out[:, 0] >= sepia_oog_out[:, 2] - 0.02), f"Sepia wide-gamut blue/cyan chroma leaked: {sepia_oog_out}"
+        _, oog_sat, _ = rgb_to_hsv_dng(np.clip(sepia_oog_out, 0.0, 1.0))
+        assert float(np.max(oog_sat)) < 0.35, f"Sepia wide-gamut saturation leaked: {oog_sat}"
 
 
 def main() -> int:
