@@ -39,9 +39,16 @@ def verify(ap, base):
     for va, size in ((0x594df48,192),(0x4007870,384)):
         rom(va,size)
     state, stack, stop, req = base+0x8f60000, 0x70008000, base+0x9100000, base+0x9101000
+    fake_mpr = base + 0x20000000
     for p,n in ((state,4096),(stack-8192,16384),(stop,8192),
-                (base+0x7fe2000,4096),(base+0x7fe9000,0x3000),(base+0x8002000,8192),(base+0x5a58000,4096)):
+                (base+0x7fe2000,4096),(base+0x7fe9000,0x3000),(base+0x8002000,8192),(base+0x5a58000,4096),
+                (fake_mpr,4096),(fake_mpr+0xD2000,4096),(fake_mpr+0x45E000,4096)):
         put(p, bytes(n))
+    put(fake_mpr + 0x78, struct.pack('<II', 1, 2))
+    put(fake_mpr + 0x88, struct.pack('<Q', 0x2FA448))
+    put(fake_mpr + 0xA0, struct.pack('<Q', 0x164A48))
+    put(fake_mpr + 0xD2B7C, struct.pack('<I', 0x94085CCF))
+    put(base + 0x5A58C30, struct.pack('<Q', fake_mpr + 0xF2EA0))
     regs = [getattr(r,f'UC_ARM64_REG_X{i}') for i in range(31)]
     def word(va, v): put(base+va, struct.pack('<I',v))
     def read(p,n=4): return bytes(cpu.mem_read(p,n))
@@ -54,10 +61,12 @@ def verify(ap, base):
              0x1c8378c:'restrict_hs',0x1c8371c:'restrict_hd',0x1c836ac:'restrict_sihd',
              0x26d43fc:'request',0x264e0b4:'rate_request',0x1ccb6bc:'stage_hs',
              0x1ccb5b4:'stage_hd',0x1ccb4ac:'stage_sihd',0x24ef9bc:'enqueue_fmt',
-             0x24f1014:'enqueue_apsc',0x1716310:'dlopen',0x17166a0:'dlsym',
+             0x24f1014:'enqueue_apsc',0x256c714:'notify_prop',0x1716310:'dlopen',0x17166a0:'dlsym',
              0x1715170:'open',0x17173f0:'close',0x1718f00:'loader_init'}
     stubs[0x1731f40] = 'factory'
-    for va in (*stubs,*table_stubs): put(base+va,bytes(4))
+    stubs[syms['ext_ensure_av_cam_35k']] = 'av_cam_ready'
+    for va in (*stubs,*table_stubs):
+        if va != syms['ext_ensure_av_cam_35k']: put(base+va,bytes(4))
     def hook(u,pc,size,data):
         va=pc-base
         if va not in stubs and va not in table_stubs: return
@@ -68,6 +77,7 @@ def verify(ap, base):
         else:
             name=stubs[va]; calls.append(name)
             if name=='factory': result=0x12345678
+            elif name=='av_cam_ready': result=1
             elif name=='format': result=cfg['format']
             elif name in ('hs','hd','sihd'): result=cfg['rate']
             elif name.startswith('restrict_'): result=cfg['blocked']
@@ -152,23 +162,24 @@ def verify(ap, base):
         assert struct.unpack_from('<I',row,12)[0]==(0x02002a75 if n in (3,5) else 0x020024d5)
         assert struct.unpack_from('<I',row,32)[0]==(0x02003a7f if n in (3,5) else 0x02003a78)
         assert struct.unpack_from('<I',row,52)[0]==n
-        exp_restr = 4232 if n >= 6 else (4232 + n - 4 if n >= 4 else 106 if n == 3 else 4231)
+        exp_restr = 106 if n in (3, 5) else (4232 if n == 7 else 4231)
         assert struct.unpack_from('<H',row,116)[0]==exp_restr
     cases=0
     for sel,fmt,rate_va in ((4,6,0x7feaf48),(5,8,0x7feaf98)):
         for pal,blocked,reject,reject_rate in ((0,0,False,False),(1,1,False,False),
                 (1,0,True,False),(1,0,False,True),(1,0,False,False)):
             word(0x8003548,pal); word(0x7feaed0,7); word(rate_va,4)
-            put(state+8,bytes(8))
+            put(state+8,bytes(8)); put(fake_mpr+0x45EE80,bytes(16))
             cfg.update(format=7,rate=4,blocked=blocked,reject=reject,reject_rate=reject_rate,target_sel=sel,old_sel=0)
             run('ext_confirm',5593+sel)
-            ok=pal and not(blocked or reject or reject_rate)
+            ok=not(blocked or reject or reject_rate)
             assert selected()==((sel,sel) if ok else (0,0)),(sel,cfg,selected())
             if ok:
-                assert cfg['format']==fmt and cfg['rate']==1
+                assert cfg['format']==fmt and cfg['rate']==pal
                 assert ('stage_hd' if sel==5 else 'stage_hs') in calls
                 assert 'enqueue_fmt' in calls and 'enqueue_apsc' in calls
-            elif not pal or blocked: assert 'request' not in calls
+                assert struct.unpack('<I', read(fake_mpr + 0x45EE88, 4))[0] == (0 if pal else 1)
+            elif blocked: assert 'request' not in calls
             cases+=1
         # Direct-target extended-to-extended switch (5.8K>HD <-> 5.8K>4K & same-fmt 4->1):
         # ext_request MUST see target_sel (never 0) and emit zero redundant 0x71/0xF3 resync.
@@ -189,12 +200,12 @@ def verify(ap, base):
         assert 'enqueue_apsc' in calls and calls.index('enqueue_apsc') < calls.index('request'), calls
         assert 'enqueue_fmt' not in calls, calls
         cases+=2
-        for pal,rate in ((1,1),(0,1),(1,0),(1,4)):
+        for pal,rate in ((1,1),(0,0),(0,1),(1,0),(1,4)):
             word(0x8003548,pal); word(0x7feaed0,fmt); word(rate_va,rate)
             put(state+8,struct.pack('<2I',sel,sel)); put(req,bytes([0xa5])*32)
             run('ext_prepare_format_input',req)
             expected=struct.pack('<8I',0xa5a5a5a5,4,2,18,1,0,0x4c4c4655,0)
-            assert read(req,32)==(expected if pal and rate==1 else bytes([0xa5])*32)
+            assert read(req,32)==(expected if rate==pal else bytes([0xa5])*32)
             cases+=1
         # Photo dial (still_movie_switch=0) and Direct Rec (direct_rec=0) MUST disable 5.8K
         for sw_v,dr_v in ((0,1),(0,0),(1,0)):
@@ -254,10 +265,10 @@ def verify(ap, base):
         (0x0200fffc,'3.5K>HD\nFF'),
         (0x0200fffd,'5.8K>4K\n1.2x'),
         (0x0200fffe,'5.8K>HD\n1.2x'),
-        (0x0200fff7,'XAVC HS 4K 3:2 S35'),
-        (0x0200fff8,'XAVC HS 3.2K 100p'),
+        (0x0200fff7,'XAVC HS 4K 3:2 1.39x'),
+        (0x0200fff8,'XAVC HS 3.2K 1.1x'),
         (0x0200ffff,'5K>4K\nS35 3:2'),
-        (0x02010000,'3.2K 100p\n1.1x'),
+        (0x02010000,'3.2K\n1.1x'),
     ):
         cpu.reg_write(r.UC_ARM64_REG_X1,sid); cpu.reg_write(r.UC_ARM64_REG_SP,stack)
         cpu.emu_start(base+syms['ext_set_string'],base+0x1714da0,count=3000)

@@ -78,6 +78,7 @@ static int                g_ssd_host_active      = 0;
 static int                g_ssd_last_port_rc     = 0;
 static int                g_ssd_last_start_rc    = 0;
 static int                g_ssd_last_stop_rc     = 0;
+static int                g_ssd_uasp_kmod_rc     = -ENOENT;
 static uint32_t           g_ssd_host_reheals     = 0U;
 static uint32_t           g_ssd_suspend_cnt      = 0U;
 static uint64_t           g_ssd_rearm_mono_ms    = 0ULL;
@@ -419,6 +420,129 @@ static int ssd_dwc3_set_power(const char *mode) {
     return ssd_write_text_file("/sys/devices/platform/soc/f1080000.usbs/f10c0000.usb/power/control", mode);
 }
 
+/* ---------- Automatic In-Process UASP .ko Loader (zero /usr modification) ---------- */
+#if defined(__linux__) && defined(SYS_init_module) && defined(SYS_delete_module)
+static int ssd_kmod_is_loaded(const char *mod_name) {
+    int fd = open("/proc/modules", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char buf[16384];
+    size_t total = 0U;
+    while (total + 1U < sizeof(buf)) {
+        ssize_t n = read(fd, buf + total, sizeof(buf) - 1U - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    size_t nlen = strlen(mod_name);
+    const char *p = buf;
+    while (*p) {
+        if (strncmp(p, mod_name, nlen) == 0 && p[nlen] == ' ') return 1;
+        const char *nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+static int ssd_insmod_file(const char *ko_path, const char *params) {
+    int fd = open(ko_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    off_t end_off = lseek(fd, 0, SEEK_END);
+    if (end_off <= 0 || end_off > (off_t)(2 * 1024 * 1024) || lseek(fd, 0, SEEK_SET) != 0) {
+        int e = (end_off < 0) ? -errno : -EINVAL;
+        close(fd);
+        return e ? e : -EINVAL;
+    }
+    size_t sz = (size_t)end_off;
+    unsigned char *buf = (unsigned char *)malloc(sz);
+    if (!buf) {
+        close(fd);
+        return -ENOMEM;
+    }
+    size_t done = 0U;
+    while (done < sz) {
+        ssize_t r = read(fd, buf + done, sz - done);
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            free(buf);
+            close(fd);
+            return -EIO;
+        }
+        done += (size_t)r;
+    }
+    close(fd);
+    long rc = syscall(SYS_init_module, buf, (unsigned long)sz, params ? params : "");
+    int err = (rc == 0) ? 0 : -errno;
+    free(buf);
+    return err;
+}
+
+static int ssd_ensure_uasp_kmods(void) {
+    if (g_ssd_mock_root) return 0;
+    if (ssd_kmod_is_loaded("uas")) {
+        g_ssd_uasp_kmod_rc = 0;
+        return 0;
+    }
+    static const char *const k_pairs[3][2] = {
+        { "/log/uas.ko",      "/log/usb-storage.ko"      },
+        { "/log/kmod/uas.ko", "/log/kmod/usb-storage.ko" },
+        { "/usr/kmod/uas.ko", "/usr/kmod/usb-storage.ko" },
+    };
+    const char *uas_path = NULL;
+    const char *us_path  = NULL;
+    for (int i = 0; i < 3; ++i) {
+        if (access(k_pairs[i][0], R_OK) == 0 && access(k_pairs[i][1], R_OK) == 0) {
+            uas_path = k_pairs[i][0];
+            us_path  = k_pairs[i][1];
+            break;
+        }
+    }
+    if (!uas_path || !us_path) {
+        g_ssd_uasp_kmod_rc = -ENOENT;
+        return -ENOENT;
+    }
+
+    if (!ssd_kmod_is_loaded("scsi_mod")) (void)ssd_insmod_file("/usr/kmod/scsi_mod.ko", "");
+    if (!ssd_kmod_is_loaded("sd_mod"))   (void)ssd_insmod_file("/usr/kmod/sd_mod.ko", "");
+
+    int using_usr_builtin = (strcmp(us_path, "/usr/kmod/usb-storage.ko") == 0);
+    int us_loaded = ssd_kmod_is_loaded("usb_storage");
+    /* When bundled directly into /usr/kmod/, Sony's boot loader already loaded the
+     * UASP-enabled /usr/kmod/usb-storage.ko — skip rmmod to stay race-free even if a disk is attached. */
+    if (!using_usr_builtin || !us_loaded) {
+        if (us_loaded) {
+            if (syscall(SYS_delete_module, "usb_storage", O_NONBLOCK) != 0) {
+                g_ssd_uasp_kmod_rc = -errno;
+                return g_ssd_uasp_kmod_rc;
+            }
+        }
+        int rc = ssd_insmod_file(us_path, "");
+        if (rc != 0 && rc != -EEXIST) {
+            /* Fail-safe: restore stock usb-storage.ko so BOT always remains operational. */
+            if (!using_usr_builtin) (void)ssd_insmod_file("/usr/kmod/usb-storage.ko", "");
+            g_ssd_uasp_kmod_rc = rc;
+            return rc;
+        }
+    }
+
+    int rc = ssd_insmod_file(uas_path, "");
+    if (rc == -EEXIST) {
+        rc = 0;
+    } else if (rc != 0 && !using_usr_builtin) {
+        /* Fail-safe: unload CONFIG_USB_UAS=m override usb-storage.ko and restore stock
+         * /usr/kmod/usb-storage.ko so BOT fallback stays functional if uas.ko failed to load. */
+        (void)syscall(SYS_delete_module, "usb_storage", O_NONBLOCK);
+        (void)ssd_insmod_file("/usr/kmod/usb-storage.ko", "");
+    }
+    g_ssd_uasp_kmod_rc = rc;
+    return rc;
+}
+#else
+static int ssd_ensure_uasp_kmods(void) { return 0; }
+#endif
+
 static int ssd_portmon_select_cc(uint8_t cc_lane) {
     if (cc_lane == 1U) return ssd_write_text_file("/proc/udm/usb_portMonitor", "3\n");
     if (cc_lane == 2U) return ssd_write_text_file("/proc/udm/usb_portMonitor", "4\n");
@@ -560,9 +684,18 @@ static void ssd_sanitize_token(char *s) {
     s[w] = '\0';
 }
 
-static int ssd_find_usb_info(const char *disk_name, char *out_product, size_t out_prod_sz) {
+static int ssd_path_ends_with_driver(const char *path, const char *drv_name) {
+    if (!path || !drv_name) return 0;
+    const char *base = strrchr(path, '/');
+    base = base ? (base + 1) : path;
+    return (strcmp(base, drv_name) == 0) ? 1 : 0;
+}
+
+static int ssd_find_usb_info(const char *disk_name, char *out_product, size_t out_prod_sz, int *out_is_uasp) {
     if (out_product && out_prod_sz > 0U) out_product[0] = '\0';
+    if (out_is_uasp) *out_is_uasp = 0;
     int found_speed = 0;
+    int found_drv   = 0;
 
     /* 1. Prefer exact parent sysfs device walk on real kernel */
     if (!g_ssd_mock_root) {
@@ -570,26 +703,54 @@ static int ssd_find_usb_info(const char *disk_name, char *out_product, size_t ou
         snprintf(dev_link, sizeof(dev_link), "/sys/block/%s/device", disk_name);
         if (realpath(dev_link, resolved)) {
             for (int depth = 0; depth < 8; ++depth) {
-                if (strlen(resolved) + 10U < sizeof(resolved)) {
+                if (strlen(resolved) + 16U < sizeof(resolved)) {
                     char path_buf[PATH_MAX];
+                    if (!found_drv && out_is_uasp) {
+                        snprintf(path_buf, sizeof(path_buf), "%s/driver", resolved);
+                        char drv_target[256];
+                        ssize_t rlen = readlink(path_buf, drv_target, sizeof(drv_target) - 1U);
+                        if (rlen > 0) {
+                            drv_target[rlen] = '\0';
+                            if (ssd_path_ends_with_driver(drv_target, "uas")) {
+                                *out_is_uasp = 1;
+                                found_drv = 1;
+                            } else if (ssd_path_ends_with_driver(drv_target, "usb-storage")) {
+                                *out_is_uasp = 0;
+                                found_drv = 1;
+                            }
+                        }
+                    }
                     if (found_speed == 0) {
                         snprintf(path_buf, sizeof(path_buf), "%s/speed", resolved);
                         char sbuf[32];
                         if (ssd_read_sysfs_str(path_buf, sbuf, sizeof(sbuf)) == 0) {
                             int spd = (int)parse_u64(sbuf, 10);
-                            if (spd > 0) found_speed = spd;
+                            if (spd > 0) {
+                                found_speed = spd;
+                                /* Disable USB runtime autosuspend on this SSD device */
+                                snprintf(path_buf, sizeof(path_buf), "%s/power/control", resolved);
+                                (void)ssd_write_text_file(path_buf, "on\n");
+                            }
                         }
                     }
                     if (out_product && out_product[0] == '\0') {
                         snprintf(path_buf, sizeof(path_buf), "%s/product", resolved);
                         (void)ssd_read_sysfs_str(path_buf, out_product, out_prod_sz);
                     }
-                    if (found_speed > 0 && (!out_product || out_product[0] != '\0')) break;
+                    if (found_speed > 0 && (!out_is_uasp || found_drv) &&
+                        (!out_product || out_product[0] != '\0')) break;
                 }
                 char *slash = strrchr(resolved, '/');
                 if (!slash || slash == resolved) break;
                 *slash = '\0';
             }
+        }
+    } else if (out_is_uasp) {
+        char dpath[96], dbuf[128];
+        snprintf(dpath, sizeof(dpath), "/sys/block/%s/device/driver", disk_name);
+        if (ssd_read_sysfs_str(dpath, dbuf, sizeof(dbuf)) == 0 &&
+            ssd_path_ends_with_driver(dbuf, "uas")) {
+            *out_is_uasp = 1;
         }
     }
 
@@ -691,6 +852,7 @@ static void ssd_reset_status_locked(void) {
     g_ssd_status.host_stop_rc   = g_ssd_last_stop_rc;
     g_ssd_status.host_reheals   = g_ssd_host_reheals;
     g_ssd_status.host_suspends  = g_ssd_suspend_cnt;
+    g_ssd_status.uasp_kmod_rc   = g_ssd_uasp_kmod_rc;
     g_ssd_status.media_is_sd    = -1;
     g_ssd_status.speed_mbs      = -1.0;
     g_ssd_status.bench_failed   = 0;
@@ -814,12 +976,20 @@ static int ssd_scan_devices_locked(void) {
     }
 
     char vendor[32], model[48], product[64], full_token[80];
-    char vpath[64], mpath[64];
+    char vpath[64], mpath[64], qdpath[80], topath[80];
     snprintf(vpath, sizeof(vpath), "/sys/block/%s/device/vendor", found_disk);
     snprintf(mpath, sizeof(mpath), "/sys/block/%s/device/model", found_disk);
+    snprintf(qdpath, sizeof(qdpath), "/sys/block/%s/device/queue_depth", found_disk);
+    snprintf(topath, sizeof(topath), "/sys/block/%s/device/timeout", found_disk);
     (void)ssd_read_sysfs_str(vpath, vendor, sizeof(vendor));
     (void)ssd_read_sysfs_str(mpath, model, sizeof(model));
-    int usb_mbps = ssd_find_usb_info(found_disk, product, sizeof(product));
+    int is_uasp = 0;
+    int usb_mbps = ssd_find_usb_info(found_disk, product, sizeof(product), &is_uasp);
+    uint32_t qdepth = (uint32_t)ssd_read_sysfs_u64(qdpath);
+    if (is_uasp) {
+        /* Shorten default 30 s SCSI timeout to 10 s on UASP so hot-unplug / bridge stall recovers promptly. */
+        (void)ssd_write_text_file(topath, "10\n");
+    }
 
     ssd_format_short_name(vendor, model, product, g_ssd_status.display_name, sizeof(g_ssd_status.display_name));
     snprintf(full_token, sizeof(full_token), "%s", g_ssd_status.display_name);
@@ -834,6 +1004,8 @@ static int ssd_scan_devices_locked(void) {
     g_ssd_status.disk_size_bytes   = found_sectors * 512ULL;
     g_ssd_status.max_sectors_kb    = cur_sec_kb;
     g_ssd_status.max_hw_sectors_kb = hw_sec_kb;
+    g_ssd_status.is_uasp           = is_uasp;
+    g_ssd_status.queue_depth       = qdepth;
     strcpy(g_ssd_status.media_label, "SSD");
     snprintf(g_ssd_status.disk_node, sizeof(g_ssd_status.disk_node), "/dev/%s", found_disk);
     snprintf(g_ssd_status.model, sizeof(g_ssd_status.model), "%.47s", full_token);
@@ -931,6 +1103,7 @@ static int ssd_apply_enable_locked(int on, int persist) {
         return 0;
     }
 
+    (void)ssd_ensure_uasp_kmods();
     int rc = ssd_buspwr_set_role(USB_BUSPWR_ROLE_DRP_HOST);
     g_ssd_last_port_rc = rc;
     g_ssd_cc_lane = 0U;
@@ -1009,6 +1182,7 @@ static int ssd_bringup_for_cc_locked(uint8_t cc_lane) {
         ssd_reset_status_locked();
         return -ECANCELED;
     }
+    (void)ssd_ensure_uasp_kmods();
     int drd_rc = ssd_fusb_set_drd(1);
     g_ssd_host_active = 1;
     g_ssd_last_start_rc = drd_rc;
@@ -1061,6 +1235,7 @@ static int ssd_bringup_for_cc_locked(uint8_t cc_lane) {
 }
 
 static void ssd_resume_from_suspend_locked(void) {
+    (void)ssd_ensure_uasp_kmods();
     int rc = ssd_buspwr_set_role(USB_BUSPWR_ROLE_DRP_HOST);
     g_ssd_last_port_rc = rc;
     g_ssd_cc_lane = 0U;
@@ -1204,7 +1379,8 @@ static void store_on_suspend(void) {
         if (!g_ssd_mock_root && g_ssd_state == SSD_ST_READY) {
             sync();
         }
-        ssd_teardown_xhci(250U);
+        /* Give UASP uas_disconnect() (free_streams + scsi_remove_host) extra settle margin before SINK. */
+        ssd_teardown_xhci((g_ssd_status_init && g_ssd_status.is_uasp) ? 500U : 250U);
         g_ssd_last_port_rc = ssd_buspwr_set_role(USB_BUSPWR_ROLE_SINK);
         g_ssd_cc_lane = 0U;
         g_ssd_rearm_mono_ms = 0ULL;
@@ -1240,7 +1416,8 @@ static void store_init_state(void) {
         return;
     }
 
-    /* Cold boot: arm Beets DRP/Host + 5 s settle re-arm */
+    /* Cold boot: load UASP kmods (if staged under /log) + arm Beets DRP/Host + 5 s settle re-arm */
+    (void)ssd_ensure_uasp_kmods();
     g_ssd_host_active = 0;
     g_ssd_last_port_rc = ssd_buspwr_set_role(USB_BUSPWR_ROLE_DRP_HOST);
     if (g_ssd_last_port_rc < 0) {
@@ -1307,11 +1484,11 @@ static int ssd_handle_host_cmd(const char *arg) {
 
     write_status(
         "state=%s op=ssd_host ssd_enabled=%d ssd_state=%s cc=%u host_active=%d rc=%d port_rc=%d start_rc=%d stop_rc=%d"
-        " ssd_ready=%d disk=%s part=%s fs=%s usb_mbps=%d model=%s disk_gb=%.1f part_gb=%.1f exfat_ckb=%u speed_mbs=%.1f\n",
+        " ssd_ready=%d disk=%s part=%s fs=%s usb_mbps=%d uasp=%d qd=%u model=%s disk_gb=%.1f part_gb=%.1f exfat_ckb=%u speed_mbs=%.1f\n",
         (rc == 0) ? "OK" : "ERROR", snap.ssd_enabled, ssd_state_name(snap.ssd_state), (unsigned)snap.cc_lane,
         snap.host_active, rc, snap.host_port_rc, snap.host_start_rc, snap.host_stop_rc,
         snap.ready, snap.disk_node, snap.dev_node, snap.fs_type,
-        snap.usb_speed_mbps, snap.model,
+        snap.usb_speed_mbps, snap.is_uasp, snap.queue_depth, snap.model,
         (double)snap.disk_size_bytes / 1e9, (double)snap.part_size_bytes / 1e9,
         snap.exfat_cluster_kb, snap.speed_mbs);
     return rc;
@@ -1332,6 +1509,7 @@ static void store_get_status_ex(raw_store_status_t *out, int force_scan) {
     g_ssd_status.host_stop_rc  = g_ssd_last_stop_rc;
     g_ssd_status.host_reheals  = g_ssd_host_reheals;
     g_ssd_status.host_suspends = g_ssd_suspend_cnt;
+    g_ssd_status.uasp_kmod_rc  = g_ssd_uasp_kmod_rc;
     *out = g_ssd_status;
     pthread_mutex_unlock(&g_ssd_mu);
 }
@@ -1348,7 +1526,7 @@ static void store_get_status(raw_store_status_t *out) {
 #define SSD_MAX_USB31_MBS 950.0
 #define SSD_MAX_USB30_MBS 350.0
 #define SSD_MAX_USB20_MBS  35.0
-#define SSD_BENCH_MARGIN   0.92
+#define SSD_BENCH_MARGIN   0.98
 
 static void store_compute_menu_gates(double need6_mbs, double need16_mbs,
                                      uint32_t raw6_bytes, uint32_t raw16_bytes, uint32_t cap_limit,
@@ -1452,7 +1630,10 @@ static void store_exit_rec(char drive, int mrec, int pg) {
 
 typedef exfat_io_plan_t store_io_plan_t;
 
-static int store_async_write_supported(void) { return 0; }
+static int store_async_write_supported(void) {
+    return (g_ssd_status_init && g_ssd_status.ready &&
+            g_ssd_status.is_uasp && g_ssd_status.queue_depth >= 4U) ? 1 : 0;
+}
 
 static int store_plan_direct_write(uint64_t fd, uint32_t len, store_io_plan_t *plan) {
     return exfat_plan_aligned_write(&g_ssd_exfat, fd, len, plan);
@@ -1464,6 +1645,22 @@ static int store_exec_direct_plan(const store_io_plan_t *plan, const void *buf) 
 
 static int store_truncate_file(uint64_t fd, uint64_t new_size) {
     return exfat_truncate(&g_ssd_exfat, fd, new_size);
+}
+
+static void store_mark_io_aborted(void) {
+    exfat_mark_io_aborted(&g_ssd_exfat);
+}
+
+typedef struct {
+    exfat_io_plan_t plan;
+    const void     *buf;
+    int             rc;
+} ssd_bench_qd2_job_t;
+
+static void *ssd_bench_qd2_exec_fn(void *arg) {
+    ssd_bench_qd2_job_t *j = (ssd_bench_qd2_job_t *)arg;
+    j->rc = exfat_exec_io_plan(&g_ssd_exfat, &j->plan, j->buf);
+    return NULL;
 }
 
 /* Benchmark USB SSD (exFAT 4/8/16 MiB sequential O_DIRECT write; fallback RO direct for CLI). */
@@ -1583,8 +1780,9 @@ static void store_handle_bench(const char *drive_req, int mb) {
         (void)exfat_remove(&g_ssd_exfat, bpath);
         if (crc != 0) ++errs;
 
-        /* 8 MiB sequential pass matching actual WRITER_MIN_IO_CHUNK */
+        /* 8 MiB sequential pass matching actual WRITER_MIN_IO_CHUNK (plus QD=2 pipelined pass on UASP) */
         double w8m_mbs = 0.0;
+        double w8m_qd2_mbs = 0.0;
         if (errs == 0 && !g_power_off_active && !g_core_shutdown) {
             const uint32_t chunk8 = 2U * ALIGNED_IO_CHUNK;
             unsigned char *buf8 = (unsigned char *)alloc_aligned_4k(chunk8);
@@ -1610,6 +1808,73 @@ static void store_handle_bench(const char *drive_req, int mb) {
                         w8m_mbs = ((double)n8 * (double)chunk8) / ((t8_1 - t8_0) * 1e6);
                     }
                 }
+
+                /* On UASP (queue_depth >= 4), benchmark the exact QD=2 pipelined write path used during REC. */
+                if (e8 == 0 && st.is_uasp && st.queue_depth >= 4U &&
+                    !g_power_off_active && !g_core_shutdown) {
+                    unsigned char *buf8_b = (unsigned char *)alloc_aligned_4k(chunk8);
+                    if (buf8_b) {
+                        memcpy(buf8_b, buf8, chunk8);
+                        uint64_t bfdq = 0ULL;
+                        const char *bpathq = "/A7IV_RAW/_BENCHQ.BIN";
+                        int eq = 0;
+                        if (exfat_open(&g_ssd_exfat, bpathq, &bfdq, 6, ssd_current_dos_ts()) == 0) {
+                            uint32_t nq = (uint32_t)((mb + 7) / 8);
+                            if (nq < 8U) nq = 8U;
+                            if (nq > 32U) nq = 32U;
+                            /* 1x 8 MiB warmup */
+                            if (exfat_write(&g_ssd_exfat, bfdq, buf8, chunk8) != (int)chunk8) eq = 1;
+                            if (eq == 0) {
+                                pthread_t qtid[2];
+                                ssd_bench_qd2_job_t qjob[2];
+                                int qact[2] = { 0, 0 };
+                                const unsigned char *qbufs[2] = { buf8, buf8_b };
+                                uint32_t done_q = 0U;
+                                double tq_0 = now_sec();
+                                for (uint32_t i = 0U; eq == 0 && !g_power_off_active && !g_core_shutdown && i < nq; ++i) {
+                                    uint32_t s = i & 1U;
+                                    if (qact[s]) {
+                                        pthread_join(qtid[s], NULL);
+                                        qact[s] = 0;
+                                        if (qjob[s].rc != 0) { eq = 1; break; }
+                                        ++done_q;
+                                    }
+                                    memset(&qjob[s], 0, sizeof(qjob[s]));
+                                    qjob[s].buf = qbufs[s];
+                                    if (exfat_plan_aligned_write(&g_ssd_exfat, bfdq, chunk8, &qjob[s].plan) != 0) {
+                                        eq = 1;
+                                        break;
+                                    }
+                                    if (pthread_create(&qtid[s], NULL, ssd_bench_qd2_exec_fn, &qjob[s]) != 0) {
+                                        if (exfat_exec_io_plan(&g_ssd_exfat, &qjob[s].plan, qjob[s].buf) != 0) eq = 1;
+                                        else ++done_q;
+                                    } else {
+                                        qact[s] = 1;
+                                    }
+                                }
+                                for (int s = 0; s < 2; ++s) {
+                                    if (qact[s]) {
+                                        pthread_join(qtid[s], NULL);
+                                        qact[s] = 0;
+                                        if (qjob[s].rc != 0) eq = 1;
+                                        else ++done_q;
+                                    }
+                                }
+                                if (g_power_off_active || g_core_shutdown) eq = 1;
+                                double tq_1 = now_sec();
+                                if (exfat_close(&g_ssd_exfat, bfdq) != 0) eq = 1;
+                                (void)exfat_remove(&g_ssd_exfat, bpathq);
+                                if (eq == 0 && done_q == nq && tq_1 > tq_0) {
+                                    w8m_qd2_mbs = ((double)nq * (double)chunk8) / ((tq_1 - tq_0) * 1e6);
+                                }
+                            } else {
+                                (void)exfat_close(&g_ssd_exfat, bfdq);
+                                (void)exfat_remove(&g_ssd_exfat, bpathq);
+                            }
+                        }
+                        free(buf8_b);
+                    }
+                }
                 free(buf8);
             }
         }
@@ -1627,6 +1892,7 @@ static void store_handle_bench(const char *drive_req, int mb) {
         double mbs = (errs == 0 && eff_sec > 0.0) ? ((double)eff_bytes / (eff_sec * 1e6)) : 0.0;
         double avg_ms = (errs == 0 && nchunks > 0U) ? ((sum_sec * 1000.0) / (double)nchunks) : 0.0;
         best_mbs = (w8m_mbs > mbs) ? w8m_mbs : mbs;
+        if (w8m_qd2_mbs > best_mbs) best_mbs = w8m_qd2_mbs;
         bench_ok = (errs == 0 && best_mbs > 0.0) ? 1 : 0;
 
         pthread_mutex_lock(&g_ssd_mu);
@@ -1646,14 +1912,14 @@ static void store_handle_bench(const char *drive_req, int mb) {
         rawrec_kick_ui();
 
         write_status(
-            "state=%s op=bench backend=ssd mode=exfat_write_direct dev=%s part=%s fs=%s usb_mbps=%d model=%s"
+            "state=%s op=bench backend=ssd mode=exfat_write_direct dev=%s part=%s fs=%s usb_mbps=%d uasp=%d qd=%u model=%s"
             " direct=%d max_sec_kb=%u/%u free_mb=%" PRIu64 " chunk_bytes=%u target_mb=%d"
-            " write_mbs=%.2f w8m_mbs=%.2f avg_4m_ms=%.2f max_4m_ms=%.2f"
+            " write_mbs=%.2f w8m_mbs=%.2f w8m_qd2_mbs=%.2f avg_4m_ms=%.2f max_4m_ms=%.2f"
             " close_ms=%.1f errs=%d exfat_ckb=%u exfat_clusters=%u\n",
             bench_ok ? "DONE" : "ERROR",
-            st.disk_node, st.dev_node, st.fs_type, st.usb_speed_mbps, st.model,
+            st.disk_node, st.dev_node, st.fs_type, st.usb_speed_mbps, st.is_uasp, st.queue_depth, st.model,
             used_direct, st.max_sectors_kb, st.max_hw_sectors_kb,
-            free_mb, ALIGNED_IO_CHUNK, mb, mbs, w8m_mbs, avg_ms, max_ms,
+            free_mb, ALIGNED_IO_CHUNK, mb, mbs, w8m_mbs, w8m_qd2_mbs, avg_ms, max_ms,
             (tc1 - tc0) * 1000.0, errs, st.exfat_cluster_kb, st.exfat_clusters);
         return;
     }

@@ -7,6 +7,9 @@ feature set onto the read-only official 6.02 CPAPP-B.BIN baseline:
   - Independent 5.8K 1.2x PAL50 frontend (0x0882, tags 0xA9/0xAA)
   - Native VFX MLUT Custom LUT engine
   - 4-byte third-party lens filter bypass (cp_Mount_IsModelIdFiltered @ 0x997618)
+  - Pure electronic shutter (Silent Mode) Phase 2 dynamic unlock (@ 0x2CC412):
+      14-bit still 1/12800 s (1/3 EV) / 1/12000 s (1/2 EV),
+      12-bit still 1/25600 s (1/3 EV) / 1/16000 s (1/2 EV)
 
 Optional debug switches (--event-trace, --abi, --build-id) are preserved.
 """
@@ -78,6 +81,12 @@ HS58K_SITES = (
     ('k58_main_descriptor_bridge', 0x255988, '016845f22002'),
     ('k58_log_index_bridge', 0x89B9EA, '4cf2b061c0f20411'),
     ('k58_lmb_100p_bridge', 0x476066, '8cf80110'),
+    ('k58_clamp_divisor_freq_bridge', 0xA1E6E2, '136819b1'),
+    ('k58_ec_ae_23d_bridge', 0x2E0F86, '89f83d02'),
+    ('k58_ec_vd_23d_bridge', 0x7A655E, '8bf83d02'),
+    ('k58_ec_ae_floor_bridge', 0x2E1E4A, '99f83812'),
+    ('k58_ec_fps_238_bridge', 0x7B123E, '40f65e10'),
+    ('k58_prepared_freq_bridge', 0x431324, 'caf84804'),
 )
 PROFILES_SITES = (
     ("k60_profile_prepared_wh", 0x431890, True, "d0f88000"),
@@ -213,6 +222,10 @@ CLK_SITES = (
     ('k60_clk_devlut_bridge',        0x06A0742, True,  '82f737f5'),
 )
 
+ESHUTTER_SITES = (
+    ('k60_eshutter_max_tv_bridge',   0x02CC412, True,  'b4f8b840'),
+)
+
 TRACE_SITES = (
     ('k60_cp_trace_selected', 0xA86D32, True, 0xA89C23),
     ('k60_cp_trace_final',    0xA86D7A, True, 0xA89B93),
@@ -256,6 +269,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         'hs58k/cp_hs58k_catalog.c', 'hs58k/cp_hs58k_hooks.S',
         'vfx_mlut/cp_vfx_mlut.c', 'vfx_mlut/cp_vfx_mlut_hooks.S',
         'clk/cp_clk.c', 'clk/cp_clk_hooks.S',
+        'eshutter/cp_eshutter_hooks.S',
     ]
 
     source_paths = [HERE / name for name in sources]
@@ -321,6 +335,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         *(s[0] for s in CACHE_KEY_SITES),
         *(s[0] for s in MLUT_SITES),
         *(s[0] for s in CLK_SITES),
+        *(s[0] for s in ESHUTTER_SITES),
         *(s[0] for s in (RAW_FMT_SITES if raw_fmt else ())),
     ]
     stream_code_limit = STREAM_RESERVED_TAIL_VA - STREAM
@@ -335,7 +350,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         '    *(.text.preflight_bridges) *(.text.stream_bridges) *(.text.terminal_hooks)\n'
         '    *(.text.sensor*) *(.text.stream_hooks) *(.text.stage2_stack)\n'
         '    *(.text.k58_hooks)\n'
-        f'    *(.text.rc_prepare) *(.text.pfr_dmm) *(.text.subout2_gate) *(.text.mode_preflight) *(.text.vfx_mlut_bridges) *(.text.clk_bridges) {trace_sec}\n'
+        f'    *(.text.rc_prepare) *(.text.pfr_dmm) *(.text.subout2_gate) *(.text.mode_preflight) *(.text.vfx_mlut_bridges) *(.text.clk_bridges) *(.text.eshutter_bridges) {trace_sec}\n'
         '    *(.text.vd_reference)\n'
         '  }\n'
         f'  .ext_code {EXT_CODE:#x} : {{ *(.text*) *(.rodata*) }}\n'
@@ -417,7 +432,7 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         assert raw[va - BASE:va - BASE + 4] == before, (name, hex(va))
         edits.append((va, thumb_branch(va, symbols[name], is_bl)))
 
-    hex_sites = CORE_HEX_SITES + PROFILES_SITES + MLUT_SITES + CLK_SITES + (RAW_FMT_SITES if raw_fmt else ())
+    hex_sites = CORE_HEX_SITES + PROFILES_SITES + MLUT_SITES + CLK_SITES + ESHUTTER_SITES + (RAW_FMT_SITES if raw_fmt else ())
     for name, va, is_bl, old_hex in hex_sites:
         before = bytes.fromhex(old_hex)
         if len(before) != 4:
@@ -546,6 +561,18 @@ def build_cp(out_dir: Path, abi: int = DEFAULT_ABI,
         'stream_reserved_bytes': STREAM_BYTES,
         'hook_count': hook_count,
         'lens_unfiltered': True,
+        'eshutter_12800': {
+            'hook_va': '0x2cc412',
+            'silent_mode_off': '0x4a8',
+            'step_mode_off': '0x350',
+            'max_tv_third_ev': '0x1daa',
+            'max_tv_half_ev': '0x1d80',
+            'max_tv_12bit_third_ev': '0x1eaa',
+            'max_tv_12bit_half_ev': '0x1e00',
+            'still_12bit_cap_va': '0x0143c738',
+            'format_snapshot_b_va': '0x011cf970',
+            'nominal': '14-bit: 1/12800 (1/3 EV), 1/12000 (1/2 EV); 12-bit: 1/25600 (1/3 EV), 1/16000 (1/2 EV)',
+        },
         'parts': {
             'resident': {'symbols': symbols, 'bytes': len(blobs['text']), 'sha256': sha(blobs['text'])},
             'ext_code': {'bytes': len(blobs['ext_code']), 'sha256': sha(blobs['ext_code'])},

@@ -31,11 +31,11 @@ Below is a quick picker of unlocked recording modes by **TV standard requirement
 
 | Recording Mode | Standard & Frame Rate | Crop & Output Spec | Theoretical Readout | Best For & Guide |
 | --- | --- | --- | ---: | --- |
-| **5.8K Oversampled 4K / HD** | **PAL 50p Only** | `1.22×` (`5760×3240` → 4K HEVC / 1080p H.264) | **18.90 ms** | Maximum 50p sharpness with far less crop than stock S35 1.5× · [Guide](features/en/5k8-oversampled.md) |
+| **5.8K Oversampled 4K / HD** | PAL 50p / **NTSC 47.952p** | `1.22×` (`5760×3240` → 4K HEVC / 1080p H.264) | **18.90 ms** | Maximum sharpness with far less crop than stock S35 1.5×; exact 2× slow-motion for NTSC 23.976p · [Guide](features/en/5k8-oversampled.md) |
 | **Uncropped Full-Frame 4K** | PAL 50p / NTSC 59.94p | `1.00×` FF (`3504×2336` → `3840×2160` 16:9) | **11.55 ms** | Wide-angle 4K60 with low rolling shutter for fast action · [Guide](features/en/4k-full.md) |
 | **3.5K Open Gate (3:2)** | PAL 50p / NTSC 59.94p | `1.00×` 3:2 (`3456×2304`, toggleable to `1.50×` S35 3:2 `0x0823`) | **11.55 / 15.40 ms** | Multi-aspect reframing & anamorphic, with in-camera 3:2 playback · [Guide](features/en/open-gate.md) |
-| **S35 4K 3:2** | **PAL 50p Only** | `1.395×` 3:2 (`5024×3350` → `3840×2560` HEVC) | **16.57 ms** | True 4K horizontal resolution in S35 3:2 with EVF 3:2 support · [Guide](features/en/s35-4k-32.md) |
-| **3.2K 100p** | **PAL 100p Only** | `1.095×` 16:9 (`6400×3584` 2×2 → `3200×1792`) | **8.96 ms** | Near-full-frame 100p high frame rate with ultra-low rolling shutter & 100p gyro · [Guide](features/en/3k2-100p.md) |
+| **4K 3:2 1.39x** | PAL 50p / **NTSC 47.952p** | `1.395×` 3:2 (`5024×3350` → `3840×2560` HEVC) | **16.57 ms** | True 4K horizontal resolution in S35 3:2 with EVF 3:2 support · [Guide](features/en/s35-4k-32.md) |
+| **3.2K 1.1x (100p)** | **PAL 100p Only** | `1.095×` 16:9 (`6400×3584` 2×2 → `3200×1792`) | **8.96 ms** | Near-full-frame 100p high frame rate with ultra-low rolling shutter & 100p gyro · [Guide](features/en/3k2-100p.md) |
 | **Full-Frame 3.5K Oversampled HD** | PAL 50p / NTSC 59.94p | `1.00×` FF (`3504×2336` → `1920×1080` H.264) | **11.55 ms** | Full-frame FOV with lightweight high-frame-rate delivery · [Guide](features/en/3k5-hd.md) |
 | **USB-C SSD Video sRAW** | 50p / 59.94p (see guide) | 12-bit compressed Bayer `RDC6` (`.SRAW`) + `.WAV` + per-frame gyro | Follows sensor mode | Maximum grading latitude paired with SRAW Studio · [sRAW Guide](features/en/sraw-video.md) |
 | *Baseline: Stock FF 4K 30p* | 29.97p | `1.00×` 16:9 (`7008×3942` → 4K, `0x0880`) | 26.73 ms | Stock 4K30 baseline (noticeable rolling shutter) |
@@ -51,9 +51,9 @@ Below is a quick picker of unlocked recording modes by **TV standard requirement
 | Stock S35 4K | **12.99 ms** | 59.94 | 3840×2160 | 4672×2628 | `0x0821` | 4.945 µs | 13.38 ms | 16.68 ms |
 | Stock FF 1080 | **8.91 ms** | 59.94 | 1920×1080 | 2334×1314 | `0x0B20` | 6.782 µs | 9.24 ms | 16.68 ms |
 | Stock 1080 HFR | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
-| **Extended 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **Extended 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **Extended S35 4K 3:2** | **16.57 ms** | 50.00 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **Extended 5.8K>4K 1.2x** | **18.90 ms** | 50.00 / 47.952 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 / 20.85 ms |
+| **Extended 5.8K>HD 1.2x** | **18.90 ms** | 50.00 / 47.952 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 / 20.85 ms |
+| **Extended 4K 3:2 1.39x** | **16.57 ms** | 50.00 / 47.952 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 / 20.85 ms |
 | **Extended 3.5K S35 3:2** | **15.40 ms** | 50.00 / 59.94 | 3456×2304 | 4672×3114 | `0x0823` | 4.945 µs | — | 20.00 / 16.68 ms |
 | **Extended 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **Extended 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -76,6 +76,7 @@ Below is a quick picker of unlocked recording modes by **TV standard requirement
 | **Native Custom 3D-LUTs** | Imports `.cube` (`User1–User16`) alongside built-in `s709 / 709(800%)`, supporting Log monitoring, MP4 embedded LUTs, baked PPLUT output, custom-key toggling, and Base ISO 800 alignment | [LUT Guide](features/en/custom-lut.md) |
 | **Third-Party Lens AF Bypass** | Removes CP protocol reply rewriting and command bitmap filtering for third-party E-mount lenses (`model_id >= 0xC000`) | [Offline Test](src/cp/tests/test_cp_lens_unfiltered.py) |
 | **Third-Party Battery Bypass** | Removes soft-certification warnings and battery-percentage hiding for single-body and vertical-grip dual-battery slots while keeping all kernel `upm.ko` hardware safety protections intact | [Guide](features/en/battery-bypass.md) · [Boundary](docs/technical/en/cine-ei-dual-base-iso.md#4-third-party-battery-soft-certification-bypass-battery-bypass) |
+| **Silent E-Shutter High-Speed Unlock** | Dynamically unlocks Silent Mode (pure electronic shutter) stills up to **`1/12800` s (14-bit, 1/3 EV; `1/12000` s 1/2 EV)** and **`1/25600` s (12-bit, 1/3 EV; `1/16000` s 1/2 EV)** while keeping Mechanical / EFCS / Movie / Flash X-Sync locked at stock `≤ 1/8000` s | [CP Hook Source](src/cp/eshutter/cp_eshutter_hooks.S) |
 
 ---
 
@@ -104,7 +105,7 @@ Please read README_EN.md, AGENTS_EN.md, CHANGELOG_EN.md (plus tools/a7iv_android
 
 1. Risk & Path Confirmation: Explain the risks and confirm this is a spare test body. Ask whether I am using the Android USB-C OTG Toolbox (recommended), Multi hardware recovery backup, or PC-only Erlla flow (if no Multi hardware is available, clearly explain that software backup does not equal hardware unbricking and obtain my confirmation).
 2. Backup & Stock Verification: Once my critical partition backups and hashes are verified, guide me to extract official Ver. 6.02 components, run python patch/apply.py to rebuild the core binaries, and verify every SHA-256 hash.
-3. Options & Local Packaging: Let me choose the package header version (standard 6.04 or stock-rollback 6.01), private (recommended) vs. public RSA-2048 signing certificate, and whether to add optional SSH via tools/build_optional_ssh.py (default clean build). Place all 4 open-source plugins in dev/nflasha15/lib/, enforce and verify the data/lut -> /cert/lut symlink inside dev/nflasha15, never touch the calibration/certificate partition dev/nflasha12, output an offline unpack/signature/hash audit report, and hand me the matching .pem public key path.
+3. Options & Local Packaging: Let me choose the package header version (standard 6.04 or stock-rollback 6.01), private (recommended) vs. public RSA-2048 signing certificate, and whether to add optional SSH via tools/build_optional_ssh.py (default clean build). Place all 4 open-source plugins in dev/nflasha15/lib/ and both UASP kernel modules in dev/nflasha15/kmod/, enforce and verify the data/lut -> /cert/lut symlink inside dev/nflasha15, never touch the calibration/certificate partition dev/nflasha12, output an offline unpack/signature/hash audit report, and hand me the matching .pem public key path.
 4. On-Camera Prep & Cold-Boot Verification: Guide me through flashing the verifier public key and adjusting the report version, running the SD card BODYDATA.DAT update, and performing a battery-pull cold reboot and full feature check.
 ```
 
@@ -184,22 +185,24 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 | `nflasha15/lib/libmpr.so` | `1a7a8007828810f948eb4fb95b9a269176355553a69977f6d8f2ae59516f5532` |
 | `nflasha8/CPAPP-B.BIN` | `7b9b137d696e5972d20db7f9119076172ed8e0730805d7f0b4c31b87689e2c2b` |
 
-**Target Patched Outputs (`6.04` Full Feature Build: 7 Extended Formats + Dual Base ISO Cine EI + Creative Look+ + Custom AF + RAW6 + Third-Party Battery/Lens Unlock)**
+**Target Patched Outputs (`6.04` Full Feature Build: 7 Extended Formats incl. NTSC 47.952p + Silent E-Shutter 1/12800 & 1/25600 + UASP 32-stream / SRAW v3.1 STLV + Dual Base ISO Cine EI + Creative Look+ + Custom AF + Third-Party Battery/Lens Unlock)**
 
 | Diff Manifest | Output Binary | Output SHA-256 | Diff Entries |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `216ddefe0269c8ff525517602f2a878b05adb98a00e2d29851e0eb913ac2e91e` | `1411` |
-| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `2e2532d5051336a993a6ab66f3ce7224fef78cace5a603b0fd8be138071d31f4` | `278` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `0d7ef7d9c2e6805dbabef91ba4e843b43fe2fbd62d197d6025ef2aa8bfe39537` | `1753` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `1adbd2bb1e6b3c35b638a8242ba5b41550b7c03cbbaf35a9f838314621c225e7` | `1527` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `7cf403a60b0c4f0695343b5de89df594230aeb25b17c6c7c04a24ec75a5ab2e7` | `347` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `f618942d5e9325d633325e76c296d70b566fcc4cba34c1c96f17278248df2e9e` | `1827` |
 
-**Bundled On-Camera Native Plugins (100% Original Open-Source, Auto-Verified & Copied by `patch/apply.py`; Place All in `dev/nflasha15/lib/` i.e. `/usr/lib/`)**
+**Bundled On-Camera Native Plugins & UASP Kernel Modules (100% Original/GPLv2 Open-Source, Auto-Verified & Copied by `patch/apply.py`; Place `.so` in `dev/nflasha15/lib/` i.e. `/usr/lib/`, and `.ko` in `dev/nflasha15/kmod/` i.e. `/usr/kmod/`)**
 
-| Component (Also Buildable from `src/` Build Scripts) | Version | Size | SHA-256 |
-| --- | --- | ---: | --- |
-| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) (unified plugin loader) | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
-| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) (monolithic USB-C SSD `RAW6` / SRAW v3 plugin) | `v1` | `143,736` B | `517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85` |
-| [patch/plugins/libclk.so](patch/plugins/libclk.so) (monolithic Creative Look+ `.clk` plugin) | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
-| [patch/plugins/libaf.so](patch/plugins/libaf.so) (monolithic Custom AF Model `.afm` plugin) | `v1` | `79,840` B | `232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4` |
+| Component (Also Buildable from `src/` Build Scripts) | Version | Target Path | Size | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) (unified plugin loader) | `v1` | `nflasha15/lib/` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) (monolithic USB-C SSD `RAW6` / SRAW v3.1 plugin) | `v1` | `nflasha15/lib/` | `161,296` B | `d759fb209788dd783b5e46597f86358a8ba165b1d250822be005a9e32b8eaf45` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so) (monolithic Creative Look+ `.clk` plugin) | `v1` | `nflasha15/lib/` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so) (monolithic Custom AF Model `.afm` plugin) | `v1` | `nflasha15/lib/` | `80,264` B | `8e17c7185a7b0ce9f475f0b390d70a1d10f25e2f8a572be48e45ffccc9134176` |
+| [patch/plugins/uas.ko](patch/plugins/uas.ko) (Linux 4.9.337 UASP 32-stream module, RTL9210 enabled) | `4.9.337-scel` | `nflasha15/kmod/` | `31,432` B | `516b8432b749d2278f3401e248fea81fa0fbca995dcf9289953d4e9cc1a4d6bf` |
+| [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko) (`usb-storage` module with `CONFIG_USB_UAS=m` handoff) | `4.9.337-scel` | `nflasha15/kmod/` | `53,280` B | `ab7bcb600405d8b4690d9dd17b1eb4d1c5f8588887ca650b7c586c8d5e3c58bf` |
 
 </details>
 
@@ -217,6 +220,7 @@ Each entry in the three JSON manifests records a contiguous byte patch (`offset`
 - `custom-creative-look`: Creative Look+ (`.clk`) AP menu hooks and CP hardware color matrix / 3D-LUT / hue / contrast pipeline hooks (paired with `libclk.so`).
 - `custom-af-model`: Custom AF Subject Model (`.afm`) AP menu merge, viewfinder icon/event hooks, and `AED2`/`BED` dual-host hot-reload bridge (paired with `libaf.so`).
 - `battery-bypass`: 4-instruction bypass of third-party NP-FZ100 battery certification nag and restrictions (displays remaining percentage normally).
+- `eshutter`: Dynamic Silent Mode pure electronic shutter speed unlock (CP `0x2CC412` splitting 14-bit `1/12800` vs. 12-bit `1/25600` across 1/3 & 1/2 EV steps; AP 7-byte `ShutterSpeed_opt` visibility toggle).
 - `lens-af`: 4-byte bypass of third-party E-mount lens filtering (`cp_Mount_IsModelIdFiltered` @ `0x997618`).
 - `shared-runtime`: Extended code/data sections, CP boot relocation, and shared runtime framework.
 
@@ -277,8 +281,8 @@ a7iv-video-extensions/
 
 - **What do the Android Toolbox and PC each handle? Can I use this without an Android phone?**
   Your **PC** rebuilds the patched binaries from official Ver. 6.02 and packages `BODYDATA.DAT`; the **Android Toolbox** handles on-camera partition backup, verifier public-key flashing, and report version changes. Without an Android phone, you can complete all on-camera steps on PC using Erlla's documentation.
-- **Where is the Extended Format menu, and why don't I see 5.8K, S35 4K 3:2, or 3.2K 100p?**
-  Turn the mode dial to **Movie**; **Extended Format** appears alongside `Image Quality → File Format`, as well as via the Main1 File Format tile, Fn menu, or custom key (Screen 212). **`5.8K>4K 1.2x`, `5.8K>HD 1.2x`, `S35 4K 3:2`, and `3.2K 100p` require switching the camera to PAL**. Selecting any stock File Format exits extended mode; Still, Direct Movie, and S&Q modes isolate automatically.
+- **Where is the Extended Format menu, and why don't I see `3.2K 100p` in NTSC?**
+  Turn the mode dial to **Movie**; **Extended Format** appears alongside `Image Quality → File Format`, as well as via the Main1 File Format tile, Fn menu, or custom key (Screen 212). **`5.8K>4K 1.2x`, `5.8K>HD 1.2x`, and `4K 3:2 1.39x` now support both PAL 50p and NTSC 47.952p** (exact 2× slow-motion for 23.976p); only **`3.2K 1.1x (100p)`** currently requires PAL. Selecting any stock File Format exits extended mode; Still, Direct Movie, and S&Q modes isolate automatically.
 - **Where do `.cube` LUTs, `.clk` looks, and `.afm` AF models go on SD vs. CFA cards, and do they persist?**
   Place `.cube` files in **SD `/PRIVATE/SONY/PRO/LUT/`** or **CFexpress Type A (CFA) `/SONY/PRO/LUT/`** and import into `User1–User16` (persists across card swaps and battery pulls when `/usr/data/lut -> /cert/lut` is created per [AGENTS_EN.md](AGENTS_EN.md)). Place `.clk` looks in **SD `/PRIVATE/SONY/PRO/CLK/`** or **CFA `/SONY/PRO/CLK/`** (ASCII filenames recommended; both slots scan automatically). Place `.afm` AF models in **SD `/PRIVATE/SONY/PRO/AF/`** or **CFA `/SONY/PRO/AF/`**—once imported into the camera's persistent library (up to 16 slots), they survive card removal and cold reboots. Browse or convert resources in **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)**.
 - **Do custom `.afm` AF models affect stock Human / Animal / Bird subject detection?**

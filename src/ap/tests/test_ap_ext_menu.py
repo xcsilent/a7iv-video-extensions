@@ -68,21 +68,25 @@ def instruction_hooks(raw, offset, base):
         0x0200FFF4: b'XAVC S 3.5K>HD FF\0',
         0x0200FFF5: b'XAVC HS 5.8K>4K 1.2x\0',
         0x0200FFF6: b'XAVC S 5.8K>HD 1.2x\0',
-        0x0200FFF7: b'XAVC HS 4K 3:2 S35\0',
-        0x0200FFF8: b'XAVC HS 3.2K 100p\0',
+        0x0200FFF7: b'XAVC HS 4K 3:2 1.39x\0',
+        0x0200FFF8: b'XAVC HS 3.2K 1.1x\0',
         0x0200FFFA: b'3.5K>4K\nFF\0',
         0x0200FFFB: b'XAVC HS\n3.5K OG\0',
         0x0200FFFC: b'3.5K>HD\nFF\0',
         0x0200FFFD: b'5.8K>4K\n1.2x\0',
         0x0200FFFE: b'5.8K>HD\n1.2x\0',
         0x0200FFFF: b'5K>4K\nS35 3:2\0',
-        0x02010000: b'3.2K 100p\n1.1x\0',
+        0x02010000: b'3.2K\n1.1x\0',
+        0x02010001: b'48p\0',
+        0x02010002: b'47.95p\0',
     }
     text_cases = 0
+    write(base + 0x8003548, struct.pack('<I', 1))  # PAL
     for language, text_id in product((0, 24, 25, 26, 0xFFFFFFFF),
             (0x0200FFF1, 0x0200FFF2, 0x0200FFF3, 0x0200FFF4, 0x0200FFF5, 0x0200FFF6, 0x0200FFF7, 0x0200FFF8,
              0x0200FFFA, 0x0200FFFB, 0x0200FFFC, 0x0200FFFD, 0x0200FFFE, 0x0200FFFF, 0x02010000,
-             0x0200871F, 0x0200A4C9, 0x0200FFF0, 0x0200FFF9, 0x02010001, 0, 0xFFFFFFFF)):
+             0x02010001, 0x02010002,
+             0x0200871F, 0x0200A4C9, 0x0200FFF0, 0x0200FFF9, 0x02010003, 0, 0xFFFFFFFF)):
         write(base + 0x7FF05A0, struct.pack('<I', language))
         texts[0x0200FFF1] = b'\xee\x99\xa0' + {24: '擴展格式', 25: '扩展格式'}.get(language, 'Extended Format').encode() + b'\0'
         for high in (0, 0xDEADBEEF00000000):
@@ -131,8 +135,8 @@ def instruction_hooks(raw, offset, base):
     for sw, dr, vid_std, hs_r, hd_r, sel, fmt in (
         (0, 1, 1, 1, 1, 1, 6),  # Photo dial
         (1, 0, 1, 1, 1, 2, 6),  # Direct Rec from Photo
-        (1, 1, 0, 0, 0, 4, 6),  # NTSC on sel=4 (5.8K PAL-only)
-        (1, 1, 0, 0, 0, 7, 6),  # NTSC on sel=7 (3.2K 100p PAL-only)
+        (1, 1, 0, 1, 0, 6, 6),  # NTSC rate mismatch on sel=6
+        (1, 1, 0, 0, 0, 7, 6),  # NTSC on sel=7 (3.2K 100p PAL-only; 96p isolated to feat/ntsc-96p)
         (1, 1, 1, 4, 1, 1, 6),  # HS rate=24p != PAL 50p
         (1, 1, 1, 1, 5, 3, 8),  # HD rate=100p != PAL 50p
     ):
@@ -150,6 +154,24 @@ def instruction_hooks(raw, offset, base):
             if i not in (3, 4, 30):
                 assert cpu.reg_read(reg) == before[i], ('HUD_P1_9', sw, dr, vid_std, sel, i)
         assert cpu.reg_read(regs.UC_ARM64_REG_X3) == before[21], ('HUD_P1_9_ptr', sw, dr, vid_std, sel)
+        hud_cases += 1
+    # 2c. Stage 1+2a NTSC positive HUD labels (sel=4..6)
+    for sel, fmt, exp_s in ((4, 6, b'5.8K 48p\0'), (5, 8, b'HD 48p\0'), (6, 6, b'4K 3:2 48p\0')):
+        setup()
+        write(base + 0x8002328, struct.pack('<I', 1))
+        write(base + 0x7FE28D8, struct.pack('<I', 1))
+        write(base + 0x8002E68, struct.pack('<I', 7))
+        write(base + 0x8003548, struct.pack('<I', 0))  # NTSC
+        write(base + 0x7FEAF48, struct.pack('<I', 0))
+        write(base + 0x7FEAF98, struct.pack('<I', 0))
+        write(native, struct.pack('<I', fmt))
+        write(state, struct.pack('<4I', 1, 0, sel, sel))
+        before = run(0x18B48AC, 0x18B48B0, linked=True)
+        for i, reg in enumerate(registers):
+            if i not in (3, 4, 30):
+                assert cpu.reg_read(reg) == before[i], ('HUD_NTSC58K', sel, i)
+        ptr = cpu.reg_read(regs.UC_ARM64_REG_X3)
+        assert bytes(cpu.mem_read(ptr, len(exp_s))) == exp_s
         hud_cases += 1
     write(base + 0x8002328, struct.pack('<I', 1))
     write(base + 0x7FE28D8, struct.pack('<I', 1))
@@ -180,7 +202,7 @@ def instruction_hooks(raw, offset, base):
         (0, 1, 1, 1, 1, 6),  # Photo dial
         (1, 0, 1, 1, 1, 6),  # Direct Rec
         (1, 1, 1, 4, 1, 6),  # HS rate mismatch
-        (1, 1, 0, 0, 4, 6),  # NTSC on sel=4
+        (1, 1, 0, 1, 6, 6),  # NTSC rate mismatch on sel=6
         (1, 1, 1, 1, 1, 7),  # format mismatch
     ):
         setup()
@@ -407,12 +429,12 @@ def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
     FAKE_AV_PG = 0x31000000
     write(FAKE_MPR + 0x78, struct.pack('<II', 1, 6))
     write(FAKE_MPR + 0x88, struct.pack('<Q', 0x2FA448))
-    write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A40))
+    write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A48))
     write(FAKE_MPR + 0xD2B7C, struct.pack('<I', 0x94085CCF))
-    write(FAKE_MPR + 0x45EE80, bytes(8))
+    write(FAKE_MPR + 0x45EE80, bytes(12))
     av_plan = json.loads((ROOT / 'tools/firmware/ap/open_gate/av_cam_iso_35k.json').read_text('utf-8'))
-    sent_patch = next(p for p in av_plan['patches'] if int(p['va'], 16) == 0x21B8B4)
-    write(FAKE_AV_PG + 0x8B4, bytes.fromhex(sent_patch['new']))
+    sent_patch = next(p for p in av_plan['patches'] if int(p['va'], 16) == 0x171120)
+    write(FAKE_AV_PG + 0x120, bytes.fromhex(sent_patch['new']))
     av_ready = [False]
 
     def svc_fixture(uc, intno, _):
@@ -666,15 +688,19 @@ def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
         run(syms['ext_confirm'], end, 5593 + selection)
         assert selection_state() == old and disk == b'old!'
 
-    # Rows 6 & 7 (5599 S35 4K 3:2, 5610 3.2K 100p): require PAL + matching libmpr (0x94085CCF at +0xD2B7C),
-    # set mpr_og_flag=2 / 3, transition cleanly 3 -> 2 -> 1 -> 0, and refuse in NTSC or stale libmpr.
-    # Also verify RAW Rec item IDs 5600..5608 are ignored by ext_confirm (zero collision).
-    write(base + 0x8003548, struct.pack('<I', 0))  # NTSC -> refused
+    # Row 6 (5599 S35 4K 3:2): PAL + NTSC 47.952p; Row 7 (5610 3.2K 1.1x): PAL-only here (96p on feat/ntsc-96p).
+    write(base + 0x8003548, struct.pack('<I', 0))  # NTSC: sel=6 (48p) succeeds, sel=7 refused
+    write(FAKE_MPR + 0xD2B7C, struct.pack('<I', 0x94085CCF))
     write(state + 8, struct.pack('<2I', 0, 0))
-    for sel_i, item_i in ((6, 5599), (7, 5610)):
-        config = dict(load=False, selection=sel_i, format=7, rate=1)
-        run(syms['ext_confirm'], end, item_i)
-        assert selection_state() == (0, 0)
+    config = dict(load=False, selection=6, format=7, rate=0)
+    run(syms['ext_confirm'], end, 5599)
+    assert selection_state() == (6, 6)
+    assert struct.unpack('<I', cpu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == 2
+    assert struct.unpack('<I', cpu.mem_read(FAKE_MPR + 0x45EE88, 4))[0] == 1
+    write(state + 8, struct.pack('<2I', 0, 0))
+    config = dict(load=False, selection=7, format=7, rate=0)
+    run(syms['ext_confirm'], end, 5610)
+    assert selection_state() == (0, 0)
     write(base + 0x8003548, struct.pack('<I', 1))  # PAL
     for raw_item in range(5600, 5609):
         config = dict(load=False, selection=7, format=7, rate=1)
@@ -889,7 +915,7 @@ def sidecar_hooks(raw, offset, syms, base, wire_va, wire_len):
         for i in range(19, 30):
             assert cpu.reg_read(registers[i]) == before[i], ('af_win', exp, fmt, sel, i)
         got_flag = struct.unpack('<I', cpu.mem_read(pkt_buf + 0x270, 4))[0]
-        want_flag = 1 if (exp in (7, 15) and fmt == 6 and (sel == 2 or (sel == 6 and pal == 1))) else orig_flag
+        want_flag = 1 if (exp in (7, 15) and fmt == 6 and sel in (2, 6)) else orig_flag
         assert got_flag == want_flag, (exp, fmt, sel, pal, orig_flag, got_flag, want_flag)
         af_win_cases += 1
 
@@ -911,7 +937,7 @@ def verify_ap(ap, binary, lib):
     assert digest == meta['files']['lib/appFw.so']['output_sha256']
     extension = meta['extended_format']
     assert extension['architecture'] == 'zero_8k_format6_native'
-    assert extension['av_cam_35k']['patch_count'] == 20
+    assert extension['av_cam_35k']['patch_count'] == 28
     assert extension['items'] == [5593, 5594, 5595, 5596, 5597, 5598, 5599, 5610]
     assert extension['rows'] == 8
     elf = ELFFile(BytesIO(raw))

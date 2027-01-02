@@ -11,6 +11,210 @@ pub const SRAW_FILE_MAGIC: &[u8; 8] = b"A7M4SRAW";
 pub const SRAW_FRAME_MAGIC: u32 = 0x334D_5246; // "FRM3" LE
 pub const SRAW_INDX_MAGIC: &[u8; 8] = b"A7M4INDX";
 
+// SRAW v3.1 poison-resistant STLV header extension (sector 0: 416..447, sector 1+: 512..4095)
+pub const SRAW_STLV_OFFSET: usize = 416;
+#[allow(dead_code)]
+pub const SRAW_STLV_HDR_BYTES: usize = 32;
+pub const SRAW_STLV_DATA_OFFSET: usize = 512;
+pub const SRAW_STLV_MAX_PAYLOAD: usize = 4096 - SRAW_STLV_DATA_OFFSET; // 3584 B
+pub const SRAW_STLV_MAGIC: &[u8; 4] = b"STLV";
+pub const SRAW_STLV_VERSION: u16 = 1;
+
+#[allow(dead_code)]
+pub const STLV_STATE_DIRTY: u8 = 0;
+#[allow(dead_code)]
+pub const STLV_STATE_SEALED: u8 = 1;
+#[allow(dead_code)]
+pub const STLV_STATE_TRIMMED: u8 = 2;
+
+#[allow(dead_code)]
+pub const STLV_SEQ_CONTIGUOUS: u8 = 0;
+pub const STLV_SEQ_HW_VFC_SKIP: u8 = 1;
+
+pub const STLV_FLAG_DROP_ON_TRIM: u16 = 1 << 0;
+
+pub const STLV_TAG_TCMX: u32 = 0x0001;
+#[allow(dead_code)]
+pub const STLV_TAG_SQFR: u32 = 0x0002;
+pub const STLV_TAG_GEOM: u32 = 0x0003;
+#[allow(dead_code)]
+pub const STLV_TAG_CLKA: u32 = 0x0004;
+#[allow(dead_code)]
+pub const STLV_TAG_HLTH: u32 = 0x0005;
+
+/// Exact base-header slices mutated by legacy v3.0 `trim.rs::patch_sraw_header`.
+pub const STLV_BOUND_HDR_RANGES: &[(usize, usize)] = &[
+    (40, 48),   // num_frames
+    (100, 112), // tc_packed (100..104) + bext_time_ref (104..112)
+    (208, 240), // wav_name
+    (264, 272), // index_off
+    (400, 412), // gyro_slots_total + gyro_samples_total + first_lmb_seq
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StlvStatus {
+    #[default]
+    Absent,
+    Intact,
+    LegacyTrimmed,
+    Corrupt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StlvRecord {
+    pub tag: u32,
+    pub flags: u16,
+    pub data: Vec<u8>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct StlvInfo {
+    pub status: StlvStatus,
+    pub stlv_ver: u16,
+    pub recording_state: u8,
+    pub seq_mode: u8,
+    pub dropped_count: usize,
+    pub records: Vec<StlvRecord>,
+    pub warning: Option<String>,
+}
+
+impl StlvInfo {
+    pub fn find_tag(&self, tag: u32) -> Option<&StlvRecord> {
+        self.records.iter().find(|r| r.tag == tag)
+    }
+
+    /// Return `df_flag` from `TCMX` (0x0001) if present and valid.
+    pub fn tcmx_df_flag(&self) -> Option<bool> {
+        let rec = self.find_tag(STLV_TAG_TCMX)?;
+        if rec.data.len() >= 3 {
+            Some(rec.data[2] != 0)
+        } else {
+            None
+        }
+    }
+
+    /// Return rolling-shutter readout duration (ms) from `GEOM` (0x0003) if non-zero.
+    pub fn geom_readout_ms(&self) -> Option<f64> {
+        let rec = self.find_tag(STLV_TAG_GEOM)?;
+        if rec.data.len() >= 4 {
+            let us = u32::from_le_bytes([rec.data[0], rec.data[1], rec.data[2], rec.data[3]]);
+            if us > 0 {
+                return Some(us as f64 / 1000.0);
+            }
+        }
+        None
+    }
+
+    /// Return gated start-of-clip gravity vector `[gx, gy, gz]` (in g) from `GEOM` (0x0003).
+    pub fn geom_gravity(&self) -> Option<[f64; 3]> {
+        let rec = self.find_tag(STLV_TAG_GEOM)?;
+        if rec.data.len() >= 28 {
+            let samples = u16::from_le_bytes([rec.data[14], rec.data[15]]);
+            if samples > 0 {
+                let gx = f32::from_le_bytes([rec.data[16], rec.data[17], rec.data[18], rec.data[19]]) as f64;
+                let gy = f32::from_le_bytes([rec.data[20], rec.data[21], rec.data[22], rec.data[23]]) as f64;
+                let gz = f32::from_le_bytes([rec.data[24], rec.data[25], rec.data[26], rec.data[27]]) as f64;
+                if gx.is_finite() && gy.is_finite() && gz.is_finite() {
+                    return Some([gx, gy, gz]);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WavBextInfo {
+    pub originator_ref: String,
+    pub clip_uid: Option<u64>,
+    pub time_ref: u64,
+}
+
+/// Extract trailing 16-hex-digit 64-bit `clip_uid` from BWF `bext+288` OriginatorReference
+/// (written by camera `rawrec_audio.c` as `"<clip>_<16hex>"` or `"SRAW_<16hex>"`).
+pub fn extract_clip_uid_from_originator_ref(originator_ref: &str) -> Option<u64> {
+    let trimmed = originator_ref.trim();
+    if trimmed.len() < 16 {
+        return None;
+    }
+    let tail = &trimmed[trimmed.len() - 16..];
+    if !tail.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // Require either exact 16-hex string or '_' delimiter before the 16-hex suffix
+    if trimmed.len() > 16 && trimmed.as_bytes()[trimmed.len() - 17] != b'_' {
+        return None;
+    }
+    u64::from_str_radix(tail, 16).ok().filter(|&v| v != 0)
+}
+
+/// Parse BWF `bext` chunk fields (`bext+288` OriginatorReference / `clip_uid`, `bext+338` TimeReference)
+/// directly from a WAV file without loading audio backends (shared by `audio.rs`, `trim.rs`, `srawfs.rs`).
+pub fn probe_wav_bext(path: &Path) -> Option<WavBextInfo> {
+    let mut fp = File::open(path).ok()?;
+    let file_len = fp.metadata().ok()?.len();
+    if file_len < 12 {
+        return None;
+    }
+    let mut riff = [0u8; 12];
+    fp.read_exact(&mut riff).ok()?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12u64;
+    while pos.checked_add(8).is_some_and(|e| e <= file_len) {
+        fp.seek(SeekFrom::Start(pos)).ok()?;
+        let mut chdr = [0u8; 8];
+        fp.read_exact(&mut chdr).ok()?;
+        let csize = u32::from_le_bytes([chdr[4], chdr[5], chdr[6], chdr[7]]) as u64;
+        let body_pos = pos + 8;
+        if &chdr[0..4] == b"bext" && csize >= 346 && csize <= 65536 && body_pos + csize <= file_len {
+            let mut body = vec![0u8; 346];
+            fp.read_exact(&mut body).ok()?;
+            let orig_ref = read_cstr(&body[288..320]);
+            let clip_uid = extract_clip_uid_from_originator_ref(&orig_ref);
+            let time_ref = read_u64_le(&body, 338);
+            return Some(WavBextInfo {
+                originator_ref: orig_ref,
+                clip_uid,
+                time_ref,
+            });
+        }
+        let step = 8u64.checked_add(csize)?.checked_add(csize & 1)?;
+        pos = pos.checked_add(step)?;
+    }
+    None
+}
+
+/// Find a renamed companion WAV in `dir` matching `clip_uid` via BWF `bext+288`.
+pub fn find_wav_by_clip_uid(dir: &Path, clip_uid: u64) -> Option<PathBuf> {
+    if clip_uid == 0 {
+        return None;
+    }
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut wavs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        })
+        .collect();
+    wavs.sort();
+    for p in wavs {
+        if let Some(bext) = probe_wav_bext(&p) {
+            if bext.clip_uid == Some(clip_uid) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 pub const P1_FLAG_PRESENT: u32 = 1 << 0;
 pub const P1_FLAG_ISO_VALID: u32 = 1 << 1;
 pub const P1_FLAG_SHUTTER_VALID: u32 = 1 << 2;
@@ -354,6 +558,7 @@ pub struct SrawMetadata {
     pub black_level: u32,
     pub white_level: u32,
     pub bit_depth: u32,
+    pub wb_flags: u32,
     pub sample_adj: i32,
     pub tc_packed: u32,
     pub bext_time_ref: u64,
@@ -365,11 +570,14 @@ pub struct SrawMetadata {
     pub wav_name: String,
     pub datetime_str: String,
     pub index_off: u64,
+    pub clip_uid: u64,
+    pub ring_drops: u32,
     pub used_index: bool,
     pub tail_gyro: Vec<u8>,
     pub clip_lens_model: String,
     pub clip_p1: Option<ClipP1Meta>,
     pub gyro_calib: GyroCalib,
+    pub stlv: StlvInfo,
 }
 
 impl SrawMetadata {
@@ -420,12 +628,189 @@ pub struct FrameEntry {
 }
 
 pub fn fnv1a_64(data: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_64_continue(0xcbf2_9ce4_8422_2325, data)
+}
+
+pub fn fnv1a_64_continue(mut h: u64, data: &[u8]) -> u64 {
     for &b in data {
         h ^= b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+pub fn compute_bound_hdr_hash64(hdr: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    for &(start, end) in STLV_BOUND_HDR_RANGES {
+        if end <= hdr.len() {
+            h = fnv1a_64_continue(h, &hdr[start..end]);
+        }
+    }
+    h
+}
+
+pub fn compute_stlv_crc64(hdr: &[u8], payload_bytes: usize) -> Option<u64> {
+    if (payload_bytes & 7) != 0 || payload_bytes > SRAW_STLV_MAX_PAYLOAD {
+        return None;
+    }
+    let end = SRAW_STLV_DATA_OFFSET.checked_add(payload_bytes)?;
+    if hdr.len() < end {
+        return None;
+    }
+    let h = fnv1a_64(&hdr[SRAW_STLV_OFFSET..SRAW_STLV_OFFSET + 24]);
+    Some(fnv1a_64_continue(h, &hdr[SRAW_STLV_DATA_OFFSET..end]))
+}
+
+pub fn pack_stlv_into_header(
+    hdr: &mut [u8],
+    records: &[StlvRecord],
+    recording_state: u8,
+    seq_mode: u8,
+) -> Result<usize, String> {
+    if hdr.len() < 4096 {
+        return Err("Target header buffer smaller than 4096 B".to_string());
+    }
+    hdr[SRAW_STLV_OFFSET..4096].fill(0);
+    let mut pos = SRAW_STLV_DATA_OFFSET;
+    for r in records {
+        let len = u16::try_from(r.data.len()).map_err(|_| "TLV record exceeds u16 length")?;
+        let padded = (r.data.len() + 7) & !7;
+        if pos + 8 + padded > 4096 {
+            return Err("STLV payload exceeds 3584 B sector 1..7 budget".to_string());
+        }
+        hdr[pos..pos + 4].copy_from_slice(&r.tag.to_le_bytes());
+        hdr[pos + 4..pos + 6].copy_from_slice(&len.to_le_bytes());
+        hdr[pos + 6..pos + 8].copy_from_slice(&r.flags.to_le_bytes());
+        hdr[pos + 8..pos + 8 + r.data.len()].copy_from_slice(&r.data);
+        pos += 8 + padded;
+    }
+    let payload_bytes = pos - SRAW_STLV_DATA_OFFSET;
+    let bound_hash = compute_bound_hdr_hash64(hdr);
+    hdr[SRAW_STLV_OFFSET..SRAW_STLV_OFFSET + 4].copy_from_slice(SRAW_STLV_MAGIC);
+    hdr[SRAW_STLV_OFFSET + 4..SRAW_STLV_OFFSET + 6].copy_from_slice(&SRAW_STLV_VERSION.to_le_bytes());
+    hdr[SRAW_STLV_OFFSET + 6] = recording_state;
+    hdr[SRAW_STLV_OFFSET + 7] = seq_mode;
+    hdr[SRAW_STLV_OFFSET + 8..SRAW_STLV_OFFSET + 12].copy_from_slice(&(payload_bytes as u32).to_le_bytes());
+    hdr[SRAW_STLV_OFFSET + 12..SRAW_STLV_OFFSET + 16].copy_from_slice(&0u32.to_le_bytes());
+    hdr[SRAW_STLV_OFFSET + 16..SRAW_STLV_OFFSET + 24].copy_from_slice(&bound_hash.to_le_bytes());
+    let crc = compute_stlv_crc64(hdr, payload_bytes).ok_or_else(|| "STLV CRC bounds error".to_string())?;
+    hdr[SRAW_STLV_OFFSET + 24..SRAW_STLV_OFFSET + 32].copy_from_slice(&crc.to_le_bytes());
+    Ok(payload_bytes)
+}
+
+/// Deterministically parse SRAW v3.1 `STLV` block with 3-state poison detection
+/// (`Intact` / `LegacyTrimmed` / `Corrupt`), gated strictly on `version == 3 && file_len >= 4096`.
+pub fn parse_stlv_header(hdr: &[u8], file_len: u64) -> StlvInfo {
+    if file_len < 4096 || hdr.len() < 4096 {
+        return StlvInfo::default();
+    }
+    if &hdr[0..8] != SRAW_FILE_MAGIC || read_u32_le(hdr, 8) != 3 {
+        return StlvInfo::default();
+    }
+    let magic = &hdr[SRAW_STLV_OFFSET..SRAW_STLV_OFFSET + 4];
+    if magic == [0, 0, 0, 0] {
+        return StlvInfo::default();
+    }
+    if magic != SRAW_STLV_MAGIC {
+        return StlvInfo {
+            status: StlvStatus::Corrupt,
+            warning: Some(format!("Unexpected bytes at +416: {:02X?}; falling back to v3.0 base header", magic)),
+            ..Default::default()
+        };
+    }
+
+    let stlv_ver = read_u16_le(hdr, SRAW_STLV_OFFSET + 4);
+    let recording_state = hdr[SRAW_STLV_OFFSET + 6];
+    let seq_mode = hdr[SRAW_STLV_OFFSET + 7];
+    let payload_bytes = read_u32_le(hdr, SRAW_STLV_OFFSET + 8) as usize;
+    let reserved = read_u32_le(hdr, SRAW_STLV_OFFSET + 12);
+    let bound_hash = read_u64_le(hdr, SRAW_STLV_OFFSET + 16);
+    let stored_crc = read_u64_le(hdr, SRAW_STLV_OFFSET + 24);
+
+    if stlv_ver != SRAW_STLV_VERSION
+        || reserved != 0
+        || (payload_bytes & 7) != 0
+        || payload_bytes > SRAW_STLV_MAX_PAYLOAD
+    {
+        return StlvInfo {
+            status: StlvStatus::Corrupt,
+            warning: Some("Invalid STLV header fields/alignment; falling back to v3.0 base header".to_string()),
+            ..Default::default()
+        };
+    }
+
+    if compute_stlv_crc64(hdr, payload_bytes) != Some(stored_crc) {
+        return StlvInfo {
+            status: StlvStatus::Corrupt,
+            warning: Some("STLV stlv_crc64 mismatch; disabling STLV and falling back to v3.0 base header".to_string()),
+            ..Default::default()
+        };
+    }
+
+    let end = SRAW_STLV_DATA_OFFSET + payload_bytes;
+    let mut pos = SRAW_STLV_DATA_OFFSET;
+    let mut raw_records = Vec::new();
+    while pos < end {
+        if pos + 8 > end {
+            return StlvInfo {
+                status: StlvStatus::Corrupt,
+                warning: Some("Truncated STLV record header; falling back to v3.0 base header".to_string()),
+                ..Default::default()
+            };
+        }
+        let tag = read_u32_le(hdr, pos);
+        let len = read_u16_le(hdr, pos + 4) as usize;
+        let flags = read_u16_le(hdr, pos + 6);
+        let padded = (len + 7) & !7;
+        let Some(next_pos) = pos.checked_add(8).and_then(|v| v.checked_add(padded)) else {
+            return StlvInfo {
+                status: StlvStatus::Corrupt,
+                warning: Some("STLV record offset overflow; falling back to v3.0 base header".to_string()),
+                ..Default::default()
+            };
+        };
+        if next_pos > end {
+            return StlvInfo {
+                status: StlvStatus::Corrupt,
+                warning: Some("STLV record exceeds payload_bytes; falling back to v3.0 base header".to_string()),
+                ..Default::default()
+            };
+        }
+        raw_records.push(StlvRecord {
+            tag,
+            flags,
+            data: hdr[pos + 8..pos + 8 + len].to_vec(),
+        });
+        pos = next_pos;
+    }
+
+    if compute_bound_hdr_hash64(hdr) == bound_hash {
+        StlvInfo {
+            status: StlvStatus::Intact,
+            stlv_ver,
+            recording_state,
+            seq_mode,
+            dropped_count: 0,
+            records: raw_records,
+            warning: None,
+        }
+    } else {
+        let orig_len = raw_records.len();
+        raw_records.retain(|r| (r.flags & STLV_FLAG_DROP_ON_TRIM) == 0);
+        let dropped_count = orig_len - raw_records.len();
+        StlvInfo {
+            status: StlvStatus::LegacyTrimmed,
+            stlv_ver,
+            recording_state,
+            seq_mode,
+            dropped_count,
+            records: raw_records,
+            warning: Some(format!(
+                "Legacy v3.0 trimmed clip detected (bound_hdr_hash64 changed): dropped {} DROP_ON_TRIM TLV(s), kept COPY_ON_TRIM TLVs",
+                dropped_count
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -570,8 +955,8 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
         ));
     }
 
-    let hdr_read = file_len.min(4096) as usize;
-    let mut hdr = vec![0u8; hdr_read];
+    let initial_read = file_len.min(4096) as usize;
+    let mut hdr = vec![0u8; initial_read];
     fp.read_exact(&mut hdr)?;
 
     if &hdr[0..8] != SRAW_FILE_MAGIC {
@@ -587,6 +972,18 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
             io::ErrorKind::InvalidData,
             format!("Unsupported SRAW version {} (expected 3)", version),
         ));
+    }
+    // Dynamically extend header buffer when header_size > 4096 (up to 65536 B)
+    let hsz_probe = read_u32_le(&hdr, 64);
+    let eff_hdr_sz = if (416..=65536).contains(&hsz_probe) {
+        hsz_probe as usize
+    } else {
+        4096
+    };
+    if eff_hdr_sz > hdr.len() && (eff_hdr_sz as u64) <= file_len {
+        let old_len = hdr.len();
+        hdr.resize(eff_hdr_sz, 0);
+        fp.read_exact(&mut hdr[old_len..])?;
     }
     let mode_key = read_u32_le(&hdr, 12);
     let width = read_u32_le(&hdr, 16);
@@ -612,7 +1009,7 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
     let blk = read_u32_le(&hdr, 76);
     let wht = read_u32_le(&hdr, 80);
     let bd = read_u32_le(&hdr, 84);
-    let _cf = read_u32_le(&hdr, 88);
+    let wb_flags = read_u32_le(&hdr, 88);
     let _svfc = read_u32_le(&hdr, 92);
     let sample_adj = read_i32_le(&hdr, 96);
     let tc_packed = read_u32_le(&hdr, 100);
@@ -650,7 +1047,8 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
         None
     };
 
-    // P2 clip gyro calibration (364..416)
+    // P2 clip gyro calibration + clip_uid + ring_drops (364..416)
+    let clip_uid = read_u64_le(&hdr, 364);
     let ghz_raw = read_u32_le(&hdr, 372);
     let gscale_raw = read_f32_le(&hdr, 376);
     let ascale_raw = read_f32_le(&hdr, 380);
@@ -659,6 +1057,11 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
     let oaz = read_f32_le(&hdr, 392);
     let gdly_raw = read_i16_le(&hdr, 396);
     let gres_raw = read_u16_le(&hdr, 398);
+    let ring_drops = read_u32_le(&hdr, 412);
+    let stlv = parse_stlv_header(&hdr, file_len);
+    if let Some(ref w) = stlv.warning {
+        eprintln!("[sraw] WARN ({}): {}", path.display(), w);
+    }
     let gyro_calib = GyroCalib {
         hz: if ghz_raw > 0 { ghz_raw } else { 2000 },
         scale_gyro: if gscale_raw.is_finite() && gscale_raw > 1.0 {
@@ -790,7 +1193,8 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
 
     if entries.is_empty() {
         let mut off = header_size;
-        let mut fhdr = [0u8; 32];
+        let scan_hdr_len = (frame_hdr_size as usize).min(64).max(16);
+        let mut fhdr = vec![0u8; scan_hdr_len];
         fp.seek(SeekFrom::Start(off))?;
         while off.checked_add(frame_hdr_size).is_some_and(|e| e <= file_len) {
             if read_exact_at(&fp, off, &mut fhdr).is_err() {
@@ -862,6 +1266,7 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
         } else {
             12
         },
+        wb_flags,
         sample_adj,
         tc_packed,
         bext_time_ref,
@@ -873,11 +1278,14 @@ pub fn parse_sraw(path: &Path) -> io::Result<(SrawMetadata, Vec<FrameEntry>)> {
         wav_name,
         datetime_str,
         index_off,
+        clip_uid,
+        ring_drops,
         used_index,
         tail_gyro,
         clip_lens_model,
         clip_p1,
         gyro_calib,
+        stlv,
     };
 
     Ok((meta, entries))
@@ -1259,6 +1667,7 @@ mod tests {
             black_level: 512,
             white_level: 65535,
             bit_depth: 12,
+            wb_flags: 3,
             sample_adj: 0,
             tc_packed: 0,
             bext_time_ref: 0,
@@ -1270,11 +1679,14 @@ mod tests {
             wav_name: String::new(),
             datetime_str: "2026-12-19 14:14:35".to_string(),
             index_off: 0,
+            clip_uid: 0,
+            ring_drops: 0,
             used_index: true,
             tail_gyro: Vec::new(),
             clip_lens_model: "28-70mm F2.8 DG DN".to_string(),
             clip_p1: None,
             gyro_calib: GyroCalib::default(),
+            stlv: StlvInfo::default(),
         };
 
         let mut fhdr = [0u8; 64];
@@ -1316,5 +1728,115 @@ mod tests {
         assert_eq!(fm.format_ev().as_deref(), Some("+0.3 EV"));
         assert_eq!(fm.format_wb().as_deref(), Some("AWB A2 M1"));
         assert_eq!(fm.lens_model, "28-70mm F2.8 DG DN");
+    }
+
+    #[test]
+    fn test_stlv_three_state_and_v1_gate_and_extended_hdr() {
+        let dir = std::env::temp_dir().join(format!("sraw_stlv_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. v1 file with fake "STLV" at +416 must be gated to Absent
+        let mut v1_hdr = vec![0u8; 4096];
+        v1_hdr[0..8].copy_from_slice(SRAW_FILE_MAGIC);
+        v1_hdr[8..12].copy_from_slice(&1u32.to_le_bytes()); // version = 1
+        v1_hdr[416..420].copy_from_slice(SRAW_STLV_MAGIC);
+        assert_eq!(parse_stlv_header(&v1_hdr, 8192).status, StlvStatus::Absent);
+
+        // 2. Build valid v3.1 header with COPY_ON_TRIM (TCMX) + DROP_ON_TRIM (HLTH)
+        let mut hdr = vec![0u8; 4096];
+        hdr[0..8].copy_from_slice(SRAW_FILE_MAGIC);
+        hdr[8..12].copy_from_slice(&3u32.to_le_bytes());
+        hdr[16..20].copy_from_slice(&64u32.to_le_bytes());
+        hdr[20..24].copy_from_slice(&4u32.to_le_bytes());
+        hdr[40..48].copy_from_slice(&10u64.to_le_bytes());
+        hdr[48..52].copy_from_slice(&16u32.to_le_bytes());
+        hdr[64..68].copy_from_slice(&4096u32.to_le_bytes());
+        hdr[68..72].copy_from_slice(&64u32.to_le_bytes());
+        hdr[88..92].copy_from_slice(&3u32.to_le_bytes());
+        hdr[100..104].copy_from_slice(&0x0100_0040u32.to_le_bytes());
+        hdr[104..112].copy_from_slice(&48000u64.to_le_bytes());
+        hdr[364..372].copy_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_le_bytes());
+        hdr[412..416].copy_from_slice(&7u32.to_le_bytes());
+
+        let tcmx = StlvRecord {
+            tag: STLV_TAG_TCMX,
+            flags: 0, // COPY_ON_TRIM
+            data: vec![1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], // df_flag = 1
+        };
+        let hlth = StlvRecord {
+            tag: STLV_TAG_HLTH,
+            flags: STLV_FLAG_DROP_ON_TRIM,
+            data: vec![0xAA; 24],
+        };
+        let payload_len = pack_stlv_into_header(
+            &mut hdr,
+            &[tcmx.clone(), hlth.clone()],
+            STLV_STATE_SEALED,
+            STLV_SEQ_HW_VFC_SKIP,
+        )
+        .unwrap();
+        assert_eq!(payload_len % 8, 0);
+
+        // State 1: Intact
+        let st1 = parse_stlv_header(&hdr, 8192);
+        assert_eq!(st1.status, StlvStatus::Intact);
+        assert_eq!(st1.seq_mode, STLV_SEQ_HW_VFC_SKIP);
+        assert_eq!(st1.tcmx_df_flag(), Some(true));
+        assert_eq!(st1.records.len(), 2);
+
+        // State 2: Simulate legacy v3.0 trim.rs mutating bext_time_ref (+108 high bytes) without touching STLV
+        let mut legacy = hdr.clone();
+        legacy[104..112].copy_from_slice(&0x0000_0001_0000_BB80u64.to_le_bytes());
+        let st2 = parse_stlv_header(&legacy, 8192);
+        assert_eq!(st2.status, StlvStatus::LegacyTrimmed);
+        assert_eq!(st2.dropped_count, 1);
+        assert_eq!(st2.records.len(), 1);
+        assert_eq!(st2.records[0].tag, STLV_TAG_TCMX);
+        assert_eq!(st2.tcmx_df_flag(), Some(true));
+
+        // State 3: Flip 1 bit in STLV header or TLV payload -> Corrupt & safe fallback
+        let mut bad_hdr = hdr.clone();
+        bad_hdr[422] ^= 0x01;
+        assert_eq!(parse_stlv_header(&bad_hdr, 8192).status, StlvStatus::Corrupt);
+        let mut bad_tlv = hdr.clone();
+        bad_tlv[520] ^= 0x80;
+        assert_eq!(parse_stlv_header(&bad_tlv, 8192).status, StlvStatus::Corrupt);
+
+        // 3. Extended header_size = 8192 + wb_flags + clip_uid + ring_drops + 64B FRM3 fallback scan
+        let ext_path = dir.join("ext_hdr_8k.sraw");
+        let mut hdr8k = vec![0u8; 8192];
+        hdr8k[..4096].copy_from_slice(&hdr);
+        hdr8k[64..68].copy_from_slice(&8192u32.to_le_bytes());
+        let mut f = File::create(&ext_path).unwrap();
+        f.write_all(&hdr8k).unwrap();
+        let mut fhdr = [0u8; 64];
+        fhdr[0..4].copy_from_slice(&SRAW_FRAME_MAGIC.to_le_bytes());
+        fhdr[4..8].copy_from_slice(&42u32.to_le_bytes());
+        fhdr[8..12].copy_from_slice(&16u32.to_le_bytes());
+        f.write_all(&fhdr).unwrap();
+        f.write_all(&[0x11u8; 16]).unwrap();
+        drop(f);
+
+        let (meta, entries) = parse_sraw(&ext_path).unwrap();
+        assert_eq!(meta.header_size, 8192);
+        assert_eq!(meta.wb_flags, 3);
+        assert_eq!(meta.clip_uid, 0xDEAD_BEEF_CAFE_BABE);
+        assert_eq!(meta.ring_drops, 7);
+        assert_eq!(meta.stlv.status, StlvStatus::Intact);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_offset, 8192);
+
+        // 4. BWF OriginatorReference clip_uid extraction
+        assert_eq!(
+            extract_clip_uid_from_originator_ref("C0001_0123456789abcdef"),
+            Some(0x0123_4567_89ab_cdef)
+        );
+        assert_eq!(
+            extract_clip_uid_from_originator_ref("SRAW_deadbeefcafebabe"),
+            Some(0xdead_beef_cafe_babe)
+        );
+        assert_eq!(extract_clip_uid_from_originator_ref("C0001"), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,6 +6,46 @@
 
 ---
 
+## 6.04 Reseal: Silent E-Shutter 1/12800 & 1/25600, NTSC 47.952p, UASP 32-Stream & SRAW v3.1 STLV (2027-01-02)
+
+Synced the latest hardware-verified `main`-branch features, zero-unclassified JSON patch manifests, 4 monolithic open-source plugins, and 2 GPLv2 UASP kernel modules under unified release **`6.04`**:
+
+### What's New & Fixed
+
+1. **Silent Electronic Shutter High-Speed Unlock (`1/12800` 14-bit & `1/25600` 12-bit)**:
+   - CP (single BL hook @ `0x2CC412`, [src/cp/eshutter/cp_eshutter_hooks.S](src/cp/eshutter/cp_eshutter_hooks.S)): strictly gated to Silent Mode (pure electronic shutter) stills, dynamically splitting **`1/12800` s (14-bit 1/3 EV; `1/12000` s 1/2 EV)** vs. **`1/25600` s (12-bit 1/3 EV; `1/16000` s 1/2 EV)** with fail-safe fallback to 14-bit; zero NVRAM / `SHR_min` modifications, keeping Mechanical / EFCS / Movie / Flash X-Sync locked at stock `≤ 1/8000` s;
+   - AP ([src/ap/build_ap.py](src/ap/build_ap.py)): data-only 7-byte `ShutterSpeed_opt` col19 enablement (`1/10000`..`1/25600`, keeping `1/32000` disabled), dynamically gated by stock `ap_ShutterSpeed_IsValueInRange`.
+2. **Full NTSC `47.952p` (`48000/1001`, exact 2× 23.976p slow-motion) Pipeline**:
+   - Added NTSC `47.952p` support to **`XAVC HS 5.8K>4K 1.2x`** (`0xAD`), **`XAVC S 5.8K>HD 1.2x`** (`0xAE`), and **`XAVC HS 4K 3:2 1.39x`** (renamed from `S35 4K 3:2`, plus unified `3.2K 1.1x` label);
+   - End-to-end CP `SYS_V mode 2` (`47.952 Hz`) + zero-error `SGC1` divisors + `AV-CAM.BIN` audio/video `StartTbl`/VFC overrides + `libmpr.so` isolated flag / NRT XML / RTMD / 2000 Hz gyro, 4 native `48p` OSD/Main1 icons, and hardening for `reader_entry` window, UI 1327/1335 notifications, EC fps whitelist, and `ENC_OPEN` reset.
+3. **External USB-C SSD UASP 32-Stream Kernel Modules (`/usr/kmod/`) & High-Throughput `librawrec.so`**:
+   - Added GPLv2 open-source kernel modules [patch/plugins/uas.ko](patch/plugins/uas.ko) and [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko) built from Sony's 4.9.337-scel kernel source (with the RTL9210 blacklist entry removed; reproducible builder in [src/raw_rec/build_uasp_kmod.py](src/raw_rec/build_uasp_kmod.py)) for automatic zero-race 32-stream UASP handoff (`qd=30`);
+   - Upgraded `librawrec.so` with UASP `QD=2` dual-slot writes (measured 943.6 MB/s), 4-stripe × 6-slot large-frame DMM pipeline within the 20 MiB pool, accurate CP Port-7 SplitEE RDC buffer strides, sustained-slow auto-stop protection, REC timer drop-second fix, and `0.98` speed gate margin.
+4. **SRAW v3.1 Poison-Safe `STLV` Header, Real UTC `CLKA` Anchor & Consumer Fixes (`SRAW Studio` / `decode_sraw.py`)**:
+   - Preserves 100% backward compatibility with `version = 3`, `0..415` base header, and `64 B FRM3`, adding sector-aligned `STLV` (`TCMX` / `GEOM` gravity vector / real UTC `CLKA` / `HLTH`) and monotonic `seq_mode=1` drop-frame skipping;
+   - Updated [tools/sraw_studio/](tools/sraw_studio/README_EN.md) (`sraw.rs`, `dng.rs`, `gyro.rs`, `trim.rs`, `srawfs.rs`, `audio.rs`, `app.rs`), [src/common/sraw_v3.py](src/common/sraw_v3.py), and [src/raw_rec/host/decode_sraw.py](src/raw_rec/host/decode_sraw.py) with `mode_crop_origin`, `ActiveArea`/`DefaultCrop`, decoupled `BaselineExposure`, SMPTE DF / ST 12-3 timecode, BWF `bext` `clip_uid` guard, and gravity-gated EXIF `274` orientation.
+5. **Custom AF Split-Brain Fix & Loader Test Hardening**:
+   - Hardened [src/af_plugin/src/af_core.c](src/af_plugin/src/af_core.c) to wait for S1/AF-ON release and eliminate split-brain during async subject switching (Creative Look+ `clk_profile_import.py` color hardening was published in prior commit `9afeaf8`).
+
+### Core Components, Native Plugins & UASP Modules Checksums (`6.04`, 100% Classified, 0 Unclassified, Verified via `patch/apply.py`)
+
+| Diff Manifest | Output Component | Output SHA-256 | Diff Runs |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `f618942d5e9325d633325e76c296d70b566fcc4cba34c1c96f17278248df2e9e` | `1827` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `1adbd2bb1e6b3c35b638a8242ba5b41550b7c03cbbaf35a9f838314621c225e7` | `1527` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `7cf403a60b0c4f0695343b5de89df594230aeb25b17c6c7c04a24ec75a5ab2e7` | `347` |
+
+| Bundled Open-Source Plugins / Kernel Modules (`.so` in `dev/nflasha15/lib/`, `.ko` in `dev/nflasha15/kmod/`) | Version | Size | SHA-256 |
+| --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) | `v1` | `161,296` B | `d759fb209788dd783b5e46597f86358a8ba165b1d250822be005a9e32b8eaf45` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so) | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so) | `v1` | `80,264` B | `8e17c7185a7b0ce9f475f0b390d70a1d10f25e2f8a572be48e45ffccc9134176` |
+| [patch/plugins/uas.ko](patch/plugins/uas.ko) | `4.9.337-scel` | `31,432` B | `516b8432b749d2278f3401e248fea81fa0fbca995dcf9289953d4e9cc1a4d6bf` |
+| [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko) | `4.9.337-scel` | `53,280` B | `ab7bcb600405d8b4690d9dd17b1eb4d1c5f8588887ca650b7c586c8d5e3c58bf` |
+
+---
+
 ## 6.04 Full Feature Source, Zero-Unclassified Diffs & Unified Plugin Loader (4 Monolithic Plugins) Sync (2026-12-30)
 
 Synced all newly developed `main`-branch feature source code, fully classified JSON patch manifests (`0` unclassified), and all 4 100%-original open-source monolithic `.so` plugins:

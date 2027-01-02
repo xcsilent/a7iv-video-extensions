@@ -73,6 +73,7 @@ typedef struct {
 
     pthread_mutex_t mu;
     pthread_cond_t has_chunk;
+    pthread_cond_t has_space;
 } rec_ctx_t;
 
 /* Standard 4 KiB sector-aligned Broadcast Wave (BWF) RIFF/WAVE header:

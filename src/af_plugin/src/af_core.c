@@ -96,6 +96,10 @@
 
 /* Wait time after switching Subject Detection out of Animal/Bird so CP completes unload */
 #define AF_CP_UNLOAD_WAIT_US        220000u
+/* Bounded polling while user holds AF (S1/AF-ON) or transient HAITA during async reload */
+#define AF_HOT_RELOAD_POLL_US       25000u
+#define AF_HOT_RELOAD_WAIT_AF_MS    15000u
+#define AF_HOT_RELOAD_WAIT_HAITA_MS 4000u
 
 typedef void     (*af_set_str_id_fn)(void *sprite, uint32_t str_id);
 typedef void     (*af_set_str_text_fn)(void *sprite, const char *text);
@@ -280,6 +284,9 @@ static uint8_t           g_sw_batch_mask = 0u;
 static af_mount_bind_fn          g_mount_bind_fn = af_real_mount_bind;
 static af_umount_fn              g_umount_fn     = af_real_umount_detach;
 static af_usleep_fn              g_usleep_fn     = af_real_usleep;
+static uint32_t                  g_hot_reload_poll_us       = AF_HOT_RELOAD_POLL_US;
+static uint32_t                  g_hot_reload_wait_af_ms    = AF_HOT_RELOAD_WAIT_AF_MS;
+static uint32_t                  g_hot_reload_wait_haita_ms = AF_HOT_RELOAD_WAIT_HAITA_MS;
 
 static char                      g_store_dir[160]   = A7IV_AF_STORE_DIR;
 static char                      g_tmp_dir[160]     = A7IV_AF_TMP_DIR;
@@ -2318,6 +2325,26 @@ static int af_stage_sections_to_tmp(const uint8_t *afm_buf, const a7iv_afm_heade
     return 0;
 }
 
+static void af_unlink_unused_tmp_targets(const a7iv_afm_header_v1_t *hdr) {
+    for (uint32_t tid = 0u; tid < A7IV_AFM_TARGET_COUNT; ++tid) {
+        int keep = 0;
+        if (hdr) {
+            for (uint32_t i = 0u; i < hdr->section_count; ++i) {
+                if (hdr->sections[i].target_id == tid) {
+                    keep = 1;
+                    break;
+                }
+            }
+        }
+        if (keep) continue;
+        const char *fn = a7iv_afm_target_filename(tid);
+        if (!fn) continue;
+        char p[256];
+        snprintf(p, sizeof(p), "%.159s/%.63s", g_tmp_dir, fn);
+        (void)unlink(p);
+    }
+}
+
 static int af_bind_staged_sections(const a7iv_afm_header_v1_t *hdr) {
     af_umount_all_targets();
     for (uint32_t i = 0u; i < hdr->section_count; ++i) {
@@ -2334,12 +2361,28 @@ static int af_bind_staged_sections(const a7iv_afm_header_v1_t *hdr) {
     return 0;
 }
 
-/* Check whether it is safe to toggle Subject Detection to target_hw (Shooting mode + no HAITA block).
- * MUST be called WITHOUT holding ap_ModelLock. */
+/* Read PRMID 408 (af_on_state_haita, 0x07FDB6E0 via 0x01B8CBF4) under ap_ModelLock.
+ * MUST be called WITHOUT holding g_mu or ap_ModelLock. */
+static uint32_t af_is_af_busy_unlocked(void) {
+    if (!g_appfw_base) return 0u;
+    typedef void      (*lock_fn)(void);
+    typedef uint32_t *(*u32_ptr_fn)(void);
+    lock_fn    do_lock   = (lock_fn)(g_appfw_base + AF_MODEL_LOCK_VA);
+    lock_fn    do_unlock = (lock_fn)(g_appfw_base + AF_MODEL_UNLOCK_VA);
+    u32_ptr_fn get_busy  = (u32_ptr_fn)(g_appfw_base + AF_TOUCH_BUSY_PTR_VA);
+    do_lock();
+    uint32_t busy = get_busy ? *get_busy() : 0u;
+    do_unlock();
+    return (busy == 1u) ? 1u : 0u;
+}
+
+/* Check whether it is safe to toggle Subject Detection to target_hw (Shooting mode + not AF-busy + no HAITA block).
+ * MUST be called WITHOUT holding g_mu or ap_ModelLock. */
 static int af_can_hot_reload_target_unlocked(uint32_t target_hw) {
     if (!g_appfw_base) return 0;
     uint32_t sys_mode = *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SYSTEM_MODE_VA);
     if (sys_mode != 2u && sys_mode != 3u) return 0; /* Only Still(2) or Movie(3) */
+    if (af_is_af_busy_unlocked() != 0u) return 0;    /* Do not switch while S1/AF-ON is active */
 
     typedef uint32_t (*restr_fn)(void);
     restr_fn page_r  = (restr_fn)(g_appfw_base + A7IV_AF_STOCK_SUBJ_RESTR_VA);
@@ -2354,6 +2397,68 @@ static int af_can_hot_reload_target_unlocked(uint32_t target_hw) {
         if (bird_r() != 0u) return 0;
     }
     return 1;
+}
+
+/* Wait until Subject Detection can be safely switched to target_hw, handling immediate S1/AF-ON
+ * presses during the async unload/stage/bind window.
+ * Returns:
+ *    1 = ready to call af_call_set_subject_detection_unlocked(target_hw)
+ *    0 = not reloadable (non-shooting mode, or still blocked after bounded timeout)
+ *   -1 = preempted by a newer pending job or worker shutdown
+ * MUST be called WITHOUT holding g_mu or ap_ModelLock. */
+static int af_wait_hot_reload_ready_unlocked(uint32_t target_hw, int wait_on_haita) {
+    if (!g_appfw_base) return 0;
+    if (af_can_hot_reload_target_unlocked(target_hw)) return 1;
+
+    struct timespec t_start;
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
+
+    for (;;) {
+        uint32_t sys_mode = *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SYSTEM_MODE_VA);
+        if (sys_mode != 2u && sys_mode != 3u) {
+            return 0; /* Playback / non-shooting: never block */
+        }
+
+        uint32_t af_busy = af_is_af_busy_unlocked();
+        if (!af_busy && !wait_on_haita) {
+            return 0;
+        }
+
+        struct timespec t_now;
+        clock_gettime(CLOCK_MONOTONIC, &t_now);
+        int64_t elapsed_ms = (int64_t)(t_now.tv_sec - t_start.tv_sec) * 1000LL +
+                             (int64_t)(t_now.tv_nsec - t_start.tv_nsec) / 1000000LL;
+        uint32_t cap_ms = af_busy
+                              ? __atomic_load_n(&g_hot_reload_wait_af_ms, __ATOMIC_ACQUIRE)
+                              : __atomic_load_n(&g_hot_reload_wait_haita_ms, __ATOMIC_ACQUIRE);
+        if (elapsed_ms >= (int64_t)cap_ms) {
+            return 0;
+        }
+
+        uint32_t poll_us = __atomic_load_n(&g_hot_reload_poll_us, __ATOMIC_ACQUIRE);
+        if (poll_us < 1000u) poll_us = 1000u;
+        struct timespec rt_dl;
+        clock_gettime(CLOCK_REALTIME, &rt_dl);
+        uint64_t ns = (uint64_t)rt_dl.tv_nsec + (uint64_t)poll_us * 1000ULL;
+        rt_dl.tv_sec  += (time_t)(ns / 1000000000ULL);
+        rt_dl.tv_nsec  = (long)(ns % 1000000000ULL);
+
+        pthread_mutex_lock(&g_mu);
+        if (g_has_pending_job || g_worker_stop) {
+            pthread_mutex_unlock(&g_mu);
+            return -1;
+        }
+        (void)pthread_cond_timedwait(&g_cv, &g_mu, &rt_dl);
+        int preempted = (g_has_pending_job || g_worker_stop) ? 1 : 0;
+        pthread_mutex_unlock(&g_mu);
+        if (preempted) {
+            return -1;
+        }
+
+        if (af_can_hot_reload_target_unlocked(target_hw)) {
+            return 1;
+        }
+    }
 }
 
 static void af_call_set_subject_detection_unlocked(uint32_t val) {
@@ -2380,6 +2485,7 @@ static void af_worker_apply_model_unlocked(int mode, const char *filename, uint3
     a7iv_afm_header_v1_t hdr;
     memset(&hdr, 0, sizeof(hdr));
     int err = 0;
+    int did_reload = 0;
 
     pthread_mutex_lock(&g_mu);
     uint8_t prev_slot = g_mounted_slot;
@@ -2404,6 +2510,13 @@ static void af_worker_apply_model_unlocked(int mode, const char *filename, uint3
         }
         if (af_validate_full_buf(buf, flen, &hdr) != 0) {
             err = -103;
+            goto finish;
+        }
+        /* Stage new sections into tmpfs atomically (write .tmp + rename -> new inode) BEFORE
+         * switching CP to Human(0), so existing bind-mounted old inodes remain intact and the
+         * Human(0) transition window is minimized to purely the 220 ms CP unload + bind mounts. */
+        if (af_stage_sections_to_tmp(buf, &hdr) != 0) {
+            err = -104;
             goto finish;
         }
     }
@@ -2435,53 +2548,110 @@ static void af_worker_apply_model_unlocked(int mode, const char *filename, uint3
         }
     }
 
-    if (need_unload && af_can_hot_reload_target_unlocked(cur_subj)) {
-        af_call_set_subject_detection_unlocked(A7IV_AF_SUBJ_VAL_HUMAN);
-        g_usleep_fn(AF_CP_UNLOAD_WAIT_US);
-        unloaded_hw = cur_subj;
+    if (need_unload) {
+        int wr1 = af_wait_hot_reload_ready_unlocked(cur_subj, 1);
+        if (wr1 < 0) {
+            /* Preempted by a newer switch request before touching mounts or hardware */
+            free(buf);
+            return;
+        }
+        if (wr1 == 0) {
+            /* If still in shooting mode, we cannot safely unload the active CP driver (e.g. AF/HAITA
+             * held past timeout): abort BEFORE touching /usr/sabin mounts so the running model stays intact. */
+            uint32_t sm_now = g_appfw_base
+                                  ? *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SYSTEM_MODE_VA)
+                                  : 0u;
+            if (sm_now == 2u || sm_now == 3u) {
+                err = -108;
+                goto finish;
+            }
+        } else {
+            cur_subj = *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SUBJ_GLOBAL_VA);
+            if (cur_subj == A7IV_AF_SUBJ_VAL_ANIMAL || cur_subj == A7IV_AF_SUBJ_VAL_BIRD) {
+                af_call_set_subject_detection_unlocked(A7IV_AF_SUBJ_VAL_HUMAN);
+                g_usleep_fn(AF_CP_UNLOAD_WAIT_US);
+                unloaded_hw = cur_subj;
+            }
+        }
     }
 
     if (activate) {
-        af_umount_all_targets();
-        af_unlink_tmp_targets();
-        if (af_stage_sections_to_tmp(buf, &hdr) != 0) {
-            err = -104;
-            if (unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
-                af_call_set_subject_detection_unlocked(unloaded_hw);
-            }
-            goto finish;
-        }
         if (af_bind_staged_sections(&hdr) != 0) {
             err = -105;
-            if (unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
+            if (unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD &&
+                af_wait_hot_reload_ready_unlocked(unloaded_hw, 1) > 0) {
                 af_call_set_subject_detection_unlocked(unloaded_hw);
             }
             goto finish;
         }
+        af_unlink_unused_tmp_targets(&hdr);
     } else {
         af_umount_all_targets();
         af_unlink_tmp_targets();
     }
 
-    int did_reload = 0;
+    uint32_t want_hw = 0xFFu;
     if (activate) {
-        if ((new_host_hw == A7IV_AF_SUBJ_VAL_ANIMAL || new_host_hw == A7IV_AF_SUBJ_VAL_BIRD) &&
-            af_can_hot_reload_target_unlocked(new_host_hw)) {
-            af_call_set_subject_detection_unlocked(new_host_hw);
-            did_reload = 1;
+        if (new_host_hw == A7IV_AF_SUBJ_VAL_ANIMAL || new_host_hw == A7IV_AF_SUBJ_VAL_BIRD) {
+            want_hw = new_host_hw;
         }
     } else if (same_host_reload) {
-        if (unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD && af_can_hot_reload_target_unlocked(unloaded_hw)) {
-            af_call_set_subject_detection_unlocked(unloaded_hw);
-            did_reload = 1;
+        if (unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
+            want_hw = unloaded_hw;
         }
     } else if (!unmount_only) {
         uint32_t final_hw = (restore_target_hw <= A7IV_AF_SUBJ_VAL_BIRD) ? restore_target_hw : unloaded_hw;
-        if (final_hw <= A7IV_AF_SUBJ_VAL_BIRD && af_can_hot_reload_target_unlocked(final_hw)) {
-            if (final_hw != A7IV_AF_SUBJ_VAL_HUMAN || cur_subj != A7IV_AF_SUBJ_VAL_HUMAN) {
-                af_call_set_subject_detection_unlocked(final_hw);
+        if (final_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
+            if (final_hw == A7IV_AF_SUBJ_VAL_HUMAN && unloaded_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
+                /* Already transitioned to Human(0) during Phase 1 unload; no second write needed. */
                 did_reload = 1;
+            } else if (final_hw != A7IV_AF_SUBJ_VAL_HUMAN || cur_subj != A7IV_AF_SUBJ_VAL_HUMAN) {
+                want_hw = final_hw;
             }
+        }
+    }
+
+    if (want_hw <= A7IV_AF_SUBJ_VAL_BIRD) {
+        int wr2 = af_wait_hot_reload_ready_unlocked(want_hw, 1);
+        if (wr2 < 0) {
+            /* Preempted after bind/umount: record real mount state for the next job without clobbering
+             * the newer job's optimistic active state or pending override. */
+            pthread_mutex_lock(&g_mu);
+            ++g_worker_gen;
+            if (activate) {
+                g_mounted_slot = hdr.host_slot;
+                g_mounted_hdr_crc = hdr.header_crc32;
+                snprintf(g_mounted_filename, sizeof(g_mounted_filename), "%.63s", filename);
+                snprintf(g_mounted_name, sizeof(g_mounted_name), "%s", hdr.default_name);
+            } else {
+                g_mounted_slot = A7IV_AFM_SLOT_NONE;
+                g_mounted_hdr_crc = 0u;
+                g_mounted_filename[0] = '\0';
+                g_mounted_name[0] = '\0';
+            }
+            pthread_mutex_unlock(&g_mu);
+            free(buf);
+            return;
+        }
+        if (wr2 > 0) {
+            af_call_set_subject_detection_unlocked(want_hw);
+            did_reload = 1;
+        }
+    }
+
+    /* Anti-split-brain guard: in shooting mode, if activating a custom model failed to switch HW
+     * to its host target (e.g. AF/HAITA held past timeout), never leave stale /usr/sabin mounts,
+     * active.state=1, or g_active_custom_atomic=1 while HW sits on Human(0) or another target! */
+    if (activate && g_appfw_base &&
+        (new_host_hw == A7IV_AF_SUBJ_VAL_ANIMAL || new_host_hw == A7IV_AF_SUBJ_VAL_BIRD)) {
+        uint32_t sys_mode_now = *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SYSTEM_MODE_VA);
+        uint32_t hw_now = *(const volatile uint32_t *)(g_appfw_base + A7IV_AF_SUBJ_GLOBAL_VA);
+        if ((sys_mode_now == 2u || sys_mode_now == 3u) && !did_reload && hw_now != new_host_hw) {
+            af_umount_all_targets();
+            af_unlink_tmp_targets();
+            (void)af_save_state_to_disk(0, 0u, 0u, NULL);
+            err = -107;
+            goto finish;
         }
     }
 
@@ -2529,7 +2699,7 @@ finish:
         if (did_reload) ++g_reload_count;
         af_write_status_locked(activate ? "activate" : (unmount_only ? "exit_external" : "restore_stock"));
     } else {
-        if (err == -104 || err == -105) {
+        if (err == -105 || err == -107) {
             g_mounted_slot = A7IV_AFM_SLOT_NONE;
             g_mounted_hdr_crc = 0u;
             g_mounted_filename[0] = '\0';
@@ -2537,7 +2707,7 @@ finish:
         }
         if (!g_has_pending_job) {
             if (g_mounted_slot != A7IV_AFM_SLOT_NONE && g_mounted_filename[0] != '\0') {
-                /* Pre-umount failure (-100..-103): keep UI synced with the still-mounted model! */
+                /* Pre-umount failure (-100..-104): keep UI synced with the still-mounted model! */
                 g_active_slot = g_mounted_slot;
                 g_active_hdr_crc = g_mounted_hdr_crc;
                 snprintf(g_active_filename, sizeof(g_active_filename), "%.63s", g_mounted_filename);
@@ -2553,7 +2723,7 @@ finish:
                 __atomic_store_n(&g_active_custom_atomic, 0, __ATOMIC_RELEASE);
             }
         }
-        af_write_status_locked(activate ? "activate_err" : "restore_err");
+        af_write_status_locked((err == -107 || err == -108) ? "activate_blocked" : (activate ? "activate_err" : "restore_err"));
     }
     pthread_mutex_unlock(&g_mu);
     af_kick_ui();
@@ -4301,7 +4471,17 @@ void af_test_configure(const char *store_dir, const char *tmp_dir, const char *s
     if (mount_fn)  g_mount_bind_fn = mount_fn;
     if (umount_fn) g_umount_fn = umount_fn;
     if (usleep_fn) g_usleep_fn = usleep_fn;
+    g_hot_reload_poll_us       = AF_HOT_RELOAD_POLL_US;
+    g_hot_reload_wait_af_ms    = AF_HOT_RELOAD_WAIT_AF_MS;
+    g_hot_reload_wait_haita_ms = AF_HOT_RELOAD_WAIT_HAITA_MS;
     pthread_mutex_unlock(&g_mu);
+}
+
+__attribute__((visibility("default")))
+void af_test_set_wait_limits(uint32_t poll_us, uint32_t wait_af_ms, uint32_t wait_haita_ms) {
+    __atomic_store_n(&g_hot_reload_poll_us, poll_us, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_hot_reload_wait_af_ms, wait_af_ms, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_hot_reload_wait_haita_ms, wait_haita_ms, __ATOMIC_RELEASE);
 }
 
 __attribute__((visibility("default")))

@@ -12,7 +12,7 @@
  * so default SSD builds remain 100% decoupled from internal camera card slots.
  */
 
-#define CARD_SPEED_SAFETY_MARGIN 0.90
+#define CARD_SPEED_SAFETY_MARGIN 0.98
 #define CARD_BENCH_MB            24
 
 /* Per-slot cached card benchmark (0=Slot1/A:, 1=Slot2/B:) & clip sequence tracking */
@@ -704,6 +704,8 @@ static int store_truncate_file(uint64_t fd, uint64_t new_size) {
     (void)fd; (void)new_size;
     return -ENOSYS;
 }
+
+static void store_mark_io_aborted(void) {}
 
 static void store_on_suspend(void) {
     /* Wait briefly for any in-flight PrFILE2 auto-bench write to finish before suspend */

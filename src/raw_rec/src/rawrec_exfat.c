@@ -62,6 +62,7 @@ typedef struct {
     int            mu_init;
     int            fd;
     int            used_direct;
+    volatile int   io_aborted; /* 1 after fatal device write error (-EIO/-ENODEV): skip metadata commits */
     char           dev_path[64];
     pthread_mutex_t mu;
 
@@ -205,13 +206,23 @@ static int exfat_pread_aligned(const exfat_vol_t *v, void *buf, uint32_t len, ui
     return 0;
 }
 
-static int exfat_pwrite_aligned(const exfat_vol_t *v, const void *buf, uint32_t len, uint64_t off) {
+static void exfat_mark_io_aborted(exfat_vol_t *v) {
+    if (!v) return;
+    __atomic_store_n(&v->io_aborted, 1, __ATOMIC_RELEASE);
+}
+
+static int exfat_pwrite_aligned(exfat_vol_t *v, const void *buf, uint32_t len, uint64_t off) {
+    if (__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) return -1;
     const unsigned char *p = (const unsigned char *)buf;
     uint32_t done = 0U;
     while (done < len) {
         ssize_t w = pwrite(v->fd, p + done, len - done, (off_t)(off + done));
         if (w <= 0) {
-            if (w < 0 && errno == EINTR) continue;
+            int e = (w < 0) ? errno : EIO;
+            if (w < 0 && e == EINTR) continue;
+            if (e == EIO || e == ENODEV || e == ENXIO || e == EROFS) {
+                __atomic_store_n(&v->io_aborted, 1, __ATOMIC_RELEASE);
+            }
             return -1;
         }
         done += (uint32_t)w;
@@ -240,6 +251,7 @@ static int exfat_meta_read(exfat_vol_t *v, uint64_t off, void *dst, uint32_t len
 }
 
 static int exfat_meta_write(exfat_vol_t *v, uint64_t off, const void *src, uint32_t len) {
+    if (__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) return -1;
     const unsigned char *in = (const unsigned char *)src;
     uint32_t pos = 0U;
     uint32_t align = (v->sec_bytes > 4096U) ? v->sec_bytes : 4096U;
@@ -1174,6 +1186,7 @@ static uint32_t exfat_next_clip_num(exfat_vol_t *v) {
 /* ---------- Remove File inside /A7IV_RAW ---------- */
 static int exfat_remove(exfat_vol_t *v, const char *path) {
     if (!v || !v->mounted) return -1;
+    if (__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) return -EIO;
     const char *base = exfat_basename(path);
     if (!base[0]) return -1;
 
@@ -1692,6 +1705,17 @@ static int exfat_close(exfat_vol_t *v, uint64_t fd) {
     exfat_file_t *f = &v->files[fd - 1ULL];
     if (!f->in_use) return -1;
 
+    if (__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) {
+        /* Device failed or was hot-unplugged: release memory only, NEVER write FAT/Bitmap/dir entries. */
+        pthread_mutex_lock(&v->mu);
+        exfat_file_trim_locked(v, f, 0U);
+        if (f->extents) free(f->extents);
+        if (f->stage_buf) free(f->stage_buf);
+        memset(f, 0, sizeof(*f));
+        pthread_mutex_unlock(&v->mu);
+        return -EIO;
+    }
+
     int err = exfat_file_flush_stage(v, f);
 
     pthread_mutex_lock(&v->mu);
@@ -1723,13 +1747,14 @@ static int exfat_close(exfat_vol_t *v, uint64_t fd) {
         }
     }
     if (err != 0) {
-        /* Roll back ALL allocated clusters on any close error so zero clusters leak in bitmap */
+        /* Roll back ALL allocated clusters on any close error so zero clusters leak in bitmap,
+         * unless io_aborted is set (device already dead/unplugged -> skip disk I/O and fdatasync). */
         exfat_file_trim_locked(v, f, 0U);
-        if (bm_flushed) {
+        if (bm_flushed && !__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) {
             (void)exfat_bm_flush_locked(v, f);
             (void)fdatasync(v->fd);
         }
-    } else {
+    } else if (!__atomic_load_n(&v->io_aborted, __ATOMIC_ACQUIRE)) {
         (void)fdatasync(v->fd);
     }
 

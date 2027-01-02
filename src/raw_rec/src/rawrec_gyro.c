@@ -27,6 +27,10 @@ typedef struct {
     uint64_t total_bytes;
     int      have_seq;
     uint8_t  lmb_delay;  /* Sony CP LMB delay D (0x014B06D8): 2=50/60p, 3=S35<=30p, 4=2V<=30p */
+    /* Opening ~100 ms gravity accumulator (200 samples @ 2000 Hz) for v3.1 GEOM TLV */
+    uint32_t grav_n;
+    double   grav_sum[3];
+    double   grav_sum_sq[3];
 } p2_gyro_state_t;
 
 static void p2_gyro_init(p2_gyro_state_t *g) {
@@ -131,6 +135,16 @@ static uint32_t p2_gyro_pack_lmb_slot(p2_gyro_state_t *g, const unsigned char *s
             unsigned char *dst = sbuf + scnt * 12U;
             memcpy(dst + 0U, s + 7U, 6U); /* gx, gy, gz */
             memcpy(dst + 6U, s + 1U, 6U); /* ax, ay, az */
+            if (g->grav_n < 200U) {
+                int16_t ax = (int16_t)((uint16_t)s[1] | ((uint16_t)s[2] << 8));
+                int16_t ay = (int16_t)((uint16_t)s[3] | ((uint16_t)s[4] << 8));
+                int16_t az = (int16_t)((uint16_t)s[5] | ((uint16_t)s[6] << 8));
+                double dax = (double)ax, day = (double)ay, daz = (double)az;
+                g->grav_sum[0] += dax; g->grav_sum_sq[0] += dax * dax;
+                g->grav_sum[1] += day; g->grav_sum_sq[1] += day * day;
+                g->grav_sum[2] += daz; g->grav_sum_sq[2] += daz * daz;
+                g->grav_n++;
+            }
             ++scnt;
         }
     }
@@ -170,6 +184,32 @@ static uint32_t p2_gyro_pack_lmb_slot(p2_gyro_state_t *g, const unsigned char *s
     g->calib.slot_count++;
     g->calib.total_samples += scnt;
     return scnt;
+}
+
+/* Compute gated start-of-clip gravity vector (in g) from opening ~100 ms LMB accel samples.
+ * Returns sample count (>0) only when ||g|| in [0.85, 1.15] and per-axis std <= 0.15g. */
+static inline uint16_t p2_gyro_get_gated_gravity(const p2_gyro_state_t *g, float out_xyz[3]) {
+    out_xyz[0] = 0.0f; out_xyz[1] = 0.0f; out_xyz[2] = 0.0f;
+    if (!g || g->grav_n < 40U) return 0U;
+    double scale_a = (g->calib.scale_accel > 1.0f && g->calib.scale_accel < 100000.0f)
+                         ? (double)g->calib.scale_accel
+                         : 8192.0;
+    double n = (double)g->grav_n;
+    double mean_g[3];
+    for (int i = 0; i < 3; ++i) {
+        double m_raw = g->grav_sum[i] / n;
+        double var_raw = (g->grav_sum_sq[i] / n) - (m_raw * m_raw);
+        if (var_raw < 0.0) var_raw = 0.0;
+        double var_g = var_raw / (scale_a * scale_a);
+        if (var_g > 0.0225) return 0U; /* std > 0.15g -> camera moving */
+        mean_g[i] = (m_raw - (double)g->calib.accel_offset[i]) / scale_a;
+    }
+    double norm2 = mean_g[0] * mean_g[0] + mean_g[1] * mean_g[1] + mean_g[2] * mean_g[2];
+    if (norm2 < 0.7225 || norm2 > 1.3225) return 0U; /* ||g|| outside [0.85g, 1.15g] */
+    out_xyz[0] = (float)mean_g[0];
+    out_xyz[1] = (float)mean_g[1];
+    out_xyz[2] = (float)mean_g[2];
+    return (uint16_t)(g->grav_n > 65535U ? 65535U : g->grav_n);
 }
 
 static int p2_gyro_dma_read_slot(uint64_t probe_phys, const unsigned char *va_probe,

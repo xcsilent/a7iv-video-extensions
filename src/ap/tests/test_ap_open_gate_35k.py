@@ -62,6 +62,10 @@ class Replay:
             mu.mem_write(dst, bytes(mu.mem_read(src, count)))
         elif off == 0x2136C4:
             mu.reg_write(REGS[0], 1)
+        elif off == 0x13CDF4:
+            # Rebase 64-bit absolute kernel jump-table target from 0xFFFFFFC001000000 to BASE
+            mu.reg_write(REGS[8], (mu.reg_read(REGS[8]) - 0xFFFFFFC001000000) + BASE)
+            return
         else:
             return
         mu.reg_write(arm.UC_ARM64_REG_PC, mu.reg_read(arm.UC_ARM64_REG_LR))
@@ -425,6 +429,97 @@ class Profile35kPathTests(unittest.TestCase):
             r.mu.mem_write(a1 + 0xBB8, struct.pack("<Q", RAM + 0x4900))
             r.call(0x1406A0, a1, a2)
             self.assertEqual(len(released), expect_release, (patched, push_ret))
+
+    def test_av_ntsc_47952p_and_95904p_starttbl_and_audio_sync(self) -> None:
+        """Verify AV-CAM normal (0x171120) & CacheRec (0x16297C) ENC_OPEN IPC latch (+0x8F/+0x127 clear),
+        HEVC 4K & AVC 1080p StartTbl P/Q, and audio/VFC sync hooks."""
+        # 1. Both normal ENC_OPEN/ENC_OPEN2 (0x171120 -> 0x172034) and CacheRec (0x16297C -> 0x163504)
+        for hook_va, target_va, prm_sz in ((0x171120, 0x172034, 152), (0x171120, 0x172034, 304), (0x16297C, 0x163504, 152)):
+            for flag, exp_hevc_pq, exp_avc_pq in ((0, None, None), (1, (5005, 240000), (2002, 192000)), (2, (2002, 192000), (1001, 192000))):
+                replay = Replay(True, AV_PLAN)
+                cmd, prm = RAM + 0x5000, RAM + 0x5100
+                replay.mu.mem_write(prm, bytes(320))
+                replay.mu.mem_write(prm + 0x8F, bytes([flag]))
+                if prm_sz >= 304:
+                    replay.mu.mem_write(prm + 0x127, bytes([flag]))
+                replay.mu.mem_write(cmd + 8, struct.pack("<QI", prm, prm_sz))
+                replay.mu.reg_write(REGS[0], RAM + 0x5200)
+                replay.mu.reg_write(REGS[1], cmd)
+                replay.mu.reg_write(arm.UC_ARM64_REG_SP, STACK)
+                replay.mu.reg_write(arm.UC_ARM64_REG_LR, STOP)
+                replay.mu.emu_start(BASE + hook_va, BASE + target_va, count=100)
+                self.assertEqual(struct.unpack("<I", replay.mu.mem_read(BASE + 0xB8A7D8, 4))[0], flag)
+                # P1-1: audioInputChForOutputCh2_3 (+0x8F, and Proxy +0x127 for EncOpen2) cleared back to 0!
+                self.assertEqual(replay.mu.mem_read(prm + 0x8F, 1)[0], 0)
+                if prm_sz >= 304:
+                    self.assertEqual(replay.mu.mem_read(prm + 0x127, 1)[0], 0)
+
+                if hook_va == 0x171120 and prm_sz == 152:
+                    # Standard 3840x2160 HEVC StartTbl (5.8K>4K 47.952p)
+                    replay.prepare(31, 1, 0, 2160)
+                    self.assertEqual(replay.call(0x214664, HANDLER, REQUEST, OUTPUT), 1)
+                    tbl_ptr = struct.unpack("<Q", replay.mu.mem_read(HANDLER + 0xE000, 8))[0]
+                    if exp_hevc_pq is None:
+                        self.assertNotEqual(tbl_ptr, HANDLER + 0xE010)
+                    else:
+                        self.assertEqual(tbl_ptr, HANDLER + 0xE010)
+                        prof = bytes(replay.mu.mem_read(HANDLER + 0xE010, 256))
+                        self.assertEqual(struct.unpack_from("<H", prof, 0xCE)[0], exp_hevc_pq[0])
+                        self.assertEqual(struct.unpack_from("<I", prof, 0xD0)[0], exp_hevc_pq[1])
+
+                    # Standard 1920x1080 AVC StartTbl (5.8K>HD 47.952p: *(H+0xE000)=0, *(H+0xDFF8)=row14)
+                    avc_replay = Replay(True, AV_PLAN)
+                    avc_replay.mu.mem_write(BASE + 0xB8A7D8, struct.pack("<I", flag))
+                    avc_src = BASE + 0x39BCCC + 14 * 256
+                    avc_replay.mu.mem_write(HANDLER + 0xDFF8, struct.pack("<QQ", avc_src, 0))
+                    avc_replay.mu.mem_write(HANDLER + 0xE010, bytes(256))
+                    avc_replay.mu.mem_write(OUTPUT + 8, struct.pack("<HH", 1920, 1080))
+                    avc_replay.mu.reg_write(REGS[19], HANDLER)
+                    avc_replay.mu.reg_write(REGS[20], OUTPUT)
+                    avc_replay.mu.reg_write(arm.UC_ARM64_REG_SP, STACK)
+                    avc_replay.mu.emu_start(BASE + 0x21480C, BASE + 0x214810, count=300)
+                    avc_ptr = struct.unpack("<Q", avc_replay.mu.mem_read(HANDLER + 0xDFF8, 8))[0]
+                    if exp_avc_pq is None:
+                        self.assertEqual(avc_ptr, avc_src)
+                    else:
+                        self.assertEqual(avc_ptr, HANDLER + 0xE010)
+                        prof = bytes(avc_replay.mu.mem_read(HANDLER + 0xE010, 256))
+                        self.assertEqual(struct.unpack_from("<H", prof, 0xD2)[0], exp_avc_pq[0])
+                        self.assertEqual(struct.unpack_from("<I", prof, 0xD4)[0], exp_avc_pq[1])
+
+        # 1b. NULL prmAddress (x8 == 0) MUST still clear stale 0xB8A7D8 in both normal & CacheRec ENC_OPEN
+        for hook_va, target_va in ((0x171120, 0x172034), (0x16297C, 0x163504)):
+            for prev_flag in (1, 2):
+                replay = Replay(True, AV_PLAN)
+                cmd = RAM + 0x5000
+                replay.mu.mem_write(BASE + 0xB8A7D8, struct.pack("<I", prev_flag))
+                replay.mu.mem_write(cmd + 8, struct.pack("<QI", 0, 0))
+                replay.mu.reg_write(REGS[0], RAM + 0x5200)
+                replay.mu.reg_write(REGS[1], cmd)
+                replay.mu.reg_write(arm.UC_ARM64_REG_SP, STACK)
+                replay.mu.reg_write(arm.UC_ARM64_REG_LR, STOP)
+                replay.mu.emu_start(BASE + hook_va, BASE + target_va, count=100)
+                self.assertEqual(struct.unpack("<I", replay.mu.mem_read(BASE + 0xB8A7D8, 4))[0], 0, (hex(hook_va), prev_flag))
+
+        # 2. Audio rational (0x13CDD0), 90 kHz audio offset (0x13BBAC), integer fps (0x19BA30), 1001-flag (0x19BAA4)
+        replay = Replay(True, AV_PLAN)
+        aud, p_num, p_den = RAM + 0x6000, RAM + 0x6200, RAM + 0x6204
+        replay.mu.mem_write(aud, bytes(0x200))
+        replay.mu.mem_write(aud + 0x1B0, struct.pack("<I", 48000))  # 48 kHz audio sample rate
+        for flag, rate_enum, exp_aud, exp_int, exp_drop, exp_16f_samples in (
+            (0, 4, (50000, 1000), 50, 0, 15360),   # PAL 50p untouched: 16 * 960 = 15360
+            (0, 6, (50000, 1000), 100, 0, 7680),   # PAL 100p untouched: 16 * 480 = 7680
+            (1, 4, (48000, 1001), 48, 1, 16016),   # NTSC 47.952p: exact 16 * 1001 = 16016 (zero drift!)
+            (2, 6, (48000, 1001), 96, 1, 8008),    # NTSC 95.904p: exact 8 * 1001 = 8008 (zero drift!)
+            (1, 3, (60000, 1001), 30, 1, 25625),   # Stock 29.97p unaffected even if flag=1
+        ):
+            replay.mu.mem_write(BASE + 0xB8A7D8, struct.pack("<I", flag))
+            replay.mu.mem_write(aud + 0xE8, bytes([rate_enum]))
+            replay.call(0x13CDD0, aud, p_num, p_den)
+            self.assertEqual(struct.unpack("<II", replay.mu.mem_read(p_num, 8)), exp_aud, (flag, rate_enum))
+            self.assertEqual(replay.call(0x19BA30, rate_enum), exp_int, (flag, rate_enum))
+            self.assertEqual(replay.call(0x19BAA4, rate_enum), exp_drop, (flag, rate_enum))
+            self.assertEqual(replay.call(0x13BBAC, aud, 16), exp_16f_samples, (flag, rate_enum))
 
 
 if __name__ == "__main__":

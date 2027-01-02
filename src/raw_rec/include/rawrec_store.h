@@ -68,6 +68,9 @@ typedef struct {
     uint32_t exfat_sec_bytes;   /* exFAT bytes per sector */
     uint32_t max_sectors_kb;    /* current /sys/block/sdX/queue/max_sectors_kb (0 if N/A) */
     uint32_t max_hw_sectors_kb; /* /sys/block/sdX/queue/max_hw_sectors_kb (0 if N/A) */
+    int      is_uasp;           /* 1 when USB disk interface is bound to kernel uas driver */
+    uint32_t queue_depth;       /* /sys/block/sdX/device/queue_depth (e.g. 30 on 32-stream UASP, 1 on BOT) */
+    int      uasp_kmod_rc;      /* 0=uas loaded, -ENOENT=no .ko found, <0=errno */
     double   speed_mbs;         /* measured MB/s (-1.0 if unmeasured) */
     int      bench_failed;      /* 1 if last speed test failed on this disk */
     uint32_t drives_mask;       /* internal Fsys drive mask (0 in SSD mode) */

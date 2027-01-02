@@ -6,6 +6,46 @@
 
 ---
 
+## 6.04 全特性重封：静音电子快门 1/12800 & 1/25600、NTSC 47.952p、UASP 32-Stream 与 SRAW v3.1 STLV（2027-01-02）
+
+以统一发行号 **`6.04`** 同步主分支最新真机验证特性、零未归类 JSON 差分清单、4 份单体开源插件与 2 份 UASP 内核模块：
+
+### 本次新增与修复
+
+1. **静态静音电子快门高速解限（`1/12800` 14-bit & `1/25600` 12-bit）**：
+   - CP（`0x2CC412` 1 处 BL Hook，[src/cp/eshutter/cp_eshutter_hooks.S](src/cp/eshutter/cp_eshutter_hooks.S)）：严格门控静态照片 + 静音模式（纯电子快门），按实时 14-bit / 12-bit 读出位深与 EV 步进动态开放至 **`1/12800` s（14-bit 1/3 EV；`1/12000` s 1/2 EV）** 与 **`1/25600` s（12-bit 1/3 EV；`1/16000` s 1/2 EV）**，异常回退 14-bit；零 NVRAM / `SHR_min` 改动，机械快门、EFCS、视频与闪光灯 X-Sync 严格锁定原厂 `≤ 1/8000` s；
+   - AP（[src/ap/build_ap.py](src/ap/build_ap.py)）：仅开启 `ShutterSpeed_opt` 7 字节 col19 可见位（`1/10000`..`1/25600`，`1/32000` 保持关闭），由原厂 `ap_ShutterSpeed_IsValueInRange` 对齐 CP 实时上限与步进。
+2. **NTSC 制式 `47.952p`（`48000/1001`，严格 2× 23.976p 慢放）全链路支持**：
+   - 为 **`XAVC HS 5.8K>4K 1.2x`**（`0xAD`）、**`XAVC S 5.8K>HD 1.2x`**（`0xAE`）与 **`XAVC HS 4K 3:2 1.39x`**（原 `S35 4K 3:2`，同步统一 3.2K 菜单标签为 `3.2K 1.1x`）新增 NTSC `47.952p` 支持；
+   - CP `SYS_V mode 2`（`47.952 Hz`）+ 零误差 `SGC1` 分频 + `AV-CAM.BIN` 音视频 `StartTbl`/VFC 协同覆写 + `libmpr.so` 独立标志位封装与 NRT XML / RTMD / 2000 Hz 陀螺仪闭环，配套新增 4 枚原生 `48p` OSD/Main1 图标，并加固 `reader_entry` 窗口、UI 1327/1335 通知、EC 帧率白名单与 `ENC_OPEN` 状态清理。
+3. **外置 USB-C SSD UASP 32-Stream 内核模块（`/usr/kmod/`）与 `librawrec.so` 大帧满速写入**：
+   - 新增基于官方 4.9.337-scel 内核源码构建的 GPLv2 开源模块 [patch/plugins/uas.ko](patch/plugins/uas.ko) 与 [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko)（移除 RTL9210 误封黑名单，构建脚本位于 [src/raw_rec/build_uasp_kmod.py](src/raw_rec/build_uasp_kmod.py)），支持开机零竞态自动移交 UASP 32-stream（`qd=30`）；
+   - `librawrec.so` 升级支持 UASP `QD=2` 双槽并发（实测 943.6 MB/s）、单 20 MiB DMM 内 4-Stripe × 6 槽大帧流水线、CP Port-7 SplitEE 真实 RDC 步长对齐、持续欠速自动停录保护、REC 计时器防跳秒以及 `0.98` 测速门禁。
+4. **SRAW v3.1 防毒化 `STLV` 扩展头、UTC 时钟锚点与消费端（SRAW Studio / `decode_sraw.py`）修复**：
+   - 在保持 `version = 3`、`0..415` 基础头与 `64 B FRM3` 向后兼容的前提下，写入扇区对齐 `STLV`（`TCMX` / `GEOM` 重力矢量 / 真实 UTC `CLKA` / `HLTH`）并升级单调 `seq_mode=1` 掉帧跳号；
+   - 同步更新 [tools/sraw_studio/](tools/sraw_studio/README.md)（`sraw.rs` / `dng.rs` / `gyro.rs` / `trim.rs` / `srawfs.rs` / `audio.rs` / `app.rs`）、[src/common/sraw_v3.py](src/common/sraw_v3.py) 与 [src/raw_rec/host/decode_sraw.py](src/raw_rec/host/decode_sraw.py)：新增 `mode_crop_origin`、`ActiveArea`/`DefaultCrop`、解耦 `BaselineExposure`、SMPTE DF / ST 12-3 时间码、BWF `bext` `clip_uid` 配对校验与重力门控 EXIF `274` 方向。
+5. **自定义 AF 插件防脑裂修复与 Loader 测试加固**：
+   - [src/af_plugin/src/af_core.c](src/af_plugin/src/af_core.c) 修复异步主体切换竞态，等待 S1/AF-ON 释放并消除切体状态脑裂（创意外观+ `clk_profile_import.py` 色彩硬化已于前序提交 `9afeaf8` 先行发布）。
+
+### 核心组件、原生插件与 UASP 内核模块校验信息（`6.04`，全分类 0 未归类项，`patch/apply.py` 逐字节验证通过）
+
+| 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
+| --- | --- | --- | ---: |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `f618942d5e9325d633325e76c296d70b566fcc4cba34c1c96f17278248df2e9e` | `1827` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `1adbd2bb1e6b3c35b638a8242ba5b41550b7c03cbbaf35a9f838314621c225e7` | `1527` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `7cf403a60b0c4f0695343b5de89df594230aeb25b17c6c7c04a24ec75a5ab2e7` | `347` |
+
+| 配套开源插件 / 内核模块（`.so` 放 `dev/nflasha15/lib/`，`.ko` 放 `dev/nflasha15/kmod/`） | 版本 | 大小 | SHA-256 |
+| --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so) | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so) | `v1` | `161,296` B | `d759fb209788dd783b5e46597f86358a8ba165b1d250822be005a9e32b8eaf45` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so) | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so) | `v1` | `80,264` B | `8e17c7185a7b0ce9f475f0b390d70a1d10f25e2f8a572be48e45ffccc9134176` |
+| [patch/plugins/uas.ko](patch/plugins/uas.ko) | `4.9.337-scel` | `31,432` B | `516b8432b749d2278f3401e248fea81fa0fbca995dcf9289953d4e9cc1a4d6bf` |
+| [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko) | `4.9.337-scel` | `53,280` B | `ab7bcb600405d8b4690d9dd17b1eb4d1c5f8588887ca650b7c586c8d5e3c58bf` |
+
+---
+
 ## 6.04 全特性源码、全分类差分与统一插件加载器（4 单体开源插件）同步（2026-12-30）
 
 同步 `main` 主分支全部新开发特性源码、零未归类项 JSON 差分清单及统一插件架构下的 4 份 100% 原创开源 `.so` 插件：

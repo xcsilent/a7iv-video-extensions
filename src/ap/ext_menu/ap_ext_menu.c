@@ -40,6 +40,8 @@ typedef uint64_t u64;
 #define M1A  __attribute__((section(".text.ext_m1_a"), noinline))
 #define PROCAM __attribute__((section(".text.ext_procam"), noinline))
 #define AUX  __attribute__((section(".text.ext_aux"), noinline))
+#define NTSC __attribute__((section(".text.ext_ntsc"), noinline))
+#define P48B __attribute__((section(".text.ext_48p_b"), noinline))
 #define CONFIRM PROCAM
 
 enum {
@@ -87,6 +89,11 @@ typedef struct {
 #endif
     u32 pcie_gen2;               /* Non-zero while AP-CP PCIe ch0 was boosted to Gen2 for 3.2K 100p */
     u32 interlock_dirty;         /* P1-10: set by ext_format_interlock, flushed outside model lock */
+#ifdef EXT_MENU_ICONS
+    u64 fps48_img_data[5][4];    /* 5 lazy 48p/47.95p libra::ImageData (r0, r1, r2, m1_norm, m1_sel) */
+    u32 fps48_ids[5];            /* Registered dynamic ResIDs for 0x18B4D88 & Main1/Fn items 149/170 */
+    u32 fps48_tried;             /* Single-attempt guard for 48p icons (zero cost unless NTSC 48p used) */
+#endif
 } State;
 
 #ifdef EXT_MENU_ICONS
@@ -116,6 +123,7 @@ extern unsigned char ext_pages[], ext_items[], ext_parents[], ext_raw_ui[],
 extern unsigned char ext_layout0[], ext_layout1[], ext_layout2[], ext_layout3[] H;
 extern unsigned char ext_image_base[] H;
 extern u32 ext_format_value H;     /* 0x7FEAED0 */
+extern void ext_native_fps_str_copy(void *dst, const char *src) H; /* 0x1856CFC */
 extern const volatile u32 ext_hs_rate_value H, ext_s4k_rate_value H,
     ext_hd_rate_value H, ext_si4k_rate_value H;
 extern const volatile u32 ext_s35_shooting_value H; /* 0x7FEC918: 0=ON, 1=AUTO, 2=OFF */
@@ -385,7 +393,7 @@ AUX static void ext_ensure_menu_icons(void) {
     __atomic_store_n(&ext_state.icons_tried, all_ok ? 0xFFU : (st + 1U), __ATOMIC_RELEASE);
 }
 
-AUX u32 ext_hud_icon_resolve(u32 native_id) {
+CB u32 ext_hud_icon_resolve(u32 native_id) {
     /* Only replace actual 96x32 XAVC HS 4K (0x020024DB) / XAVC S HD (0x020024C4) slots;
      * leave 0xFFFFFFFF (LiveView top-bar text-only mode) and other icon sizes untouched. */
     if (native_id != 0x020024DBU && native_id != 0x020024C4U) return native_id;
@@ -413,7 +421,95 @@ CB u32 ext_main1_icon_resolve(u32 native_id) {
     u32 rid = __atomic_load_n(&tbl[sel - 1U], __ATOMIC_ACQUIRE);
     return rid ? rid : native_id;
 }
+
+/* Lazily register the 5 dynamic 48p / 47.95p OSD & Main1 icons ONLY when NTSC 48p is active.
+ * Zero GRM handles consumed in PAL or stock modes. */
+AUX static void ext_ensure_fps48_icons(void) {
+    if (__atomic_load_n(&ext_state.ready, __ATOMIC_ACQUIRE) != 1U) return;
+    u32 st = __atomic_load_n(&ext_state.fps48_tried, __ATOMIC_ACQUIRE);
+    if (st >= 4U) return;
+    u32 prev, fail;
+    __asm__ volatile(
+        "1: ldaxr %w0, [%2]\n"
+        "   cmp   %w0, %w3\n"
+        "   b.ne  2f\n"
+        "   stlxr %w1, %w4, [%2]\n"
+        "   cbnz  %w1, 1b\n"
+        "   b     3f\n"
+        "2: clrex\n"
+        "3:\n"
+        : "=&r"(prev), "=&r"(fail)
+        : "r"(&ext_state.fps48_tried), "r"(st), "r"(0x80000000U)
+        : "cc", "memory");
+    if (prev != st) return;
+    __attribute__((section(".ext_48p_b_rodata")))
+    static const uint8_t dims[5][6] = {
+        {EXT_FPS48_R0_W, EXT_FPS48_R0_H, EXT_FPS48_R0_X, EXT_FPS48_R0_Y, EXT_FPS48_R0_CW, EXT_FPS48_R0_CH},
+        {EXT_FPS48_R1_W, EXT_FPS48_R1_H, EXT_FPS48_R1_X, EXT_FPS48_R1_Y, EXT_FPS48_R1_CW, EXT_FPS48_R1_CH},
+        {EXT_FPS48_R2_W, EXT_FPS48_R2_H, EXT_FPS48_R2_X, EXT_FPS48_R2_Y, EXT_FPS48_R2_CW, EXT_FPS48_R2_CH},
+        {EXT_M1_ICON_W,  EXT_M1_ICON_H,  EXT_M1_XOFF + EXT_FPS48_M1_X, EXT_FPS48_M1_Y, EXT_FPS48_M1_CW, EXT_FPS48_M1_CH},
+        {EXT_M1_ICON_W,  EXT_M1_ICON_H,  EXT_M1_XOFF + EXT_FPS48_M1_X, EXT_FPS48_M1_Y, EXT_FPS48_M1_CW, EXT_FPS48_M1_CH},
+    };
+    uint8_t buf[896];
+    u32 all_ok = 1U;
+    for (u32 k = 0U; k < 5U; ++k) {
+        if (!__atomic_load_n(&ext_state.fps48_ids[k], __ATOMIC_RELAXED)) {
+            void *bmp = 0;
+            void *img = ext_state.fps48_img_data[k];
+            const uint8_t *d = dims[k];
+            const uint8_t *lz = (k == 0U) ? ext_fps48_r0_lzss
+                              : (k == 1U) ? ext_fps48_r1_lzss
+                              : (k == 2U) ? ext_fps48_r2_lzss : ext_fps48_m1_lzss;
+            uint16_t *dst = ext_create_icon_bmp(img, d[0], d[1], &bmp);
+            if (dst) {
+                ext_lzss_dec(lz, buf, ((u32)d[4] * (u32)d[5]) >> 1);
+                ext_blit_4bit_rect(dst, d[0], d[2], d[3], d[4], d[5], buf,
+                                   k == 4U ? ext_icon_pal16_orange : ext_icon_pal16);
+                ext_bmp_write_unlock(bmp);
+                u32 rid = ext_imgdata_get_res_id(img);
+                if (rid && rid != 0xFFFFFFFFU) {
+                    __atomic_store_n(&ext_state.fps48_ids[k], rid, __ATOMIC_RELEASE);
+                } else {
+                    ext_imgdata_dtor(img);
+                    all_ok = 0U;
+                }
+            } else {
+                all_ok = 0U;
+            }
+        }
+    }
+    __atomic_store_n(&ext_state.fps48_tried, all_ok ? 0xFFU : (st + 1U), __ATOMIC_RELEASE);
+}
+
+/* 0x18B4D88 (view_movie_rec_frame_rate_draw): replace 60p/59.94p OSD bitmap ResIDs
+ * (r0 40x32 0x0200293E, r1 76x32 0x020045E6, r2 30x22 0x02003520) with dynamic 48p / 47.95p. */
+P48B u32 ext_hud_fps_icon_resolve(u32 native_id) {
+    u32 slot;
+    if (native_id == 0x0200293EU) slot = 0U;
+    else if (native_id == 0x020045E6U) slot = 1U;
+    else if (native_id == 0x02003520U) slot = 2U;
+    else return native_id;
+    u32 sel = ext_active_movie();
+    if (sel < 4U || sel > 6U || (ext_video_standard & 1U)) return native_id;
+    ext_ensure_fps48_icons();
+    u32 rid = __atomic_load_n(&ext_state.fps48_ids[slot], __ATOMIC_ACQUIRE);
+    return rid ? rid : native_id;
+}
 #endif
+
+/* 0x18B4F4C/FF8/50BC/5160/51AC (view_movie_rec_frame_rate_draw text HUD):
+ * replace "60"->"48", "59"->"47", "94"->"95" while NTSC 47.952p (sel==4..6) is active. */
+NTSC void ext_hud_fps_text_hook(void *dst, const char *src) {
+    if (src && src[0] && src[1] && !src[2]) {
+        u32 sel = ext_active_movie();
+        if (sel >= 4U && sel <= 6U && !(ext_video_standard & 1U)) {
+            if (src[0] == '6' && src[1] == '0') src = "48";
+            else if (src[0] == '5' && src[1] == '9') src = "47";
+            else if (src[0] == '9' && src[1] == '4') src = "95";
+        }
+    }
+    ext_native_fps_str_copy(dst, src);
+}
 
 /* ---------- Direct AArch64 syscalls for /dev/mem AV-CAM.BIN patching ---------- */
 PROCAM static long sys6(long nr, long a0, long a1, long a2, long a3, long a4, long a5) {
@@ -517,9 +613,10 @@ CB const u32 *ext_dlg_menu_id_ptr(void) {
     return (*p == MENU) ? &file_format_menu : p;
 }
 
-/* ---------- libmpr.so +0x45EE80 guarded synchronization ----------
- * mode: 0=off, 1=3.5K OG (3456x2304), 2=4K OG (3840x2560), 3=3.2K 100p (3200x1792). */
-DISP u32 ext_sync_libmpr_og(u32 mode) {
+/* ---------- libmpr.so +0x45EE80 (og_flag) & +0x45EE88 (ntsc_fps_flag) guarded sync ----------
+ * packed: low byte = og_flag (0=off, 1=3.5K OG, 2=4K OG, 3=3.2K 100p),
+ *         high byte (>>8) = ntsc_fps_flag (0=off, 1=47.952p, 2=95.904p). */
+DISP u32 ext_sync_libmpr_og(u32 packed) {
     u64 flag_va = ext_state.mpr_og_flag;
     if (!flag_va) {
         u64 p = ext_mpr_got_slot;
@@ -530,21 +627,24 @@ DISP u32 ext_sync_libmpr_og(u32 mode) {
         }
         if (p < 0xF2EA0ULL) return 0U;
         u64 mpr_base = p - 0xF2EA0ULL;
-        /* Verify BOTH 3.2K-100p-capable patched enc_h hook word at +0xD2B7C AND expanded PH1.p_memsz at +0xA0 */
+        /* Verify patched enc_h hook word at +0xD2B7C AND expanded PH1.p_memsz >= 0x164A48 (covers 0x45EE88) */
         if (*(const u32 *)(mpr_base + 0xD2B7CULL) != 0x94085CCFU) return 0U;
         if (*(const u32 *)(mpr_base + 0x78ULL) != 1U) return 0U;
         if ((*(const u32 *)(mpr_base + 0x7CULL) & 2U) == 0U) return 0U;
         if (*(const u64 *)(mpr_base + 0x88ULL) != 0x2FA448ULL) return 0U;
-        if (*(const u64 *)(mpr_base + 0xA0ULL) < 0x164A40ULL) return 0U;
+        if (*(const u64 *)(mpr_base + 0xA0ULL) < 0x164A48ULL) return 0U;
         flag_va = mpr_base + 0x45EE80ULL;
         ext_state.mpr_og_flag = flag_va;
     }
-    *(volatile u32 *)flag_va = mode;
+    *(volatile u32 *)flag_va = packed & 0xFFU;
+    *(volatile u32 *)(flag_va + 8ULL) = (packed >> 8) & 0xFFU;
     return 1U;
 }
 
 static inline __attribute__((always_inline)) u32 ext_og_mpr_mode(u32 sel) {
-    return sel == 2U ? 1U : (sel == 6U ? 2U : (sel == 7U ? 3U : 0U));
+    u32 og = sel == 2U ? 1U : (sel == 6U ? 2U : (sel == 7U ? 3U : 0U));
+    u32 ntsc = (sel >= 4U && sel <= 6U && !(ext_video_standard & 1U)) ? 1U : 0U;
+    return og | (ntsc << 8);
 }
 
 /* ---------- Active movie profile predicate (Movie dial, non-Direct-Rec) ---------- */
@@ -560,11 +660,10 @@ static inline __attribute__((always_inline)) u32 ext_base_format(u32 sel) {
 }
 
 INIT static __attribute__((noinline)) u32 ext_matches(u32 sel, u32 fmt) {
-    if (sel >= 4U && sel <= 7U)
-        return (ext_video_standard & 1U) && fmt == ext_base_format(sel) &&
-               (sel == 5U ? ext_hd_rate_value : ext_hs_rate_value) == 1U;
-    return sel >= 1U && sel <= 3U && fmt == ext_base_format(sel) &&
-           (sel == 3U ? ext_hd_rate_value : ext_hs_rate_value) == (ext_video_standard & 1U);
+    if (sel == 7U)
+        return (ext_video_standard & 1U) && fmt == 6U && ext_hs_rate_value == 1U;
+    return sel >= 1U && sel <= 6U && fmt == ext_base_format(sel) &&
+           ((sel == 3U || sel == 5U) ? ext_hd_rate_value : ext_hs_rate_value) == (ext_video_standard & 1U);
 }
 
 /* Called only at configuration boundaries. The per-frame hooks read selected. */
@@ -574,7 +673,7 @@ INIT static u32 ext_restore_profile(u32 fmt) {
     u32 og = ext_og_mpr_mode(sel);
     if (og && (!ext_ensure_av_cam_35k() || !ext_sync_libmpr_og(og)))
         sel = 0U;
-    if (!og && ext_state.mpr_og_flag) ext_sync_libmpr_og(0U);
+    if ((!og || !sel) && ext_state.mpr_og_flag) ext_sync_libmpr_og(0U);
     ext_state.selected = sel;
     return sel;
 }
@@ -706,10 +805,9 @@ CONFIRM void ext_confirm(u32 item) {
     if (__atomic_load_n(&ext_state.ready, __ATOMIC_ACQUIRE) != 1U || !ext_is_movie_mode() || n == 0U || n >= ROW_COUNT) return;
     const u32 *row = (const u32 *)ext_state.rows[n];
     if (row[0] != item || row[1] != item || row[13] != n) return;
-    if (n >= 4U) {
-        if (n == 5U ? ext_58k_hd_restr() : ext_58k_hs_restr()) return;
-    } else
-    if (n == 3U ? ext_native_shd_item_restr() : ext_native_item_restr()) return;
+    if (n == 7U) {
+        if (ext_58k_hs_restr()) return;
+    } else if ((n == 3U || n == 5U) ? ext_native_shd_item_restr() : ext_native_item_restr()) return;
 
     u32 old_sel = ext_state.selected, old_pref = ext_state.preference;
     u32 old_fmt = ext_native_format();
@@ -752,7 +850,7 @@ CONFIRM void ext_confirm(u32 item) {
     if ((!old_sel && !sent_apsc) || need_resync)
         ext_resync_cp(1U);
     __atomic_store_n(&ext_state.interlock_dirty, 0U, __ATOMIC_RELEASE);
-    if (old_sel == 7U || n == 7U) {
+    if (old_sel >= 4U || n >= 4U) {
         ext_notify_prop(1327U);
         ext_notify_prop(1335U);
     }
@@ -825,7 +923,7 @@ INIT void ext_file_format_confirm(void *svc, u32 fmt) {
             ext_resync_cp(0U);
         }
     }
-    if (was_ext == 7U) {
+    if (was_ext >= 4U) {
         ext_notify_prop(1327U);
         ext_notify_prop(1335U);
     }
@@ -976,7 +1074,8 @@ PROCAM void ext_prepare_format_input(u32 *req) {
         return;
     req[1] = 4U;                                                   /* 4K size -> CP message[8]=3 */
     req[2] = 2U;                                                   /* HEVC/HS codec family */
-    req[3] = (sel == 7U) ? 21U : ((ext_video_standard & 1U) ? 18U : 20U); /* 100p / 50p / 60p */
+    req[3] = (sel == 7U) ? 21U
+           : ((sel >= 4U || (ext_video_standard & 1U)) ? 18U : 20U); /* PAL 100p / 50p(or NTSC 48p) / 60p */
     req[4] = 1U;
     req[5] = 0U;
     req[6] = 0x4C4C4655U;                                          /* "FULL" wire marker */
@@ -1015,7 +1114,14 @@ AUX void ext_before_set_movie_rec_param(unsigned char *rec_param) {
          * boost ch0 to Gen2 (~1.54 GB/s) on 3.2K 100p SetMovieRecParam. */
         ext_set_pcie_gen(2U);
         ext_state.pcie_gen2 = 1U;
-    } else if (ext_state.pcie_gen2 && (!movie || sel != 7U)) {
+    } else if (movie && sel >= 4U && sel <= 6U && !(ext_video_standard & 1U) && rec_param) {
+        /* NTSC 5.8K / 4K 3:2 47.952p: run libmpr on 50p shell (enum 5) with mpr_ntsc_fps_flag=1
+         * converting all timescales/VUI/audio/NRT to exact 48000/1001. */
+        *(u32 *)(rec_param + 0x180U) = 5U;
+        if (rec_param[0x1A6U])
+            *(u32 *)(rec_param + 0x1B0U) = 5U;
+    }
+    if (ext_state.pcie_gen2 && (!movie || sel != 7U)) {
         /* Live-verified (P1-13): Sony's UPM DFS shares one 4K-50p tier across
          * fmt=6 (HS 4K), fmt=7 (S 4K) & fmt=9 (S-I 4K), leaving PCIe stuck at Gen2
          * when leaving 3.2K 100p to any of them. Explicitly drop back to Gen1 for
@@ -1043,18 +1149,28 @@ WIRE void ext_s35_apply(u32 arg) {
     }
 }
 
-/* 3.2K 100p (sel==7) Record Setting & Rec Frame Rate menu virtualization (zero UXC):
- *   item 220 (200M 4:2:2) -> 280M 4:2:2 10bit (text 0x0200A4CF, r8 0x02003B2A, r9 0x02003BDB)
- *   item 221 (150M 4:2:0) -> 200M 4:2:0 10bit (text 0x0200A4C7, r8 0x02003AA6, r9 0x02003AA7)
- *   item 150 (50p)        -> 100p             (text 0x0200A1E6, r8 0x02003A6A, r9 0x02003A6B) */
+/* 3.2K 100p (sel==7, PAL) & NTSC 47.952p (sel==4..6) menu virtualization (zero UXC):
+ *   sel==7: item 220 -> 280M 4:2:2, item 221 -> 200M 4:2:0, item 150 -> 100p
+ *   sel==4..6 NTSC: item 149 (HS4K 60p) / item 170 (SHD 60p) -> 0x02010001 ("48p") + dynamic 48p icons */
 HUDA u32 ext_k32_item_res(u32 item, u32 kind) {
-    if (ext_active_movie() != 7U) return 0U;
-    if (item == 220U)
-        return kind == 0U ? 0x0200A4CFU : (kind == 1U ? 0x02003B2AU : 0x02003BDBU);
-    if (item == 221U)
-        return kind == 0U ? 0x0200A4C7U : (kind == 1U ? 0x02003AA6U : 0x02003AA7U);
-    if (item == 150U)
-        return kind == 0U ? 0x0200A1E6U : (kind == 1U ? 0x02003A6AU : 0x02003A6BU);
+    u32 sel = ext_active_movie();
+    if (sel == 7U) {
+        if (item == 220U)
+            return kind == 0U ? 0x0200A4CFU : (kind == 1U ? 0x02003B2AU : 0x02003BDBU);
+        if (item == 221U)
+            return kind == 0U ? 0x0200A4C7U : (kind == 1U ? 0x02003AA6U : 0x02003AA7U);
+        if (item == 150U)
+            return kind == 0U ? 0x0200A1E6U : (kind == 1U ? 0x02003A6AU : 0x02003A6BU);
+        return 0U;
+    }
+    if (sel >= 4U && sel <= 6U && !(ext_video_standard & 1U) &&
+        (item == 149U || item == 170U)) {
+        if (kind == 0U) return 0x02010001U;
+#ifdef EXT_MENU_ICONS
+        ext_ensure_fps48_icons();
+        return __atomic_load_n(&ext_state.fps48_ids[kind == 1U ? 3U : 4U], __ATOMIC_ACQUIRE);
+#endif
+    }
     return 0U;
 }
 
@@ -1101,12 +1217,13 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "1: adrp x0,ext_native_item_restr\nadd x0,x0,:lo12:ext_native_item_restr\nret\n"
 
         /* 0x18C4C38: PIC menu title, Extended Format options & Main1 2-line tiles (clobbers only x1/x2).
-         * Placed in .text.ext_procam with 16-bit offset table for ample headroom. */
-        ".section .text.ext_procam,\"ax\"\n"
+         * Placed in .text.ext_ntsc (1,292 B dead slot) with 16-bit offset table for ample headroom.
+         * Row 7 uses unified "XAVC HS 3.2K 1.1x" across PAL (100p) and NTSC (96p). */
+        ".section .text.ext_ntsc,\"ax\"\n"
         ".global ext_set_string\n.hidden ext_set_string\next_set_string:\n"
         "mov w2,0xfff1\nmovk w2,0x0200,lsl 16\nsub w2,w1,w2\ncbz w2,1f\n"
-        "cmp w2,7\nb.ls 3f\nsub w2,w2,9\ncmp w2,6\nb.hi 0f\nadd w2,w2,8\n"
-        "3: adr x1,.Lstr_tbl\nldrh w2,[x1,w2,uxtw 1]\nadd x1,x1,x2\nb ext_native_set_text\n"
+        "cmp w2,7\nb.ls 2f\nsub w2,w2,9\ncmp w2,8\nb.hi 0f\nadd w2,w2,8\n"
+        "2: adr x1,.Lstr_tbl\nldrh w2,[x1,w2,uxtw 1]\nadd x1,x1,x2\nb ext_native_set_text\n"
 #ifdef RAW_PLUGIN
         "0: mov w2,0xff80\nmovk w2,0x0200,lsl 16\nsub w2,w1,w2\ncmp w2,111\nb.hi 7f\nb ext_raw_set_string\n7: b ext_native_set_id\n"
 #else
@@ -1121,15 +1238,16 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         ".Lstr_tbl: .hword 0,.Lext_full-.Lstr_tbl,.Lext_og-.Lstr_tbl,.Lext_fhd-.Lstr_tbl"
         ",.Lext_58k4k-.Lstr_tbl,.Lext_58khd-.Lstr_tbl,.Lext_s35og-.Lstr_tbl,.Lext_32k100-.Lstr_tbl"
         ",.Lm1_full-.Lstr_tbl,.Lm1_og-.Lstr_tbl,.Lm1_fhd-.Lstr_tbl"
-        ",.Lm1_58k4k-.Lstr_tbl,.Lm1_58khd-.Lstr_tbl,.Lm1_s35og-.Lstr_tbl,.Lm1_32k100-.Lstr_tbl\n"
+        ",.Lm1_58k4k-.Lstr_tbl,.Lm1_58khd-.Lstr_tbl,.Lm1_s35og-.Lstr_tbl,.Lm1_32k100-.Lstr_tbl"
+        ",.Lext_48p-.Lstr_tbl,.Lext_4795p-.Lstr_tbl\n"
         ".Lext_58k4k: .asciz \"XAVC HS 5.8K>4K 1.2x\"\n"
         ".Lext_58khd: .asciz \"XAVC S 5.8K>HD 1.2x\"\n"
-        ".Lext_s35og: .asciz \"XAVC HS 4K 3:2 S35\"\n"
-        ".Lext_32k100: .asciz \"XAVC HS 3.2K 100p\"\n"
+        ".Lext_s35og: .asciz \"XAVC HS 4K 3:2 1.39x\"\n"
+        ".Lext_32k100: .asciz \"XAVC HS 3.2K 1.1x\"\n"
         ".Lm1_58k4k: .asciz \"5.8K>4K\\n1.2x\"\n"
         ".Lm1_58khd: .asciz \"5.8K>HD\\n1.2x\"\n"
         ".Lm1_s35og: .asciz \"5K>4K\\nS35 3:2\"\n"
-        ".Lm1_32k100: .asciz \"3.2K 100p\\n1.1x\"\n"
+        ".Lm1_32k100: .asciz \"3.2K\\n1.1x\"\n"
         ".Lext_full: .asciz \"XAVC HS 3.5K>4K FF\"\n"
         ".Lext_og: .asciz \"XAVC HS 3.5K OG\"\n"
         ".Lext_fhd: .asciz \"XAVC S 3.5K>HD FF\"\n"
@@ -1139,6 +1257,8 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         ".Lext_title: .byte 0xee,0x99,0xa0\n.asciz \"Extended Format\"\n"
         ".Lext_title_sc: .byte 0xee,0x99,0xa0\n.asciz \"扩展格式\"\n"
         ".Lext_title_tc: .byte 0xee,0x99,0xa0\n.asciz \"擴展格式\"\n"
+        ".Lext_48p: .asciz \"48p\"\n"
+        ".Lext_4795p: .asciz \"47.95p\"\n"
         ".balign 4\n"
         ".section .text.ext_aux,\"ax\"\n"
 
@@ -1184,6 +1304,7 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
 
         /* 0x18B48AC: independent shooting HUD resolution label (P1-9 full Movie+rate+PAL gate).
          * Clobbers ONLY x3/x4 (preserves X2 across ADRP/ADD at 0x18B48A8..0x18B48B0 and all other regs). */
+        ".section .text.ext_ntsc,\"ax\"\n"
         ".global ext_hud_text\n.hidden ext_hud_text\next_hud_text:\n"
         "mov x3,x21\n"
         "adrp x4,ext_still_movie_switch\nldr w4,[x4,:lo12:ext_still_movie_switch]\ncbz w4,9f\n"
@@ -1193,7 +1314,7 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "5: adrp x4,ext_state\nldr w4,[x4,:lo12:ext_state+8]\n"
         "sub w4,w4,1\ncmp w4,6\nb.hi 9f\n"
         "adrp x3,ext_video_standard\nldr w3,[x3,:lo12:ext_video_standard]\nand w3,w3,1\n"
-        "cmp w4,3\nb.lo 6f\ncbz w3,3f\n"
+        "cmp w4,6\nb.lo 6f\ncbz w3,3f\n"
         "6: cmp w4,2\nccmp w4,4,4,ne\nb.eq 7f\n"
         "adrp x4,ext_hs_rate_value\nldr w4,[x4,:lo12:ext_hs_rate_value]\nb 8f\n"
         "7: adrp x4,ext_hd_rate_value\nldr w4,[x4,:lo12:ext_hd_rate_value]\n"
@@ -1204,16 +1325,24 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "tbnz w4,7,1f\ncmp w3,6\nb.eq 2f\nb 3f\n"
         "1: cmp w3,8\nb.ne 3f\n"
         "2: and w4,w4,0x7f\nadr x3,.Lhud_tbl\nadd x3,x3,w4,uxtw\n"
-        "cmp w4,.Lhud_og-.Lhud_tbl\nb.ne 9f\n"
+        "cmp w4,.Lhud_og-.Lhud_tbl\nb.ne .Lhud_chk_ntsc\n"
         "adrp x4,ext_state\nldr w4,[x4,:lo12:ext_state+4]\n"
         "cmp w4,1\nb.ne 9f\n"
         "adr x3,.Lhud_ogs35\nret\n"
+        ".Lhud_chk_ntsc:\n"
+        "adrp x4,ext_video_standard\nldr w4,[x4,:lo12:ext_video_standard]\ntbnz w4,0,9f\n"
+        "adr x4,.Lhud_58uhd\ncmp x3,x4\nb.ne 4f\nadr x3,.Lhud_58uhd48\nret\n"
+        "4: adr x4,.Lhud_58hd\ncmp x3,x4\nb.ne 10f\nadr x3,.Lhud_58hd48\nret\n"
+        "10: adr x4,.Lhud_s35og\ncmp x3,x4\nb.ne 9f\nadr x3,.Lhud_s35og48\nret\n"
         "3: mov x3,x21\n9: ret\n"
         ".Lhud_tbl: .byte .Lhud_full-.Lhud_tbl,.Lhud_og-.Lhud_tbl,(.Lhud_fhd-.Lhud_tbl)|0x80"
         ",.Lhud_58uhd-.Lhud_tbl,(.Lhud_58hd-.Lhud_tbl)|0x80,.Lhud_s35og-.Lhud_tbl,.Lhud_32k100-.Lhud_tbl\n"
         ".Lhud_58hd: .asciz \"HD 5.8K\"\n"
         ".Lhud_58uhd: .asciz \"4K 5.8K\"\n"
+        ".Lhud_58uhd48: .asciz \"5.8K 48p\"\n"
+        ".Lhud_58hd48: .asciz \"HD 48p\"\n"
         ".Lhud_s35og: .asciz \"4K 3:2 S35\"\n"
+        ".Lhud_s35og48: .asciz \"4K 3:2 48p\"\n"
         ".Lhud_32k100: .asciz \"3.2K 100p\"\n"
         ".Lhud_full: .asciz \"4K FULL\"\n"
         ".Lhud_og: .asciz \"3.5K OG\"\n"
@@ -1411,14 +1540,20 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "ldp x0,x1,[sp,16]\nldp x29,x30,[sp],32\n"
         "stp x29,x30,[sp,-0x20]!\nb ext_native_format_wrapper_continue\n"
 
-        /* 0x35F8DF8: write 0xA5..0xAC into message[19] (FP+0x4B);
-         * sel==2 (3.5K OG) emits 0xA5 (0x0823 S35 1.50x) when s35_og_val==1, else 0xA7 (0x5002 FF). */
+        /* 0x35F8DF8: write 0xA5..0xAE / 0xB0 into message[19] (FP+0x4B);
+         * sel==2 (3.5K OG) emits 0xA5 (0x0823 S35 1.50x) when s35_og_val==1, else 0xA7 (0x5002 FF);
+         * NTSC sel==4/5/6 emit 0xAD/0xAE/0xB0 (47.952p) instead of PAL 0xA9/0xAA/0xAB. */
         ".global ext_format_wire\n.hidden ext_format_wire\next_format_wire:\n"
         "ldr w8,[x19,4]\ncmp w8,4\nb.ne 1f\n"
         "ldr w8,[x19,0x18]\nmov w9,0x4655\nmovk w9,0x4c4c,lsl 16\ncmp w8,w9\nb.ne 1f\n"
         "adrp x8,ext_state\nadd x8,x8,:lo12:ext_state\nldp w9,w8,[x8,4]\n"
         "cmp w8,2\nb.ne 3f\ncmp w9,1\nb.ne 3f\nmov w8,0xa5\nb 2f\n"
-        "3: sub w9,w8,1\ncmp w9,6\nb.hi 1f\nadd w8,w8,0xa5\n"
+        "3: sub w9,w8,1\ncmp w9,6\nb.hi 1f\n"
+        "sub w9,w8,4\ncmp w9,2\nb.hi 4f\n"
+        "adrp x9,ext_video_standard\nldr w9,[x9,:lo12:ext_video_standard]\ntbnz w9,0,4f\n"
+        "cmp w8,6\nb.ne 5f\nmov w8,0xb0\nb 2f\n"
+        "5: add w8,w8,0xa9\nb 2f\n"
+        "4: add w8,w8,0xa5\n"
         "2: strb w8,[x29,0x4b]\n"
         "1: ldrh w0,[x29,0x3a]\nb ext_native_format_wire_continue\n"
 
@@ -1492,9 +1627,9 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "stp x0,x30,[sp,-16]!\nbl ext_before_set_movie_rec_param\n"
         "ldp x0,x30,[sp],16\nb ext_native_set_movie_rec_param\n"
 
-        /* 0x35BD1F8 (infra_vdt_set_output_pin_format_param): force rate=21 (100p) for
-         * VDT_OUT_YC_PIN_REC_MAIN (0x101) & VDT_OUT_YC_PIN_PROXY (0x303) when sel==7 (3.2K 100p). */
-        ".section .text.ext_procam,\"ax\"\n"
+        /* 0x35BD1F8 (infra_vdt_set_output_pin_format_param): force rate=21 (100p) for PAL sel==7,
+         * and rate=18 (50p shell for 47.952p) for NTSC sel==4..6 on pins 0x101 (Main) & 0x303 (Proxy). */
+        ".section .text.ext_ntsc,\"ax\"\n"
         ".global ext_vdt_rate_hook\n.hidden ext_vdt_rate_hook\next_vdt_rate_hook:\n"
         "ldr w0,[x29,0x58]\n"
         "cmp w0,0x101\nb.eq 2f\n"
@@ -1502,8 +1637,11 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "2: stp x1,x2,[sp,-32]!\nstp x3,x30,[sp,16]\n"
         "bl ext_active_movie_or_restore\nmov w9,w0\n"
         "ldp x3,x30,[sp,16]\nldp x1,x2,[sp],32\n"
-        "cmp w9,7\nb.ne 1f\n"
-        "mov w0,21\nb ext_native_vdt_rate_continue\n"
+        "cmp w9,7\nb.eq 3f\n"
+        "sub w9,w9,4\ncmp w9,2\nb.hi 1f\n"
+        "adrp x9,ext_video_standard\nldr w9,[x9,:lo12:ext_video_standard]\ntbnz w9,0,1f\n"
+        "mov w0,18\nb ext_native_vdt_rate_continue\n"
+        "3: mov w0,21\nb ext_native_vdt_rate_continue\n"
         "1: ldr w0,[x19,0xc]\nb ext_native_vdt_rate_continue\n"
 
         /* 0x2442310 (translator_movie_rec_frame_rate::translate, case 6 = XAVC HS 4K):
@@ -1528,6 +1666,7 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "1: mov w3,0x15d8\nb ext_native_item_visible_continue\n"
         "2: add sp,sp,32\nmov w0,0\nret\n"
 
+        ".section .text.ext_aux,\"ax\"\n"
         /* 0x1C10CD4 / 0x1C0DF90 (item text ResID) & 0x1C10A34 / 0x1C10B34 (Main1/Fn grid r8/r9 icon):
          * remap items 220/221/150 to native 280M 4:2:2 / 200M 4:2:0 / 100p when sel==7. */
         ".global ext_item_text_hook\n.hidden ext_item_text_hook\next_item_text_hook:\n"
@@ -1540,7 +1679,8 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "mov w2,2\nadr x3,.Lnat_item_grid_r9\n"
         ".Lk32_res_dispatch:\n"
         "sub w4,w1,220\ncmp w4,1\nb.ls .Lk32_res_hit\n"
-        "cmp w1,150\nb.ne .Lk32_res_native\n"
+        "sub w4,w1,149\ncmp w4,1\nb.ls .Lk32_res_hit\n"
+        "cmp w1,170\nb.ne .Lk32_res_native\n"
         ".Lk32_res_hit:\n"
         "stp x0,x1,[sp,-32]!\nstp x3,x30,[sp,16]\n"
         "mov w0,w1\nmov w1,w2\nbl ext_k32_item_res\n"
@@ -1562,11 +1702,14 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "1: mov w0,w20\nb ext_native_hs_rec_setting_get_continue\n"
 
         /* 0x3619810 (convert2MovieMainParams unified epilogue): align remaining-time & rate-check
-         * outputs (*x21=8 100p, *x20=46/22 280M/200M) whenever sel==7 and output is HS4K 50p. */
+         * outputs: sel==7 -> *x21=8 (100p), *x20=46/22; NTSC sel==4..6 -> *x21==7(60p) -> 5(50p shell). */
         ".section .text.ext_wire,\"ax\"\n"
         ".global ext_convert_main_params_epilogue\n.hidden ext_convert_main_params_epilogue\next_convert_main_params_epilogue:\n"
-        "bl ext_active_movie\ncmp w0,7\nb.ne 1f\n"
-        "cbz x19,1f\ncbz x20,1f\ncbz x21,1f\n"
+        "bl ext_active_movie\ncmp w0,7\nb.eq 2f\n"
+        "sub w0,w0,4\ncmp w0,2\nb.hi 1f\n"
+        "adrp x1,ext_video_standard\nldr w1,[x1,:lo12:ext_video_standard]\ntbnz w1,0,1f\n"
+        "cbz x21,1f\nldr w1,[x21]\ncmp w1,7\nb.ne 1f\nmov w1,5\nstr w1,[x21]\nb 1f\n"
+        "2: cbz x19,1f\ncbz x20,1f\ncbz x21,1f\n"
         "ldr w1,[x21]\ncmp w1,5\nb.ne 1f\n"
         "ldr w0,[x19]\ncmp w0,5\nccmp w0,7,4,ne\nb.ne 1f\n"
         "mov w1,8\nstr w1,[x21]\n"
@@ -1616,7 +1759,31 @@ __asm__(".section .text.ext_aux,\"ax\"\n"
         "mov w0,w1\nbl ext_hud_icon_resolve\n"
         "ldr x1,[sp,16]\nstr w0,[x1,0x3c]\n"
         "ldp x29,x30,[sp],32\nret\n"
+
+        /* 0x18B4D88 (str w1, [x0, #0x3c] in view_movie_rec_frame_rate_draw):
+         * swap 60p/59.94p OSD bitmap ResIDs for dynamic 48p / 47.95p icons. */
+        ".section .text.ext_48p_b,\"ax\"\n"
+        ".global ext_hud_fps_icon_hook\n.hidden ext_hud_fps_icon_hook\next_hud_fps_icon_hook:\n"
+        "stp x29,x30,[sp,-32]!\nmov x29,sp\nstr x0,[sp,16]\n"
+        "mov w0,w1\nbl ext_hud_fps_icon_resolve\n"
+        "ldr x1,[sp,16]\nstr w0,[x1,0x3c]\n"
+        "ldp x29,x30,[sp],32\nret\n"
+        ".section .text.ext_wire,\"ax\"\n"
 #endif
+        /* 0x227A368 (str w0, [x22, #0x30] in Main1 frame-rate text presenter):
+         * swap 0x0200A8D6 (60p) -> 0x02010001 ("48p") & 0x0204E85B (59.94p) -> 0x02010002 ("47.95p")
+         * while NTSC 47.952p (sel==4..6) is active. */
+        ".section .text.ext_raw_ui,\"ax\"\n"
+        ".global ext_m1_fps_text_hook\n.hidden ext_m1_fps_text_hook\next_m1_fps_text_hook:\n"
+        "mov w1,0xa8d6\nmovk w1,0x0200,lsl 16\ncmp w0,w1\nb.eq 1f\n"
+        "mov w1,0xe85b\nmovk w1,0x0204,lsl 16\ncmp w0,w1\nb.ne 9f\n"
+        "1: stp x0,x30,[sp,-16]!\nbl ext_active_movie\nmov w1,w0\nldp x0,x30,[sp],16\n"
+        "sub w1,w1,4\ncmp w1,2\nb.hi 9f\n"
+        "adrp x1,ext_video_standard\nldr w1,[x1,:lo12:ext_video_standard]\ntbnz w1,0,9f\n"
+        "mov w1,0xa8d6\nmovk w1,0x0200,lsl 16\ncmp w0,w1\n"
+        "mov w0,1\nmov w1,2\ncsel w0,w0,w1,eq\nmovk w0,0x0201,lsl 16\n"
+        "9: str w0,[x22,0x30]\nret\n"
+        ".section .text.ext_wire,\"ax\"\n"
 #ifdef RAW_PLUGIN
         /* 0x1C4C894 / 0x1C4C7B4 / 0x1C4C204: grey-out interlock on stock USB rows
          * (USB Connection Mode 1113, USB LUN Setting 1120, USB Power Supply 1121)
@@ -1666,8 +1833,7 @@ INIT u64 ext_init(void) {
         r[16] = 0x3B98U;
         for (u32 i = 68; i < 108; i += 2)
             *(uint16_t *)((unsigned char *)r + i) = n ? 1U : 0U;
-        *(uint16_t *)((unsigned char *)r + 116) = (n == 3U) ? 106U : 4231U;
-        if (n >= 4U) *(uint16_t *)((unsigned char *)r + 116) = (n == 5U) ? 4233U : 4232U;
+        *(uint16_t *)((unsigned char *)r + 116) = (n == 3U || n == 5U) ? 106U : (n == 7U ? 4232U : 4231U);
         rows[2 * n] = item;
         rows[2 * n + 1] = (u64)r;
     }

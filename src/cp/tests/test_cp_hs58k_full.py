@@ -62,14 +62,14 @@ def test_contract_and_layout(meta: dict, cp_bytes: bytes) -> bool:
     has_rx1 = 'rx1' in meta
     if meta.get('pin_trace'):
         assert not has_rx1 and meta['protocol_build'] == '0x4b3236f2'
-        assert meta['hook_count'] == 82
+        assert meta['hook_count'] == 89
         assert meta['pin_trace']['schema'] == 'slot-gen-v2'
         assert meta['pin_trace']['valid_slots'] == 1023
         assert meta['pin_trace']['hooks'] == ['0x4343ae', '0x451aa2']
         assert meta['pin_trace']['stride'] == 36 and meta['pin_trace']['slots'] == 1024
     else:
         assert meta['protocol_build'] == EXPECTED_BUILD
-        assert meta['hook_count'] == (83 if has_rx1 else 80), meta['hook_count']
+        assert meta['hook_count'] == (90 if has_rx1 else 87), meta['hook_count']
     assert meta['text_bytes'] < meta['text_reserved_bytes'] * 0.90
     assert meta['stream_bytes'] <= meta['stream_usable_bytes']
     if has_rx1:
@@ -384,7 +384,7 @@ def verify_0882_ddx(cp_dir: Path) -> dict:
     stop, sp = 0x0207F000, 0x02060000
     factory_obj, user_obj = 0x012762A4, 0x01278394
     state_va = 0x02680000
-    state_bytes = 49256 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else (46344 if meta.get('s35_og') else 44888))
+    state_bytes = 49880 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else (46344 if meta.get('s35_og') else 44888))
     ddx5002_va = state_va + state_bytes - 88
     ddx58k_va = ddx5002_va - (400 if meta.get('k32_100p') else (304 if meta.get('s35_35k_og') else (208 if meta.get('s35_og') else 112)))
     heap = [0x02700000]
@@ -596,7 +596,7 @@ def verify_preview_cache_key_distinct(cp_dir: Path) -> dict:
     def get(addr):
         return struct.unpack('<I', mu.mem_read(addr, 4))[0]
 
-    mu.mem_write(state_va, bytes(49256))
+    mu.mem_write(state_va, bytes(49880))
     put(syms['k60_stream_bound'], state_va)
     put(state_va + 24076, 1)            # s->slots[0].ready = 1
     put(fam_va, 0x46355031)             # K60_FAMILY_READY
@@ -726,7 +726,7 @@ def verify_pin_trace(uc, st, owner, syms):
     d = owner + 0x180
     base = st + read(st + 56)
     slot = base + 36 * idx
-    assert read(st + 56) == 49256 and bytes(uc.mem_read(slot, 36)) == bytes(36)
+    assert read(st + 56) == 49880 and bytes(uc.mem_read(slot, 36)) == bytes(36)
     put(slot + 36, 0xABCDEF00)
     put(0x1472ABC, table)
     put(table + 64 * idx, 1274, seq, gen << 24 | 1, 1)
@@ -859,7 +859,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
         r0, r1, r2, r3 = (mu.reg_read(getattr(arm, f'UC_ARM_REG_R{i}')) for i in range(4))
         if pc == 0x580498:
             p = heap[0]
-            if meta.get('pin_trace') and r0 == 49256 + 36 * 1024:
+            if meta.get('pin_trace') and r0 == 49880 + 36 * 1024:
                 trace_allocations.append(p)
                 mu.mem_write(p, b'\xa5' * r0)
             heap[0] = (heap[0] + r0 + 7) & ~7
@@ -992,7 +992,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
     assert call_fn(uc, syms['k60_stream_prepare'], owner, 0) == owner + 0x460
 
     st = get(syms['k60_stream_bound'])
-    assert get(st + 56) == 49256
+    assert get(st + 56) == 49880
     fam = st + 76
     cfg0, cfg1 = fam + 604 + 4 + 348, fam + 604 + 4 + 348 + 0xBB8
     assert get(cfg0 + 4) == 0xBF4758 and get(cfg1 + 4) == 0xBF5310
@@ -1131,7 +1131,7 @@ def verify_s35_og_0822(cp_dir: Path) -> dict:
                 assert bytes(uc.mem_read(d[1 + k], len(dma))) == dma
 
     # 8. Pixel Mapping clear invalidates all 8 slots (0x0882 + 0x0822 + 0x0823 + 0x5220)
-    ddx58k_va = st + 49256 - 88 - 400
+    ddx58k_va = st + 49880 - 88 - 400
     uc.reg_write(arm.UC_ARM_REG_SP, 0x2060000)
     uc.reg_write(arm.UC_ARM_REG_LR, 0x207F001)
     uc.emu_start(0x7DA8B3, 0x7DA8B6, count=100000)

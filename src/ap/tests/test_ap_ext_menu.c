@@ -251,7 +251,7 @@ int main(int argc,char **argv) {
         assert(r[8]==((n==3||n==5)?0x02003A7FU:0x02003A78U));
         for (unsigned c=0;c<20;++c)
             assert(*(uint16_t *)((char *)r+68+2*c)==(n?1:0));
-        assert(*(uint16_t *)((char *)r+116)==(n>=6?4232:(n>=4?(4232+n-4):(n==3?106:4231))));
+        assert(*(uint16_t *)((char *)r+116)==((n==3||n==5)?106:(n==7?4232:4231)));
     }
     uintptr_t (*restriction)(unsigned)=(void *)(load_base+0x1C9F054);
     for (unsigned i=0;i<4230;++i) assert(restriction(i)==*(uintptr_t *)(load_base+0x510D408+8*i));

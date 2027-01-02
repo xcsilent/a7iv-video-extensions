@@ -183,6 +183,10 @@ static __attribute__((noinline)) u32 profile_wh(u32 token) {
         0x0a000f00u, /* 7 (0xAB): 3840x2560 (0x0822 PAL50 S35 4K 3:2 1.395x) */
         0x09000d80u, /* 8 (0xA5): 3456x2304 (0x0823 PAL50/NTSC60 S35 3.5K 3:2 1.50x) */
         0x07000c80u, /* 9 (0xAC): 3200x1792 (0x5220 PAL100 2x2 1.095x) */
+        0x08700f00u, /* 10 (0xAD): 3840x2160 (0x0882 NTSC 47.952p) */
+        0x04380780u, /* 11 (0xAE): 1920x1080 (0x0882 NTSC 47.952p HD) */
+        0x07000c80u, /* 12 (0xAF): 3200x1792 (0x5220 NTSC 95.904p 2x2 1.095x) */
+        0x0a000f00u, /* 13 (0xB0): 3840x2560 (0x0822 NTSC 47.952p S35 4K 3:2 1.395x) */
     };
     u32 code = token & 15u;
     return code >= 2u && code < 2u + sizeof(wh)/sizeof(wh[0]) ? wh[code - 2u] : 0u;
@@ -194,7 +198,7 @@ static int k60_is_og_wh(u32 wh) {
 
 static int k60_is_og_token(u32 token) {
     u32 code = token & 15u;
-    return code == 3u || (code - 7u) <= 1u;
+    return code == 3u || (code - 7u) <= 1u || code == 13u;
 }
 
 __attribute__((noinline)) u32 k60_selected_src(u32 c) {
@@ -246,7 +250,7 @@ __attribute__((noinline)) int k60_s2_private_span(const void *p, u32 n) {
            n <= sizeof(struct hs4k_state) - offset;
 }
 
-static __attribute__((noinline)) struct hs4k_state *initialize(int attach_catalog) {
+static __attribute__((noinline)) struct hs4k_state *initialize(int attach_catalog, u32 ntsc_slow) {
     struct hs4k_state *s = state();
     if (s) return s;
     if (!cas32(&k60_stream_init_taken, 0u, 1u))
@@ -269,7 +273,7 @@ static __attribute__((noinline)) struct hs4k_state *initialize(int attach_catalo
     s->diag.abi = K60_RT_ABI;
     s->diag.build = K60_RT_BUILD;
     s->diag.state_bytes = sizeof(*s);
-    s->k58_error = attach_catalog ? k58_catalog_attach(&s->k58_catalog) : 1u;
+    s->k58_error = attach_catalog ? k58_catalog_attach(&s->k58_catalog, ntsc_slow) : 1u;
 #ifdef K60_CP_EVENT_TRACE
     uint64_t session = trace_ticks();
     (void)cp_event_trace_init(trace_ring(s), session ? session : 1u, 2u, 4u);
@@ -307,9 +311,25 @@ void k60_full_format_commit(const u8 *message) {
                  message[18] == FULL_FORMAT_YUV &&
                  ((message[9] <= 1u &&
                    ((tag >= 0xa5u && tag <= 0xa8u) ||
-                    (message[9] == 1u && tag >= 0xa9u && tag <= 0xabu))) ||
+                    (message[9] == 1u &&
+                     ((tag >= 0xa9u && tag <= 0xabu) ||
+                      tag == 0xadu || tag == 0xaeu || tag == 0xb0u)))) ||
                   (message[9] == 6u && tag == 0xacu));
-    u32 code = !tagged ? 0u : (tag == 0xacu) ? 9u : (tag == 0xa5u) ? 8u : (tag - 0xa4u);
+    u32 code = !tagged ? 0u
+             : (tag == 0xacu) ? 9u
+             : (tag == 0xa5u) ? 8u
+             : (tag == 0xadu) ? 10u
+             : (tag == 0xaeu) ? 11u
+             : (tag == 0xb0u) ? 13u
+             : (tag - 0xa4u);
+    volatile u32 *g_freq = (volatile u32 *)0x010fe5fcu; /* cp_DesiredFormatState_G.internal_frequency */
+    if (code == 10u || code == 11u || code == 13u) {
+        /* Drive native 47.952 Hz MTG handoff (cp_ResolveSysVMode->2, Lens/PDAF
+         * sub_38C25C, sub_42F000->sub_5E5EAC(3,3), sub_A1BA84, CheckCompletion). */
+        *g_freq = 3u;
+    } else if (*g_freq == 3u && message[9] <= 1u) {
+        *g_freq = message[10] ? 1u : 0u;
+    }
     __atomic_store_n(&k60_full_format_desired,
                      (pending & ~15u) | code, __ATOMIC_RELEASE);
 }
@@ -343,19 +363,21 @@ static __attribute__((noinline)) u32 qualified_ctx(void *c, u32 f5, u32 f6, u32 
     if (!token)
         return 0;
     if ((token & 15u) == 9u) {
-        /* 3.2K 100p (0x5220) is strictly Full Frame; allow transient S35 (variant==1 /
+        /* 3.2K 100p (0x5220) is strictly Full Frame PAL100; allow transient S35 (variant==1 /
          * bp[0x254] / bp[0x2554]==2) while 0x71 catches up after 0x0821 -> 0x5220 switch. */
         return (bp[0x1198u / 4u] == 5u && variant <= 1u) ? token : 0u;
     }
-    return !variant && !bp[0x254u / 4u] && bp[0x1198u / 4u] == 0u && bp[0x2554u / 4u] != 2u
+    u32 want_freq = ((token & 15u) == 10u || (token & 15u) == 11u || (token & 15u) == 13u) ? 3u : 0u;
+    return !variant && !bp[0x254u / 4u] && bp[0x1198u / 4u] == want_freq && bp[0x2554u / 4u] != 2u
            ? token : 0u;
 }
 
 static __attribute__((noinline)) u32 build_plan(u32 code, u32 f5, u32 f6, u32 variant, void *out) {
-    static const uint16_t code_modes[5] = {
-        K58_MODE, K58_MODE, K822_MODE, K823_MODE, K5220_MODE
+    static const uint16_t code_modes[9] = {
+        K58_MODE, K58_MODE, K822_MODE, K823_MODE, K5220_MODE,
+        K58_MODE, K58_MODE, K5220_MODE, K822_MODE
     };
-    u32 selected_mode = (code >= 5u && code < 10u) ? (u32)code_modes[code - 5u] : 0x5002u;
+    u32 selected_mode = (code >= 5u && code < 14u) ? (u32)code_modes[code - 5u] : 0x5002u;
     u32 exec = (selected_mode == K5220_MODE) ? 0x4331c5u : 0x4394a9u;
     u32 meta = (selected_mode == K5220_MODE) ? 4u : 3u;
     if (selected_mode == K5220_MODE) variant = 0u;
@@ -391,8 +413,10 @@ u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
         return ((dispatch)0x42feb5u)(c, a1, a2, f5, f6, variant, policy, a7, auxiliary, option, out);
     }
     u32 token = qualified_ctx(c, f5, f6, variant);
+    u32 init_code = token & 15u;
+    u32 ntsc_slow = (init_code == 10u || init_code == 11u || init_code == 13u);
     if (!s && token) {
-        s = initialize(1);
+        s = initialize(1, ntsc_slow);
         if (!s) return 0x8000880au;
     }
     /* Select / RcPrep / Channels execute serially on Task 135; publish updates via
@@ -403,12 +427,16 @@ u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
         if (code >= 5u) {
             u32 err = 0u;
             if (s->k58_error)
-                s->k58_error = k58_catalog_attach(&s->k58_catalog);
+                s->k58_error = k58_catalog_attach(&s->k58_catalog, ntsc_slow);
             if (s->k58_error) {
                 err = 0x88580000u | s->k58_error;
             } else if (!any_slot_ready(s)) {
-                u32 krc = k58_catalog_refresh(&s->k58_catalog);
+                u32 krc = k58_catalog_refresh(&s->k58_catalog, ntsc_slow);
                 if (krc) err = 0x88580100u | krc;
+            } else if (code != 8u && code != 9u) {
+                u32 row_k = (code == 7u || code == 13u) ? 1u : 0u;
+                u32 krc = k58_catalog_select_timing(&s->k58_catalog, row_k, ntsc_slow);
+                if (krc) err = 0x88580200u | krc;
             }
             if (err) {
                 fail(s, err);
@@ -1231,7 +1259,7 @@ static __attribute__((noinline)) int cp_lcd_apply_aspect(struct hs4k_state **sp,
         if (!s) {
             /* Cold-boot direct Playback of OG: allocate hs4k_state without heavy k58 catalog scan
              * on the VDF task; k60_stream_select lazily attaches k58_catalog on Task 135. */
-            s = initialize(0);
+            s = initialize(0, 0u);
             *sp = s;
             if (!s) return 0;
         }
@@ -1560,6 +1588,10 @@ const void *k822_ipl0_2_ptr(u32 mode) {
 
 const void *k58_zaf_sgc_table_ptr(u32 mode) {
     struct hs4k_state *s = state();
+    if (s && !s->k58_error) {
+        if (mode == K822_MODE && (s->k58_catalog.ntsc_mask & 2u))
+            return s->k58_catalog.zaf_sgc_0822_ntsc;
+    }
     const struct k82x_aux *a = k58_s35_aux(s, mode);
     if (a) return a->zaf_sgc;
     if (!s || s->k58_error ||

@@ -34,6 +34,7 @@ import shutil
 import struct
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -83,14 +84,46 @@ KNOWN_GEOMS = {
     3111552:  (2368, 1314, 2334, 1314, 6),   # 0x0B20 FHD alt height (fmt 6)
     3130496:  (2368, 1322, 2334, 1314, 6),   # 0x0B20/0x0BC0/0x0AE0 FHD (fmt 6)
     6260992:  (2368, 1322, 2334, 1314, 16),  # 0x0B20/0x0BC0/0x0AE0 FHD (fmt 15/16)
-    8222720:  (3520, 2336, 3504, 2336, 6),   # 0x5002 3.5K Open Gate (fmt 6)
-    16445440: (3520, 2336, 3504, 2336, 16),  # 0x5002 3.5K Open Gate (fmt 15/16)
-    12278016: (4672, 2628, 4672, 2628, 6),   # 0x0821 S35 4.7K (fmt 6)
-    24556032: (4672, 2628, 4672, 2628, 16),  # 0x0821 S35 4.7K (fmt 15/16)
-    18662400: (5760, 3240, 5760, 3240, 6),   # 0x0882 5.8K (fmt 6)
-    37324800: (5760, 3240, 5760, 3240, 16),  # 0x0882 5.8K (fmt 15/16)
+    5953536:  (3264, 1824, 3200, 1792, 6),   # 0x5220 3.2K 100p (fmt 6, CP Port-7 RDC)
+    11907072: (3264, 1824, 3200, 1792, 16),  # 0x5220 3.2K 100p (fmt 15/16)
+    8222720:  (3520, 2336, 3504, 2336, 6),   # 0x5002 3.5K Open Gate legacy height (fmt 6)
+    8250880:  (3520, 2344, 3504, 2336, 6),   # 0x5002 3.5K Open Gate (fmt 6, CP Port-7 RDC)
+    16445440: (3520, 2336, 3504, 2336, 16),  # 0x5002 3.5K Open Gate legacy height (fmt 15/16)
+    16501760: (3520, 2344, 3504, 2336, 16),  # 0x5002 3.5K Open Gate (fmt 15/16)
+    12521984: (4736, 2644, 4672, 2628, 6),   # 0x0821 S35 4.7K (fmt 6, CP Port-7 RDC)
+    25043968: (4736, 2644, 4672, 2628, 16),  # 0x0821 S35 4.7K (fmt 15/16)
+    14823680: (4736, 3130, 4672, 3114, 6),   # 0x0823 S35 3.5K OG (fmt 6, CP Port-7 RDC)
+    29647360: (4736, 3130, 4672, 3114, 16),  # 0x0823 S35 3.5K OG (fmt 15/16)
+    17018496: (5056, 3366, 5024, 3350, 6),   # 0x0822 S35 4K OG (fmt 6, CP Port-7 RDC)
+    34036992: (5056, 3366, 5024, 3350, 16),  # 0x0822 S35 4K OG (fmt 15/16)
+    18962944: (5824, 3256, 5760, 3240, 6),   # 0x0882 5.8K (fmt 6, CP Port-7 RDC)
+    37925888: (5824, 3256, 5760, 3240, 16),  # 0x0882 5.8K (fmt 15/16)
     27878400: (7040, 3960, 7008, 3942, 6),   # 0x0820/0x0880/0x08C0 7K FF (fmt 6)
     55756800: (7040, 3960, 7008, 3942, 16),  # 0x0820/0x0880/0x08C0 7K FF (fmt 15/16)
+}
+
+# Even-aligned (crop_x, crop_y) active origins inside CP Port-7 (+0x110) padded RDC canvas
+# (preserves RGGB Bayer CFA phase). Applied only when cx+aw<=w and cy+ah<=h.
+_MODE_CROP_ORIGIN: dict[int, tuple[int, int]] = {
+    0x5002: (6, 4),
+    0x5220: (6, 16),
+    0x0821: (12, 8),
+    0x0823: (12, 8),
+    0x0822: (12, 8),
+    0x0882: (12, 8),
+    0x0820: (12, 8),
+    0x0880: (12, 8),
+    0x08C0: (12, 8),
+}
+
+# Rescue map for early SRAW files recorded with active width instead of CP Port-7 RDC stride.
+# Maps (mode_key, legacy_w, legacy_h) -> (true_rdc_w, crop_x, crop_y, active_w).
+_LEGACY_STRIDE_FIX: dict[tuple[int, int, int], tuple[int, int, int, int]] = {
+    (0x0821, 4672, 2628): (4736, 12, 8, 4672),
+    (0x0823, 4672, 3114): (4736, 12, 8, 4672),
+    (0x0822, 5024, 3350): (5056, 12, 8, 5024),
+    (0x0882, 5760, 3240): (5824, 12, 8, 5760),
+    (0x5220, 3200, 1792): (3264, 6, 16, 3200),
 }
 
 # ---------- SRAW v3 Binary Struct Definitions ----------
@@ -100,6 +133,18 @@ SRAW_FRAME_MAGIC = 0x334D5246              # "FRM3" LE
 SRAW_INDX_MAGIC = b"A7M4INDX"
 SRAW_HDR_BYTES = 4096
 SRAW_FRAME_HDR_BYTES = 64
+
+# SRAW v3.1 STLV header extension (sector 0: 416..447, sector 1+: 512..4095)
+SRAW_STLV_OFFSET = 416
+SRAW_STLV_DATA_OFFSET = 512
+SRAW_STLV_MAX_PAYLOAD = SRAW_HDR_BYTES - SRAW_STLV_DATA_OFFSET  # 3584 B
+SRAW_STLV_MAGIC = b"STLV"
+SRAW_STLV_VERSION = 1
+STLV_SEQ_HW_VFC_SKIP = 1
+STLV_FLAG_DROP_ON_TRIM = 1 << 0
+STLV_TAG_TCMX = 0x0001
+STLV_TAG_GEOM = 0x0003
+_STLV_BOUND_HDR_RANGES = ((40, 48), (100, 112), (208, 240), (264, 272), (400, 412))
 
 _HDR_CORE = struct.Struct("<8sIIIIIIQQIIII")                    # 0..63   (64 B)
 _HDR_P0 = struct.Struct("<IIIIIIIIiIQIHHI""I16s32s32s32s24sQ") # 64..271 (208 B)
@@ -131,13 +176,61 @@ _CAM_TO_SRGB = np.array(
 )
 
 
-def _fnv1a_64(data: bytes | memoryview) -> int:
-    h = 14695981039346656037
+def _fnv1a_64(data: bytes | memoryview, init: int = 14695981039346656037) -> int:
+    h = init
     prime = 1099511628211
     mask = 0xFFFFFFFFFFFFFFFF
     for b in data:
         h = ((h ^ b) * prime) & mask
     return h
+
+
+def parse_stlv_header(raw: bytes | bytearray | memoryview, file_size: int) -> dict[str, Any]:
+    """3-state SRAW v3.1 STLV parser ('absent' | 'intact' | 'legacy_trimmed' | 'corrupt')."""
+    if file_size < SRAW_HDR_BYTES or len(raw) < SRAW_HDR_BYTES:
+        return {"status": "absent", "seq_mode": 0, "records": []}
+    if bytes(raw[0:8]) != SRAW_FILE_MAGIC or struct.unpack_from("<I", raw, 8)[0] != 3:
+        return {"status": "absent", "seq_mode": 0, "records": []}
+    magic = bytes(raw[SRAW_STLV_OFFSET : SRAW_STLV_OFFSET + 4])
+    if magic == b"\x00\x00\x00\x00":
+        return {"status": "absent", "seq_mode": 0, "records": []}
+    if magic != SRAW_STLV_MAGIC:
+        return {"status": "corrupt", "seq_mode": 0, "records": []}
+    _, ver, rec_state, seq_mode, payload_bytes, reserved, bound_hash, stored_crc = struct.unpack_from(
+        "<4sHBBIIQQ", raw, SRAW_STLV_OFFSET
+    )
+    if ver != SRAW_STLV_VERSION or reserved != 0 or (payload_bytes & 7) != 0 or payload_bytes > SRAW_STLV_MAX_PAYLOAD:
+        return {"status": "corrupt", "seq_mode": 0, "records": []}
+    mv = memoryview(raw)
+    crc = _fnv1a_64(mv[SRAW_STLV_OFFSET : SRAW_STLV_OFFSET + 24])
+    crc = _fnv1a_64(mv[SRAW_STLV_DATA_OFFSET : SRAW_STLV_DATA_OFFSET + payload_bytes], init=crc)
+    if crc != stored_crc:
+        return {"status": "corrupt", "seq_mode": 0, "records": []}
+    end = SRAW_STLV_DATA_OFFSET + payload_bytes
+    pos = SRAW_STLV_DATA_OFFSET
+    recs: list[tuple[int, bytes, int]] = []
+    while pos < end:
+        if pos + 8 > end:
+            return {"status": "corrupt", "seq_mode": 0, "records": []}
+        tag, length, flags = struct.unpack_from("<IHH", raw, pos)
+        padded = (length + 7) & ~7
+        if pos + 8 + padded > end:
+            return {"status": "corrupt", "seq_mode": 0, "records": []}
+        recs.append((tag, bytes(raw[pos + 8 : pos + 8 + length]), flags))
+        pos += 8 + padded
+    bh = 14695981039346656037
+    for s, e in _STLV_BOUND_HDR_RANGES:
+        bh = _fnv1a_64(mv[s:e], init=bh)
+    if bh == bound_hash:
+        return {"status": "intact", "recording_state": rec_state, "seq_mode": seq_mode, "records": recs}
+    kept = [(t, d, f) for (t, d, f) in recs if (f & STLV_FLAG_DROP_ON_TRIM) == 0]
+    return {
+        "status": "legacy_trimmed",
+        "recording_state": rec_state,
+        "seq_mode": seq_mode,
+        "dropped_count": len(recs) - len(kept),
+        "records": kept,
+    }
 
 
 def _unpack_frame_p1(p1_raw: bytes | None, clip_lens: str, fallback: dict | None) -> dict | None:
@@ -274,35 +367,96 @@ def detect_white_level(bayer: np.ndarray, raw_fmt: int, override: int = 0) -> in
     return 16383 if int(np.max(bayer)) <= 16383 else 65535
 
 
-# ---------- SMPTE 12M Timecode & CinemaDNG 1.4 Writer ----------
+# ---------- SMPTE 12M / ST 12-3 Timecode (NDF + Drop-Frame) & CinemaDNG 1.4 Writer ----------
+
+def _decode_bcd_u8(b: int) -> int:
+    return min(9, (b >> 4) & 0xF) * 10 + min(9, b & 0xF)
+
+
+def _decode_smpte_parts(tc_bcd: int, tb: int) -> tuple[int, int, int, int, bool]:
+    ff_raw = tc_bcd & 0xFF
+    if tb > 30:
+        df_flag = (ff_raw & 0x80) != 0
+        ff_bcd = ff_raw & 0x7F
+    else:
+        df_flag = (ff_raw & 0x40) != 0
+        ff_bcd = ff_raw & 0x3F
+    ff = min(max(0, tb - 1), _decode_bcd_u8(ff_bcd))
+    ss = min(59, _decode_bcd_u8((tc_bcd >> 8) & 0xFF))
+    mm = min(59, _decode_bcd_u8((tc_bcd >> 16) & 0xFF))
+    hh = min(23, _decode_bcd_u8((tc_bcd >> 24) & 0xFF))
+    return hh, mm, ss, ff, df_flag
+
 
 def decode_smpte_timecode_bcd(tc_bcd: int, fps_num: int, fps_den: int) -> int:
     tb = max(1, int(round(fps_num / max(1, fps_den))))
     if tb >= 100:
         tb //= 2
-    ff = min(tb - 1, ((tc_bcd >> 4) & 0xF) * 10 + (tc_bcd & 0xF))
-    ss = min(59, ((tc_bcd >> 12) & 0xF) * 10 + ((tc_bcd >> 8) & 0xF))
-    mm = min(59, ((tc_bcd >> 20) & 0xF) * 10 + ((tc_bcd >> 16) & 0xF))
-    hh = min(23, ((tc_bcd >> 28) & 0xF) * 10 + ((tc_bcd >> 24) & 0xF))
+    hh, mm, ss, ff, df = _decode_smpte_parts(tc_bcd, tb)
+    if df and tb in (30, 60):
+        drop_cnt = 4 if tb == 60 else 2
+        fpm_ten = 10 * 60 * tb - 9 * drop_cnt
+        fpm_one = 60 * tb - drop_cnt
+        total_mins = hh * 60 + mm
+        adj = drop_cnt if ((total_mins % 10) != 0 and ss == 0 and ff >= drop_cnt) else 0
+        return (total_mins // 10) * fpm_ten + (total_mins % 10) * fpm_one + ss * tb + ff - adj
     return ((hh * 3600 + mm * 60 + ss) * tb) + ff
 
 
-def encode_smpte_timecode_bcd(frame_idx: int, fps_num: int, fps_den: int, start_tc_bcd: int = 0) -> bytes:
+def encode_smpte_timecode_bcd(
+    frame_idx: int,
+    fps_num: int,
+    fps_den: int,
+    start_tc_bcd: int = 0,
+    force_df: bool | None = None,
+) -> bytes:
     raw_tb = max(1, int(round(fps_num / max(1, fps_den))))
     halved = raw_tb >= 100
-    tb = (raw_tb // 2) if halved else raw_tb
-    base = decode_smpte_timecode_bcd(start_tc_bcd, fps_num, fps_den) if start_tc_bcd else 0
+    tb = max(1, raw_tb // 2) if halved else raw_tb
+    hh, mm, ss, ff, hdr_df = _decode_smpte_parts(start_tc_bcd, tb)
+    df_enabled = (hdr_df if force_df is None else bool(force_df)) and tb in (30, 60)
     # SMPTE ST 12-3: for HFR >=100p, timecode advances 1 tick per frame pair so TC matches real time & BWF WAV.
-    step = (int(frame_idx) // 2) if halved else int(frame_idx)
-    total_sec, ff = divmod(max(0, base + step), tb)
-    total_min, ss = divmod(total_sec, 60)
-    hh, mm = divmod(total_min, 60)
-    hh %= 24
+    step = (max(0, int(frame_idx)) // 2) if halved else max(0, int(frame_idx))
+
+    if df_enabled:
+        drop_cnt = 4 if tb == 60 else 2
+        fpm_ten = 10 * 60 * tb - 9 * drop_cnt
+        fpm_one = 60 * tb - drop_cnt
+        frames_per_day = 24 * 6 * fpm_ten
+        total_mins = hh * 60 + mm
+        adj = drop_cnt if ((total_mins % 10) != 0 and ss == 0 and ff >= drop_cnt) else 0
+        cur_df = (total_mins // 10) * fpm_ten + (total_mins % 10) * fpm_one + ss * tb + ff - adj
+        rem = (cur_df + step) % frames_per_day
+        ten_blocks, rem = divmod(rem, fpm_ten)
+        if rem < 60 * tb:
+            sub_min, sub_rem = 0, rem
+        else:
+            after_min0 = rem - 60 * tb
+            sub_min = 1 + after_min0 // fpm_one
+            sub_rem = after_min0 % fpm_one + drop_cnt
+        mins = ten_blocks * 10 + sub_min
+        nhh, nmm = divmod(mins, 60)
+        nss, nff = divmod(sub_rem, tb)
+    else:
+        total = (((hh * 60 + mm) * 60 + ss) * tb + ff + step) % (24 * 3600 * tb)
+        total_sec, nff = divmod(total, tb)
+        total_min, nss = divmod(total_sec, 60)
+        nhh, nmm = divmod(total_min, 60)
+        nhh %= 24
+
+    if df_enabled and tb == 60:
+        pair_ff = nff // 2
+        odd_bit = (nff & 1) << 7
+        ff_byte = (((pair_ff // 10) << 4) | (pair_ff % 10)) | 0x40 | odd_bit
+    elif df_enabled:
+        ff_byte = (((nff // 10) << 4) | (nff % 10)) | 0x40
+    else:
+        ff_byte = ((nff // 10) << 4) | (nff % 10)
     return bytes([
-        ((ff // 10) << 4) | (ff % 10),
-        ((ss // 10) << 4) | (ss % 10),
-        ((mm // 10) << 4) | (mm % 10),
-        ((hh // 10) << 4) | (hh % 10),
+        ff_byte,
+        ((nss // 10) << 4) | (nss % 10),
+        ((nmm // 10) << 4) | (nmm % 10),
+        ((nhh // 10) << 4) | (nhh % 10),
         0, 0, 0, 0,
     ])
 
@@ -327,6 +481,22 @@ def _pack_ifd(entries: list[tuple[int, int, int, bytes]], base_off: int) -> tupl
     return ifd_buf, extra, pos
 
 
+def _crop_bayer_active(
+    bayer: np.ndarray,
+    active_wh: tuple[int, int] | None,
+    crop_origin: tuple[int, int] = (0, 0),
+) -> np.ndarray:
+    if active_wh is None:
+        return bayer
+    h, w = bayer.shape
+    aw, ah = min(w, active_wh[0]) & ~1, min(h, active_wh[1]) & ~1
+    cx = (crop_origin[0] & ~1) if (crop_origin[0] >= 0 and (crop_origin[0] & ~1) + aw <= w) else 0
+    cy = (crop_origin[1] & ~1) if (crop_origin[1] >= 0 and (crop_origin[1] & ~1) + ah <= h) else 0
+    if cx == 0 and cy == 0 and aw == w and ah == h:
+        return bayer
+    return bayer[cy : cy + ah, cx : cx + aw]
+
+
 def write_dng(
     path: str | Path,
     bayer_u16: np.ndarray,
@@ -334,6 +504,7 @@ def write_dng(
     white_level: int = 65535,
     as_shot_neutral: tuple[float, float, float] | None = None,
     active_wh: tuple[int, int] | None = None,
+    crop_origin: tuple[int, int] = (0, 0),
     baseline_exposure: float | None = None,
     fps_rational: tuple[int, int] | None = None,
     frame_idx: int = 0,
@@ -341,20 +512,22 @@ def write_dng(
     reel_name: str = "",
     datetime_str: str = "",
     p1_meta: dict | None = None,
+    raw_fmt: int = 6,
+    bit_depth: int = 0,
+    orientation: int = 1,
+    force_df: bool | None = None,
 ) -> None:
     """Write a standard uncompressed 16-bit RGGB CFA DNG 1.4 file (DaVinci Resolve / ACR ready)."""
-    h, w = bayer_u16.shape
-    if active_wh is not None:
-        aw, ah = min(w, active_wh[0]) & ~1, min(h, active_wh[1]) & ~1
-        if aw != w or ah != h or bayer_u16.dtype != np.dtype("<u2") or not bayer_u16.flags.c_contiguous:
-            bayer_u16 = np.ascontiguousarray(bayer_u16[:ah, :aw], dtype="<u2")
-        h, w = ah, aw
-    elif bayer_u16.dtype != np.dtype("<u2") or not bayer_u16.flags.c_contiguous:
+    bayer_u16 = _crop_bayer_active(bayer_u16, active_wh, crop_origin)
+    if bayer_u16.dtype != np.dtype("<u2") or not bayer_u16.flags.c_contiguous:
         bayer_u16 = np.ascontiguousarray(bayer_u16, dtype="<u2")
+    h, w = bayer_u16.shape
 
     as_shot_neutral = as_shot_neutral or (1.0, 1.0, 1.0)
     if baseline_exposure is None:
-        baseline_exposure = 1.5 if white_level >= 32768 else 0.0
+        # Decouple BaselineExposure from WhiteLevel: BIONZ XR 16-bit RDC6/RAW16 uses +1.5 EV; 14-bit native uses 0.0 EV
+        baseline_exposure = 1.5 if (raw_fmt in (0, 6, 15, 16) or bit_depth >= 16) else 0.0
+    eff_orient = orientation if 1 <= orientation <= 8 else 1
 
     dt_tiff = (
         (datetime_str[:10].replace("-", ":") + datetime_str[10:19]).encode("ascii", "ignore") + b"\x00"
@@ -404,7 +577,7 @@ def write_dng(
         (271, 2, len(make_b), make_b),
         (272, 2, len(model_b), model_b),
         (273, 4, 1, struct.pack("<I", 0)),
-        (274, 3, 1, struct.pack("<HH", 1, 0)),
+        (274, 3, 1, struct.pack("<HH", eff_orient, 0)),
         (277, 3, 1, struct.pack("<HH", 1, 0)),
         (278, 4, 1, struct.pack("<I", h)),
         (279, 4, 1, struct.pack("<I", bayer_u16.nbytes)),
@@ -416,10 +589,13 @@ def write_dng(
         (50708, 2, len(uniq_b), uniq_b),
         (50714, 4, 1, struct.pack("<I", black_level)),
         (50717, 4, 1, struct.pack("<I", white_level)),
+        (50719, 4, 2, struct.pack("<II", 0, 0)),
+        (50720, 4, 2, struct.pack("<II", w, h)),
         (50721, 10, 9, _CM1_ILCE7M4_BYTES),
         (50728, 5, 3, as_shot_b),
         (50730, 10, 1, struct.pack("<ii", int(round(baseline_exposure * 100)), 100)),
         (50778, 3, 1, struct.pack("<HH", 21, 0)),
+        (50829, 4, 4, struct.pack("<IIII", 0, 0, h, w)),
     ]
     if dt_tiff:
         entries.append((306, 2, len(dt_tiff), dt_tiff))
@@ -427,7 +603,7 @@ def write_dng(
         entries.append((34665, 4, 1, struct.pack("<I", 0)))
     if fps_rational and fps_rational[0] > 0 and fps_rational[1] > 0:
         fn, fd = fps_rational
-        entries.append((51043, 1, 8, encode_smpte_timecode_bcd(frame_idx, fn, fd, start_tc_bcd)))
+        entries.append((51043, 1, 8, encode_smpte_timecode_bcd(frame_idx, fn, fd, start_tc_bcd, force_df=force_df)))
         entries.append((51044, 10, 1, struct.pack("<ii", int(fn), int(fd))))
     if reel_name:
         rb = reel_name.encode("ascii", "ignore") + b"\x00"
@@ -460,14 +636,13 @@ def write_dng(
 
 
 def render_preview_png(
-    path: str | Path, bayer: np.ndarray, black_level: float = 512.0, active_wh: tuple[int, int] | None = None,
+    path: str | Path, bayer: np.ndarray, black_level: float = 512.0,
+    active_wh: tuple[int, int] | None = None, crop_origin: tuple[int, int] = (0, 0),
 ) -> None:
     """Fast half-res sRGB PNG preview from linear RGGB Bayer array (uint16 or float32)."""
     from PIL import Image
 
-    h, w = bayer.shape
-    if active_wh is not None:
-        bayer = bayer[: min(h, active_wh[1]) & ~1, : min(w, active_wh[0]) & ~1]
+    bayer = _crop_bayer_active(bayer, active_wh, crop_origin)
     bf = bayer.astype(np.float32, copy=False)
     r = np.maximum(0.0, bf[0::2, 0::2] - black_level)
     g = np.maximum(0.0, 0.5 * (bf[0::2, 1::2] + bf[1::2, 0::2]) - black_level)
@@ -485,6 +660,10 @@ def parse_sraw_header(sraw_path: Path) -> dict[str, Any]:
     file_size = sraw_path.stat().st_size
     with open(sraw_path, "rb") as f:
         raw = f.read(SRAW_HDR_BYTES)
+        if len(raw) >= 68:
+            hsz_probe = struct.unpack_from("<I", raw, 64)[0]
+            if 4096 < hsz_probe <= 65536 and hsz_probe <= file_size:
+                raw += f.read(hsz_probe - len(raw))
     if len(raw) < 416:
         raise ValueError("Truncated SRAW v3 header")
     magic, ver, mode_key, w, h, aw, ah, fb, nf, fmt, fn, fd, vfc_us = _HDR_CORE.unpack_from(raw, 0)
@@ -494,7 +673,7 @@ def parse_sraw_header(sraw_path: Path) -> dict[str, Any]:
         raise ValueError(f"Unsupported SRAW version {ver}; expected SRAW v3")
 
     (
-        hsz, fhsz, _cfa, blk, wht, bd, _cf, _svfc, sadj, tc, bref,
+        hsz, fhsz, _cfa, blk, wht, bd, wb_flags, _svfc, sadj, tc, bref,
         asr, ach, abits, _sm, wbk, _mk, _md, cl, wv, dt, index_off,
     ) = _HDR_P0.unpack_from(raw, 64)
     (
@@ -505,6 +684,7 @@ def parse_sraw_header(sraw_path: Path) -> dict[str, Any]:
         clip_uid, ghz, gscale, ascale, oax, oay, oaz,
         gdly, gres, gslots, gsamples, gseq0, ring_drops,
     ) = _HDR_P2.unpack_from(raw, 364)
+    stlv = parse_stlv_header(raw, file_size)
 
     lens_str = lens_b.split(b"\x00", 1)[0].decode("ascii", "ignore").strip()
     clip_p1 = {
@@ -521,14 +701,14 @@ def parse_sraw_header(sraw_path: Path) -> dict[str, Any]:
         "fps_num": fn, "fps_den": fd, "vfc_period_us": vfc_us,
         "header_size": hsz if (416 <= hsz <= 65536) else SRAW_HDR_BYTES,
         "frame_hdr_size": max(SRAW_FRAME_HDR_BYTES, fhsz),
-        "black_level": blk, "white_level": wht, "bit_depth": bd,
+        "black_level": blk, "white_level": wht, "bit_depth": bd, "wb_flags": wb_flags,
         "sync_adj_frames": sadj, "start_tc_bcd": tc, "bext_ref": bref,
         "audio_sr": asr, "audio_ch": ach, "audio_bits": abits, "wb_kelvin": wbk,
         "reel_name": cl.split(b"\x00", 1)[0].decode("ascii", "ignore").strip() or sraw_path.stem,
         "wav_name": wv.split(b"\x00", 1)[0].decode("ascii", "ignore").strip(),
         "datetime_str": dt.split(b"\x00", 1)[0].decode("ascii", "ignore").strip(),
         "index_off": index_off, "clip_uid": clip_uid, "ring_drops": ring_drops,
-        "clip_lens_model": lens_str, "clip_p1": clip_p1,
+        "clip_lens_model": lens_str, "clip_p1": clip_p1, "stlv": stlv,
         "gyro_calib": {
             "hz": ghz or 2000,
             "scale_gyro": gscale if gscale > 1.0 else 65.5,
@@ -838,6 +1018,23 @@ def inspect_sraw(sraw_path: Path, fps_override: float = 0.0, fmt_override: int =
         f"  File: {meta['file_size'] / 1e9:.2f} GB | Frames: {n_frames} (dur={dur_s:.2f}s, "
         f"index={'A7M4INDX O(1)' if used_index else 'FRM3 recovery'}, ring_drops={meta['ring_drops']})"
     )
+    stlv = meta.get("stlv") or {}
+    stlv_st = stlv.get("status", "absent")
+    if stlv_st != "absent":
+        recs = stlv.get("records", [])
+        tags_s = ",".join(f"0x{t:04X}" for t, _, _ in recs)
+        utc_s = ""
+        for t, d, _ in recs:
+            if t == 0x0004 and len(d) >= 8:
+                rt_ns = struct.unpack_from("<Q", d, 0)[0]
+                if rt_ns >= 946684800_000_000_000:  # >= 2000-01-01T00:00:00Z
+                    dt_utc = datetime.fromtimestamp(rt_ns / 1e9, tz=timezone.utc)
+                    utc_s = f" utc={dt_utc.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]}Z"
+                break
+        print(
+            f"  STLV: status={stlv_st} state={stlv.get('recording_state', '-')} "
+            f"seq_mode={stlv.get('seq_mode', 0)} tlvs=[{tags_s}]{utc_s}"
+        )
     cal = meta["gyro_calib"]
     eff_gslots = max(int(cal["slots_total"]), int(inline_gslots))
     print(
@@ -893,6 +1090,11 @@ def _decode_worker(task: tuple[int, int, int, bool]) -> int:
         payload, ctx["w"], ctx["h"], raw_fmt=ctx["raw_fmt"], fmt16_interleave_bytes=ctx["fmt16_interleave"],
     )
     p1_meta = _unpack_frame_p1(fh_bytes[32:64], ctx["clip_lens_model"], ctx["clip_p1_fallback"])
+    tc_step = out_idx
+    if ctx.get("seq_mode", 0) == STLV_SEQ_HW_VFC_SKIP and len(fh_bytes) >= 8:
+        fm, fseq = struct.unpack_from("<II", fh_bytes, 0)
+        if fm == SRAW_FRAME_MAGIC:
+            tc_step = max(0, fseq - ctx.get("seq_base", 0))
     out_dir = ctx["out_dir"]
     write_dng(
         out_dir / f"frame_{out_idx:06d}.dng",
@@ -901,17 +1103,22 @@ def _decode_worker(task: tuple[int, int, int, bool]) -> int:
         white_level=ctx["white_level"],
         as_shot_neutral=ctx["wb_neutral"],
         active_wh=(ctx["active_w"], ctx["active_h"]),
+        crop_origin=ctx["crop_origin"],
         fps_rational=ctx["fps_rational"],
-        frame_idx=out_idx,
+        frame_idx=tc_step,
         start_tc_bcd=ctx["start_tc_bcd"],
         reel_name=ctx["reel_name"],
         datetime_str=ctx["datetime_str"],
         p1_meta=p1_meta,
+        raw_fmt=ctx["raw_fmt"],
+        bit_depth=ctx.get("bit_depth", 0),
+        force_df=ctx.get("force_df"),
     )
     if do_png:
         render_preview_png(
             out_dir / f"frame_{out_idx:06d}.png", bayer_u16,
             black_level=float(ctx["black_level"]), active_wh=(ctx["active_w"], ctx["active_h"]),
+            crop_origin=ctx["crop_origin"],
         )
     return out_idx
 
@@ -943,6 +1150,8 @@ def decode_sraw_container(
     copy_wav: bool = True,
     hardlink_wav: bool = False,
     show_progress: bool = True,
+    width_override: int = 0,
+    height_override: int = 0,
 ) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = parse_sraw_header(sraw_path)
@@ -953,6 +1162,27 @@ def decode_sraw_container(
     print(_format_header_summary(meta, raw_fmt, fps_rat))
 
     w, h = meta["width"], meta["height"]
+    aw, ah = meta["active_w"], meta["active_h"]
+    crop_origin = _MODE_CROP_ORIGIN.get(meta["mode_key"], (0, 0))
+    if width_override > 0:
+        w = width_override
+        bpp = 2 if raw_fmt in (13, 14, 15, 16) else 1
+        h = height_override if height_override > 0 else ((meta["frame_bytes"] // (w * bpp)) & ~1)
+        cx, cy = crop_origin
+        aw = min(aw, (w - cx) & ~1) if (cx > 0 and cx < w) else min(aw, w)
+        ah = min(ah, (h - cy) & ~1) if (cy > 0 and cy < h) else min(ah, h)
+    elif height_override > 0:
+        h = height_override
+        cy = crop_origin[1]
+        ah = min(ah, (h - cy) & ~1) if (cy > 0 and cy < h) else min(ah, h)
+    elif raw_fmt == 6 and (meta["mode_key"], w, h) in _LEGACY_STRIDE_FIX:
+        true_w, cx, cy, true_aw = _LEGACY_STRIDE_FIX[(meta["mode_key"], w, h)]
+        usable_h = (meta["frame_bytes"] // true_w) & ~1
+        if usable_h >= 64:
+            print(f"  NOTE: legacy stride auto-rescue ({w}x{h} -> {true_w}x{usable_h}, active={true_aw}x{(usable_h - cy) & ~1}, crop=({cx},{cy}))")
+            w, h = true_w, usable_h
+            aw, ah = true_aw, (usable_h - cy) & ~1
+            crop_origin = (cx, cy)
     fhsz = meta["frame_hdr_size"]
     eff_black = meta["black_level"] if black_level is None else black_level
     eff_white = white_level if white_level > 0 else meta["white_level"]
@@ -975,9 +1205,10 @@ def decode_sraw_container(
             b0 = decode_raw_frame_u16(f.read(tasks[0][1]), w, h, raw_fmt=raw_fmt, fmt16_interleave_bytes=fmt16_interleave)
         eff_white = detect_white_level(b0, raw_fmt, override=eff_white)
         if auto_wb:
-            rm = max(1.0, float(np.median(b0[0::2, 0::2])) - float(eff_black))
-            gm = max(1.0, float(np.median(b0[0::2, 1::2])) - float(eff_black))
-            bm = max(1.0, float(np.median(b0[1::2, 1::2])) - float(eff_black))
+            b0_act = _crop_bayer_active(b0, (aw, ah), crop_origin)
+            rm = max(1.0, float(np.median(b0_act[0::2, 0::2])) - float(eff_black))
+            gm = max(1.0, float(np.median(b0_act[0::2, 1::2])) - float(eff_black))
+            bm = max(1.0, float(np.median(b0_act[1::2, 1::2])) - float(eff_black))
             wb_neutral = (rm / gm, 1.0, bm / gm)
     elif eff_white == 0:
         eff_white = 65535
@@ -985,14 +1216,33 @@ def decode_sraw_container(
     if workers <= 0:
         workers = min(os.cpu_count() or 4, 8)
 
+    stlv = meta.get("stlv") or {}
+    seq_mode = int(stlv.get("seq_mode", 0))
+    force_df = None
+    for tag, data, _fl in stlv.get("records", []):
+        if tag == STLV_TAG_TCMX and len(data) >= 3:
+            force_df = bool(data[2])
+            break
+    seq_base = 0
+    if seq_mode == STLV_SEQ_HW_VFC_SKIP and entries:
+        with open(sraw_path, "rb") as f:
+            f.seek(entries[0][0])
+            h0 = f.read(8)
+            if len(h0) == 8:
+                fm0, s0 = struct.unpack("<II", h0)
+                if fm0 == SRAW_FRAME_MAGIC:
+                    seq_base = s0
+
     worker_ctx = {
         "sraw_path": str(sraw_path), "out_dir": out_dir, "fhsz": fhsz,
-        "w": w, "h": h, "active_w": meta["active_w"], "active_h": meta["active_h"],
-        "raw_fmt": raw_fmt, "black_level": eff_black, "white_level": eff_white,
+        "w": w, "h": h, "active_w": aw, "active_h": ah, "crop_origin": crop_origin,
+        "raw_fmt": raw_fmt, "bit_depth": meta["bit_depth"],
+        "black_level": eff_black, "white_level": eff_white,
         "wb_neutral": wb_neutral, "fmt16_interleave": fmt16_interleave,
         "fps_rational": fps_rat, "start_tc_bcd": meta["start_tc_bcd"],
         "reel_name": meta["reel_name"], "datetime_str": meta["datetime_str"],
         "clip_lens_model": meta["clip_lens_model"], "clip_p1_fallback": meta["clip_p1"],
+        "seq_mode": seq_mode, "seq_base": seq_base, "force_df": force_df,
     }
 
     t0 = time.perf_counter()
@@ -1078,6 +1328,17 @@ def _parse_frame_range(spec: str | None) -> tuple[int, int | None] | None:
     raise ValueError(f"Invalid --frames range: {spec!r} (expected START:END)")
 
 
+_KNOWN_GEOM_CROP: dict[tuple[int, int], tuple[int, int]] = {
+    (3264, 1824): (6, 16),
+    (3520, 2344): (6, 4),
+    (4736, 2644): (12, 8),
+    (4736, 3130): (12, 8),
+    (5056, 3366): (12, 8),
+    (5824, 3256): (12, 8),
+    (7040, 3960): (12, 8),
+}
+
+
 def _decode_single_bin(input_path: Path, args: argparse.Namespace) -> None:
     data = input_path.read_bytes()
     w, h, aw, ah, raw_fmt = args.width, args.height, args.active_width, args.active_height, args.fmt
@@ -1089,15 +1350,16 @@ def _decode_single_bin(input_path: Path, args: argparse.Namespace) -> None:
             raise SystemExit(f"Unknown raw size {len(data)}; specify --width and --height")
     raw_fmt = raw_fmt or (16 if len(data) >= w * h * 2 else 6)
     aw, ah = aw or w, ah or h
+    crop_origin = _KNOWN_GEOM_CROP.get((w, h), (0, 0))
     bayer_u16 = decode_raw_frame_u16(data, w, h, raw_fmt=raw_fmt, fmt16_interleave_bytes=args.fmt16_interleave)
     eff_white = detect_white_level(bayer_u16, raw_fmt, override=args.white_level)
     out_dng = args.out_dng or input_path.with_suffix(".dng")
     eff_black = args.black_level if args.black_level is not None else 512
-    write_dng(out_dng, bayer_u16, black_level=eff_black, white_level=eff_white, active_wh=(aw, ah))
+    write_dng(out_dng, bayer_u16, black_level=eff_black, white_level=eff_white, active_wh=(aw, ah), crop_origin=crop_origin)
     print(f"Wrote DNG: {out_dng} ({aw}x{ah} fmt={raw_fmt}, min={bayer_u16.min()} med={int(np.median(bayer_u16))} max={bayer_u16.max()})")
     if args.png_count > 0:
         out_png = args.out_png or input_path.with_name(input_path.stem + "_linear_rgb.png")
-        render_preview_png(out_png, bayer_u16, black_level=float(eff_black), active_wh=(aw, ah))
+        render_preview_png(out_png, bayer_u16, black_level=float(eff_black), active_wh=(aw, ah), crop_origin=crop_origin)
         print(f"Wrote PNG: {out_png}")
 
 
@@ -1159,6 +1421,7 @@ def main() -> int:
                 fmt16_interleave=args.fmt16_interleave, auto_wb=args.auto_wb, fps_override=args.fps,
                 write_gyro=not args.no_gyro, gyro_orientation=args.gyro_orientation, readout_ms=args.readout_ms,
                 copy_wav=not args.no_wav, hardlink_wav=args.hardlink_wav, show_progress=not args.quiet,
+                width_override=args.width, height_override=args.height,
             )
         else:
             if args.info:

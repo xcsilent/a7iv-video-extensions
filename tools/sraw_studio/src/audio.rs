@@ -1,3 +1,4 @@
+use crate::sraw::extract_clip_uid_from_originator_ref;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use parking_lot::{Condvar, Mutex};
@@ -24,6 +25,11 @@ pub struct WavInfo {
     #[allow(dead_code)]
     pub data_bytes: u64,
     pub total_frames: u64,
+    #[allow(dead_code)]
+    pub bext_originator_ref: Option<String>,
+    pub bext_clip_uid: Option<u64>,
+    #[allow(dead_code)]
+    pub bext_time_ref: Option<u64>,
 }
 
 impl WavInfo {
@@ -55,6 +61,9 @@ pub fn parse_wav(path: &Path) -> io::Result<WavInfo> {
     let mut data_bytes = 0u64;
     let mut found_fmt = false;
     let mut found_data = false;
+    let mut bext_originator_ref: Option<String> = None;
+    let mut bext_clip_uid: Option<u64> = None;
+    let mut bext_time_ref: Option<u64> = None;
 
     let file_len = fp.metadata()?.len();
     let mut pos = 12u64;
@@ -82,6 +91,19 @@ pub fn parse_wav(path: &Path) -> io::Result<WavInfo> {
                 }
             }
             found_fmt = true;
+        } else if cid == b"bext" && csize >= 346 && csize <= 65536 && body_pos + csize <= file_len {
+            let mut bbuf = [0u8; 346];
+            if fp.read_exact(&mut bbuf).is_ok() {
+                let raw_ref = &bbuf[288..320];
+                let end = raw_ref.iter().position(|&c| c == 0).unwrap_or(raw_ref.len());
+                let orig_ref = String::from_utf8_lossy(&raw_ref[..end]).trim().to_string();
+                bext_clip_uid = extract_clip_uid_from_originator_ref(&orig_ref);
+                bext_originator_ref = Some(orig_ref);
+                bext_time_ref = Some(u64::from_le_bytes([
+                    bbuf[338], bbuf[339], bbuf[340], bbuf[341],
+                    bbuf[342], bbuf[343], bbuf[344], bbuf[345],
+                ]));
+            }
         } else if cid == b"data" {
             data_offset = body_pos;
             let avail = file_len.saturating_sub(body_pos);
@@ -130,6 +152,9 @@ pub fn parse_wav(path: &Path) -> io::Result<WavInfo> {
         data_offset,
         data_bytes,
         total_frames,
+        bext_originator_ref,
+        bext_clip_uid,
+        bext_time_ref,
     })
 }
 

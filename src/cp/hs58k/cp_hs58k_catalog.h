@@ -25,6 +25,8 @@ struct k58_catalog {
     uint32_t zaf_sgc_key[3];
     uint32_t zaf_sgc_table[156];
     struct k82x_aux s35[3]; /* [0]=0x0822, [1]=0x0823, [2]=0x5220 (3200x1792 100p) */
+    uint32_t zaf_sgc_0822_ntsc[156]; /* 0x0822 NTSC 47.952p (H=364 -> hi[15]=2002) */
+    uint32_t ntsc_mask;     /* Bitmask of rows baked with view[11] NTSC: b0=0x0882, b1=0x0822 */
 };
 struct k82x_spec {
     uint16_t mode, w, h, y_orig, drv8;
@@ -34,6 +36,7 @@ extern const struct k82x_spec k82x_specs[4];
 
 uint32_t k58_catalog_build(struct k58_catalog *, const uint32_t *, uint32_t left);
 uint32_t k58_stage_bytes(void *self, uint32_t index);
-uint32_t k58_catalog_attach(struct k58_catalog *);
-uint32_t k58_catalog_refresh(struct k58_catalog *);
+uint32_t k58_catalog_attach(struct k58_catalog *, uint32_t ntsc_slow);
+uint32_t k58_catalog_refresh(struct k58_catalog *, uint32_t ntsc_slow);
+uint32_t k58_catalog_select_timing(struct k58_catalog *, uint32_t row_k, uint32_t ntsc_slow);
 #endif

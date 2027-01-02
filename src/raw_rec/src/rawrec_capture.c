@@ -37,15 +37,28 @@ static int handle_rec(
     }
     uint64_t slot_addr[2] = { slot0, dual_slot ? slot1 : slot0 };
 
+    /* Within Sony's sole 20 MiB DMM unit (0x1d0), frames <= 10.48 MiB fit >= 2 full-frame slots;
+     * larger frames (e.g. 4K60 0x0821 12.28 MiB, 5K OG 16.83 MiB) use 4-stripe pipelining so
+     * PCIe DMA (~1.1 ms/stripe) and NEON copy (~2.3 ms/stripe) overlap with 4..6 stripe slots. */
+    uint32_t dmm_stripes = 1U;
+    uint32_t stripe_bytes = frame_bytes;
     uint32_t slot_stride = (frame_bytes + 4095U) & ~4095U;
     uint32_t dmm_slots = (slot_stride > 0U && slot_stride <= AP_DMM_UNIT_BYTES - 4096U)
                              ? ((AP_DMM_UNIT_BYTES - 4096U) / slot_stride)
                              : 0U;
-    if (dmm_slots > DMM_MAX_SLOTS) dmm_slots = DMM_MAX_SLOTS;
     if (dmm_slots == 0U) {
         write_status("state=ERROR error=frame_exceeds_dmm20m frame_bytes=%u max=%u\n",
                      frame_bytes, AP_DMM_UNIT_BYTES - 4096U);
         return -1;
+    }
+    if (dmm_slots == 1U && frame_bytes >= 65536U) {
+        dmm_stripes  = 4U;
+        stripe_bytes = (((frame_bytes + dmm_stripes - 1U) / dmm_stripes) + 4095U) & ~4095U;
+        slot_stride  = stripe_bytes;
+        dmm_slots    = (AP_DMM_UNIT_BYTES - 4096U) / slot_stride;
+        if (dmm_slots > DMM_MAX_SLOTS) dmm_slots = DMM_MAX_SLOTS;
+    } else if (dmm_slots > 3U) {
+        dmm_slots = 3U;
     }
     uint32_t alloc_bytes = dmm_slots * slot_stride + 4096U;
     uint32_t dmm_handle = 0U;
@@ -192,10 +205,22 @@ static int handle_rec(
         ctx.audio.enabled, card_slot_1based, is_sd,
         clip_stem, ctx.audio.enabled ? wav_basename : "", datetime_str,
         &p1_clip_snap, 0ULL, 0ULL, NULL, 0U);
+    {
+        sraw_tlv_writer_t stlv_init;
+        sraw_stlv_init(&stlv_init, ctx.ring_mem);
+        (void)sraw_stlv_finalize(&stlv_init, SRAW_STLV_STATE_DIRTY, SRAW_STLV_SEQ_HW_VFC_SKIP);
+    }
     ctx.write_pos = (uint64_t)SRAW_HDR_BYTES;
 
     pthread_mutex_init(&ctx.mu, NULL);
     pthread_cond_init(&ctx.has_chunk, NULL);
+    {
+        pthread_condattr_t sp_attr;
+        pthread_condattr_init(&sp_attr);
+        (void)pthread_condattr_setclock(&sp_attr, CLOCK_MONOTONIC);
+        pthread_cond_init(&ctx.has_space, &sp_attr);
+        pthread_condattr_destroy(&sp_attr);
+    }
 
     pthread_t writer_tid;
     if (pthread_create(&writer_tid, NULL, sd_writer_thread, &ctx) != 0) {
@@ -206,6 +231,7 @@ static int handle_rec(
         store_exit_rec(drive, enter_rc, pg_rc);
         pthread_mutex_destroy(&ctx.mu);
         pthread_cond_destroy(&ctx.has_chunk);
+        pthread_cond_destroy(&ctx.has_space);
         free(ring_mem);
         munmap(cached_base, map_len);
         munmap(sync_base, map_len);
@@ -216,34 +242,13 @@ static int handle_rec(
         return -1;
     }
 
-    dmm_pipe_t pipe;
-    memset(&pipe, 0, sizeof(pipe));
-    pthread_mutex_init(&pipe.mu, NULL);
-    pthread_cond_init(&pipe.cv_job, NULL);
-    {
-        pthread_condattr_t cattr;
-        pthread_condattr_init(&cattr);
-        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
-        pthread_cond_init(&pipe.cv_slot_free, &cattr);
-        pthread_condattr_destroy(&cattr);
-    }
-    pipe.num_slots      = dmm_slots;
-    pipe.ctx            = &ctx;
-    pipe.sraw_idx       = &sraw_idx;
-    pipe.va_cached_base = va_cached;
-    pipe.slot_stride    = slot_stride;
-    pipe.frame_bytes    = frame_bytes;
-
-    pthread_t copy_tid;
-    if (pthread_create(&copy_tid, NULL, dmm_copy_thread, &pipe) != 0) {
+    dmm_pipe_t *pipe = (dmm_pipe_t *)calloc(1U, sizeof(*pipe));
+    if (!pipe) {
         pthread_mutex_lock(&ctx.mu);
         ctx.producer_done = 1;
         pthread_cond_broadcast(&ctx.has_chunk);
         pthread_mutex_unlock(&ctx.mu);
         pthread_join(writer_tid, NULL);
-        pthread_mutex_destroy(&pipe.mu);
-        pthread_cond_destroy(&pipe.cv_job);
-        pthread_cond_destroy(&pipe.cv_slot_free);
         sraw_index_free(&sraw_idx);
         if (ctx.audio.ring_mem) free(ctx.audio.ring_mem);
         g_api.close_fn(ctx.fd);
@@ -251,6 +256,52 @@ static int handle_rec(
         store_exit_rec(drive, enter_rc, pg_rc);
         pthread_mutex_destroy(&ctx.mu);
         pthread_cond_destroy(&ctx.has_chunk);
+        pthread_cond_destroy(&ctx.has_space);
+        free(ring_mem);
+        munmap(cached_base, map_len);
+        munmap(sync_base, map_len);
+        close(mem_cached_fd);
+        close(mem_sync_fd);
+        g_api.dmm_free(dmm_handle);
+        write_status("state=ERROR error=pipe_malloc_failed\n");
+        return -1;
+    }
+    pthread_mutex_init(&pipe->mu, NULL);
+    pthread_cond_init(&pipe->cv_job, NULL);
+    {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+        pthread_cond_init(&pipe->cv_slot_free, &cattr);
+        pthread_condattr_destroy(&cattr);
+    }
+    pipe->num_slots      = dmm_slots;
+    pipe->num_stripes    = dmm_stripes;
+    pipe->ctx            = &ctx;
+    pipe->sraw_idx       = &sraw_idx;
+    pipe->va_cached_base = va_cached;
+    pipe->slot_stride    = slot_stride;
+    pipe->frame_bytes    = frame_bytes;
+
+    pthread_t copy_tid;
+    if (pthread_create(&copy_tid, NULL, dmm_copy_thread, pipe) != 0) {
+        pthread_mutex_lock(&ctx.mu);
+        ctx.producer_done = 1;
+        pthread_cond_broadcast(&ctx.has_chunk);
+        pthread_mutex_unlock(&ctx.mu);
+        pthread_join(writer_tid, NULL);
+        pthread_mutex_destroy(&pipe->mu);
+        pthread_cond_destroy(&pipe->cv_job);
+        pthread_cond_destroy(&pipe->cv_slot_free);
+        free(pipe);
+        sraw_index_free(&sraw_idx);
+        if (ctx.audio.ring_mem) free(ctx.audio.ring_mem);
+        g_api.close_fn(ctx.fd);
+        (void)g_api.remove_fn(ctx.file_path);
+        store_exit_rec(drive, enter_rc, pg_rc);
+        pthread_mutex_destroy(&ctx.mu);
+        pthread_cond_destroy(&ctx.has_chunk);
+        pthread_cond_destroy(&ctx.has_space);
         free(ring_mem);
         munmap(cached_base, map_len);
         munmap(sync_base, map_len);
@@ -291,12 +342,19 @@ static int handle_rec(
     strcpy(xhci_irq_cpu, "none");
     pid_t usbstor_pid = -1;
     int usbstor_rt = -1;
+    pid_t xhci_irq_pid = -1;
 #if !RAWREC_ENABLE_INTERNAL_MEDIA
+    raw_store_status_t st_start;
+    store_get_status(&st_start);
     set_irq_affinity_mask(216U, "4\n", xhci_irq_cpu, sizeof(xhci_irq_cpu)); /* Move xHCI IRQ 216 to CPU2 */
-    /* Co-locate kernel usb-storage BOT thread on CPU2 above capture/copy RT threads so it is never
-     * starved by SCHED_RR dmm_copy_thread or overloaded CPU0. */
-    usbstor_pid = find_kthread_by_comm("usb-storage");
-    usbstor_rt = tune_pid_sched(usbstor_pid, 1U << 2, 4);
+    /* Live A7M4 kernel runs forced threaded IRQs (irq/216-xhci-hc): co-locate on CPU2 preserving stock RT prio. */
+    xhci_irq_pid = find_kthread_by_comm("irq/216-xhci-hc");
+    set_pid_cpu_affinity(xhci_irq_pid, 1U << 2);
+    if (!st_start.is_uasp) {
+        /* BOT only: co-locate usb-storage kthread on CPU2 above capture/copy RT threads. */
+        usbstor_pid = find_kthread_by_comm("usb-storage");
+        usbstor_rt = tune_pid_sched(usbstor_pid, 1U << 2, 4);
+    }
 #endif
 
     uint64_t prev_head[2] = { 0ULL, 0ULL };
@@ -307,11 +365,14 @@ static int handle_rec(
     }
 
     uint64_t start_ns = now_ns();
+    uint64_t start_rt_ns = 0ULL;
+    uint32_t ring_peak_pct_x100 = 0U;
     uint64_t last_report_ns = start_ns;
     uint64_t last_trigger_ns = start_ns;
     uint64_t first_frame_ns = 0ULL, last_frame_ns = 0ULL;
     uint64_t bytes_at_10s = 0ULL, ns_at_10s = 0ULL;
     uint64_t frames_captured = 0ULL, dmm_drops = 0ULL, dma_errors = 0ULL;
+    int stopped_for_slow_ssd = 0;
     uint64_t total_probes = 0ULL;
     uint64_t prev_trig_ns = 0ULL;
     uint64_t est_period_ns = 0ULL;
@@ -332,6 +393,9 @@ static int handle_rec(
         !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
         led_set_tally(1);
         __atomic_store_n(&g_ui_rec_sec, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ui_drawn_sec, 0xFFFFFFFFU, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ui_thread_tid, (pid_t)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ui_thread_pinned, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ui_frame_dim, 0U, __ATOMIC_RELAXED);
         __atomic_store_n(&g_ui_rec_start_ns, start_ns, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ui_rec_show, 1, __ATOMIC_RELEASE);
@@ -353,8 +417,8 @@ static int handle_rec(
         ui_tk_started = (pthread_create(&ui_tk_tid, NULL, rec_ui_ticker_thread, &ui_tk) == 0) ? 1 : 0;
     }
 
-    write_status("state=RECORDING file=%s drive=%c mrec=%d pg=%d raw_fmt=%u dmm_slots=%u pcidma_direct=%d qd2=%d ring_mb=%u io_chunk=%u frame_bytes=%u\n",
-                 ctx.file_path, drive, enter_rc, pg_rc, raw_fmt ? raw_fmt : 6U, dmm_slots, pcidma_direct, ctx.qd2_used, ring_mb, ALIGNED_IO_CHUNK, frame_bytes);
+    write_status("state=RECORDING file=%s drive=%c mrec=%d pg=%d raw_fmt=%u dmm_slots=%u dmm_stripes=%u pcidma_direct=%d qd2=%d ring_mb=%u io_chunk=%u frame_bytes=%u\n",
+                 ctx.file_path, drive, enter_rc, pg_rc, raw_fmt ? raw_fmt : 6U, dmm_slots, dmm_stripes, pcidma_direct, ctx.qd2_used, ring_mb, WRITER_MIN_IO_CHUNK, frame_bytes);
 
     while (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
@@ -364,6 +428,10 @@ static int handle_rec(
         uint64_t cur_written_bytes = ctx.read_pos;
         pthread_mutex_unlock(&ctx.mu);
         if (io_err) break;
+        if (__atomic_load_n(&pipe->slow_stop_req, __ATOMIC_ACQUIRE)) {
+            stopped_for_slow_ssd = 1;
+            break;
+        }
 
         uint64_t t_loop = now_ns();
         if (ns_at_10s == 0ULL && t_loop - start_ns >= 10000000000ULL) {
@@ -371,9 +439,11 @@ static int handle_rec(
             bytes_at_10s = cur_written_bytes;
         }
         uint32_t ring_pct = (uint32_t)((used_now * 100ULL) / (uint64_t)ctx.ring_bytes);
-        uint64_t total_drops_now = dmm_drops + __atomic_load_n(&pipe.ring_drops, __ATOMIC_RELAXED);
-        ui_tk.ring_pct = ring_pct;
-        ui_tk.drops    = total_drops_now;
+        uint32_t ring_pct_x100 = (uint32_t)((used_now * 10000ULL) / (uint64_t)ctx.ring_bytes);
+        if (ring_pct_x100 > ring_peak_pct_x100) ring_peak_pct_x100 = ring_pct_x100;
+        uint64_t total_drops_now = dmm_drops + __atomic_load_n(&pipe->ring_drops, __ATOMIC_RELAXED);
+        __atomic_store_n(&ui_tk.ring_pct, ring_pct, __ATOMIC_RELAXED);
+        __atomic_store_n(&ui_tk.drops, total_drops_now, __ATOMIC_RELAXED);
 
         int triggered_slot = -1;
         uint64_t poll_t = now_ns();
@@ -417,69 +487,14 @@ static int handle_rec(
         last_trigger_ns = poll_t;
         if (dual_slot) expected_slot = 1 - triggered_slot;
 
-        /* Acquire a free DMM slot; if all slots are momentarily busy, wait up to 4 ms for
-         * dmm_copy_thread to finish instead of dropping immediately (avg DMA is ~10.6 ms in 16.68 ms). */
-        int chosen_slot = -1;
-        pthread_mutex_lock(&pipe.mu);
-        struct timespec slot_dl;
-        int have_dl = 0;
-        for (;;) {
-            for (uint32_t k = 0U; k < dmm_slots; ++k) {
-                uint32_t cand = (next_dmm_slot + k) % dmm_slots;
-                if (!pipe.slot_busy[cand]) {
-                    chosen_slot = (int)cand;
-                    pipe.slot_busy[cand] = 1;
-                    next_dmm_slot = (cand + 1U) % dmm_slots;
-                    break;
-                }
-            }
-            if (chosen_slot >= 0 || __atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE)) break;
-            if (!have_dl) {
-                clock_gettime(CLOCK_MONOTONIC, &slot_dl);
-                slot_dl.tv_nsec += 5000000L; /* 5 ms */
-                if (slot_dl.tv_nsec >= 1000000000L) {
-                    slot_dl.tv_sec += 1;
-                    slot_dl.tv_nsec -= 1000000000L;
-                }
-                have_dl = 1;
-            }
-            if (pthread_cond_timedwait(&pipe.cv_slot_free, &pipe.mu, &slot_dl) == ETIMEDOUT) break;
-        }
-        pthread_mutex_unlock(&pipe.mu);
-        if (chosen_slot < 0) {
-            ++dmm_drops;
-            adaptive_warmup = 3U;
-            prev_trig_ns = 0ULL;
-            /* Keep tight-headroom (D>=3 / <=35p) LMB ring drained across a dropped video frame
-             * so delta never exceeds max_backtrack (3..4 slots) and loses a 20 ms IMU slot. */
-            if (frames_captured > 0ULL && gyro_poll_div == 1U &&
-                drop_gyro_bytes < (uint16_t)(sizeof(drop_gyro_buf) - 64U)) {
-                uint8_t ds = 0U;
-                uint16_t db = 0U;
-                uint32_t d_ts = (uint32_t)((poll_t - first_frame_ns) / 1000ULL);
-                (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)frames_captured, d_ts,
-                                          drop_gyro_buf + drop_gyro_bytes,
-                                          (uint32_t)(sizeof(drop_gyro_buf) - drop_gyro_bytes), &ds, &db);
-                drop_gyro_slots = (uint8_t)(drop_gyro_slots + ds);
-                drop_gyro_bytes = (uint16_t)(drop_gyro_bytes + db);
-            }
-            continue;
-        }
-
         int read_slot = dual_slot ? (1 - triggered_slot) : 0;
-        /* Anti-tear / anti-inversion guard in dual_slot mode: if a >1-VSYNC hiccup occurred
-         * (e.g. startup delay or 5 ms dmm_drops wait), both CP ping-pong slots may have flipped,
-         * meaning CP is already overwriting read_slot with frame N+2! Probe read_slot (256 B, ~10 us)
-         * before full-frame DMA; if its hash also changed, resync both slots instead of tearing. */
+        /* Anti-tear / anti-inversion guard in dual_slot mode: probe read_slot (256 B, ~10 us)
+         * before starting frame DMA; if both slots flipped, resync instead of tearing. */
         if (dual_slot && fast_cp_ddr_read(pcidma_fd, slot_addr[read_slot], probe_phys, PROBE_BYTES) == 0) {
             uint64_t h_other = fnv1a_64(va_probe, PROBE_BYTES);
             if (h_other != prev_head[read_slot]) {
                 prev_head[read_slot] = h_other;
                 expected_slot = -1;
-                pthread_mutex_lock(&pipe.mu);
-                pipe.slot_busy[chosen_slot] = 0;
-                pthread_cond_signal(&pipe.cv_slot_free);
-                pthread_mutex_unlock(&pipe.mu);
                 ++dmm_drops;
                 adaptive_warmup = 3U;
                 prev_trig_ns = 0ULL;
@@ -497,28 +512,165 @@ static int handle_rec(
                 continue;
             }
         }
-        uint64_t dst_phys = ap_phys + (uint64_t)(uint32_t)chosen_slot * (uint64_t)slot_stride;
+
         uint64_t ts = now_ns();
-        double d0 = now_sec();
-        int rc = fast_cp_ddr_read(pcidma_fd, slot_addr[read_slot], dst_phys, frame_bytes);
-        double d1 = now_sec();
-        if (rc != 0) {
-            pthread_mutex_lock(&pipe.mu);
-            pipe.slot_busy[chosen_slot] = 0;
-            pthread_mutex_unlock(&pipe.mu);
+        double frame_dma_ms = 0.0;
+        int final_slot = -1;
+        uint32_t final_off = 0U;
+        uint32_t final_len = 0U;
+        int frame_aborted = 0;
+        int frame_dma_err = 0;
+
+        for (uint32_t s = 0U; s < dmm_stripes; ++s) {
+            uint32_t s_off = s * stripe_bytes;
+            uint32_t s_len = (s + 1U < dmm_stripes) ? stripe_bytes : (frame_bytes - s_off);
+            int chosen_slot = -1;
+            pthread_mutex_lock(&pipe->mu);
+            struct timespec slot_dl;
+            int have_dl = 0;
+            for (;;) {
+                if (pipe->q_count + 2U <= DMM_QUEUE_CAP) {
+                    for (uint32_t k = 0U; k < dmm_slots; ++k) {
+                        uint32_t cand = (next_dmm_slot + k) % dmm_slots;
+                        if (!pipe->slot_busy[cand]) {
+                            chosen_slot = (int)cand;
+                            pipe->slot_busy[cand] = 1;
+                            next_dmm_slot = (cand + 1U) % dmm_slots;
+                            break;
+                        }
+                    }
+                }
+                if (chosen_slot >= 0 ||
+                    __atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) ||
+                    __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE) ||
+                    __atomic_load_n(&pipe->slow_stop_req, __ATOMIC_ACQUIRE)) break;
+                if (!have_dl) {
+                    clock_gettime(CLOCK_MONOTONIC, &slot_dl);
+                    slot_dl.tv_nsec += 8000000L; /* 8 ms (> 4 ms copy ring_wait_for_space) */
+                    if (slot_dl.tv_nsec >= 1000000000L) {
+                        slot_dl.tv_sec += 1;
+                        slot_dl.tv_nsec -= 1000000000L;
+                    }
+                    have_dl = 1;
+                }
+                if (pthread_cond_timedwait(&pipe->cv_slot_free, &pipe->mu, &slot_dl) == ETIMEDOUT) break;
+            }
+            pthread_mutex_unlock(&pipe->mu);
+
+            if (chosen_slot < 0) {
+                frame_aborted = 1;
+                if (s > 0U) {
+                    dmm_job_t ab;
+                    memset(&ab, 0, sizeof(ab));
+                    ab.slot_idx    = DMM_MAX_SLOTS;
+                    ab.stripe_idx  = (uint8_t)s;
+                    ab.num_stripes = (uint8_t)dmm_stripes;
+                    ab.abort_frame = 1U;
+                    pthread_mutex_lock(&pipe->mu);
+                    if (pipe->q_count < DMM_QUEUE_CAP) {
+                        pipe->jobs[pipe->q_tail] = ab;
+                        pipe->q_tail = (pipe->q_tail + 1U) % DMM_QUEUE_CAP;
+                        pipe->q_count++;
+                        pthread_cond_signal(&pipe->cv_job);
+                    }
+                    pthread_mutex_unlock(&pipe->mu);
+                }
+                break;
+            }
+
+            uint64_t dst_phys = ap_phys + (uint64_t)(uint32_t)chosen_slot * (uint64_t)slot_stride;
+            double d0 = now_sec();
+            int rc = fast_cp_ddr_read(pcidma_fd, slot_addr[read_slot] + (uint64_t)s_off, dst_phys, s_len);
+            double d1 = now_sec();
+            if (rc != 0) {
+                pthread_mutex_lock(&pipe->mu);
+                pipe->slot_busy[chosen_slot] = 0;
+                pthread_cond_signal(&pipe->cv_slot_free);
+                if (s > 0U && pipe->q_count < DMM_QUEUE_CAP) {
+                    dmm_job_t ab;
+                    memset(&ab, 0, sizeof(ab));
+                    ab.slot_idx    = DMM_MAX_SLOTS;
+                    ab.stripe_idx  = (uint8_t)s;
+                    ab.num_stripes = (uint8_t)dmm_stripes;
+                    ab.abort_frame = 1U;
+                    pipe->jobs[pipe->q_tail] = ab;
+                    pipe->q_tail = (pipe->q_tail + 1U) % DMM_QUEUE_CAP;
+                    pipe->q_count++;
+                    pthread_cond_signal(&pipe->cv_job);
+                }
+                pthread_mutex_unlock(&pipe->mu);
+                frame_dma_err = 1;
+                break;
+            }
+            frame_dma_ms += (d1 - d0) * 1000.0;
+
+            if (s + 1U < dmm_stripes) {
+                /* Dispatch completed stripe immediately so copy thread overlaps remaining DMAs! */
+                dmm_job_t sjob;
+                memset(&sjob, 0, sizeof(sjob));
+                sjob.slot_idx    = (uint32_t)chosen_slot;
+                sjob.stripe_idx  = (uint8_t)s;
+                sjob.num_stripes = (uint8_t)dmm_stripes;
+                sjob.stripe_off  = s_off;
+                sjob.stripe_len  = s_len;
+                pthread_mutex_lock(&pipe->mu);
+                if (pipe->q_count < DMM_QUEUE_CAP) {
+                    pipe->jobs[pipe->q_tail] = sjob;
+                    pipe->q_tail = (pipe->q_tail + 1U) % DMM_QUEUE_CAP;
+                    pipe->q_count++;
+                    pthread_cond_signal(&pipe->cv_job);
+                } else {
+                    pipe->slot_busy[chosen_slot] = 0;
+                    frame_aborted = 1;
+                }
+                pthread_mutex_unlock(&pipe->mu);
+                if (frame_aborted) break;
+            } else {
+                final_slot = chosen_slot;
+                final_off  = s_off;
+                final_len  = s_len;
+            }
+        }
+
+        if (frame_dma_err) {
             ++dma_errors;
             continue;
         }
-        double dma_ms = (d1 - d0) * 1000.0;
-        sum_dma_ms += dma_ms;
-        if (dma_ms > max_dma_ms) max_dma_ms = dma_ms;
+        if (frame_aborted || final_slot < 0) {
+            if (__atomic_load_n(&pipe->slow_stop_req, __ATOMIC_ACQUIRE)) {
+                stopped_for_slow_ssd = 1;
+                break;
+            }
+            if (__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+                break;
+            }
+            ++dmm_drops;
+            adaptive_warmup = 3U;
+            prev_trig_ns = 0ULL;
+            if (frames_captured > 0ULL && gyro_poll_div == 1U &&
+                drop_gyro_bytes < (uint16_t)(sizeof(drop_gyro_buf) - 64U)) {
+                uint8_t ds = 0U;
+                uint16_t db = 0U;
+                uint32_t d_ts = (uint32_t)((poll_t - first_frame_ns) / 1000ULL);
+                (void)p2_gyro_poll_inline(&p2_gyro, probe_phys, va_probe, (uint32_t)frames_captured, d_ts,
+                                          drop_gyro_buf + drop_gyro_bytes,
+                                          (uint32_t)(sizeof(drop_gyro_buf) - drop_gyro_bytes), &ds, &db);
+                drop_gyro_slots = (uint8_t)(drop_gyro_slots + ds);
+                drop_gyro_bytes = (uint16_t)(drop_gyro_bytes + db);
+            }
+            continue;
+        }
+
+        sum_dma_ms += frame_dma_ms;
+        if (frame_dma_ms > max_dma_ms) max_dma_ms = frame_dma_ms;
 
         p1_meta_snap_t f_p1;
         sample_p1_meta_from_appfw(&f_p1, (frames_captured == 0ULL) ? 1 : 0);
         if (frames_captured == 0ULL) {
             first_frame_ns = ts;
             p1_clip_snap = f_p1;
-            compute_tod_smpte_tc(fps_num, fps_den, &start_tc_bcd, &bext_time_ref, datetime_str);
+            compute_tod_smpte_tc_ex(fps_num, fps_den, &start_tc_bcd, &bext_time_ref, datetime_str, &start_rt_ns);
             clip_uid = (((uint64_t)start_tc_bcd << 32) ^ (ts & 0xFFFFFFFFULL)) | 1ULL;
             uint32_t fv_vfc = 0U, fv_per = init_vfc_period_us;
             int fv_ok = 0;
@@ -546,11 +698,17 @@ static int handle_rec(
 
         uint32_t frame_ts_us = (uint32_t)((ts - first_frame_ns) / 1000ULL);
         dmm_job_t job;
-        job.slot_idx   = (uint32_t)chosen_slot;
-        job.ts_ns      = ts;
-        job.p1         = f_p1;
-        job.gyro_slots = 0U;
-        job.gyro_bytes = 0U;
+        memset(&job, 0, sizeof(job));
+        job.slot_idx    = (uint32_t)final_slot;
+        job.stripe_idx  = (uint8_t)(dmm_stripes - 1U);
+        job.num_stripes = (uint8_t)dmm_stripes;
+        job.stripe_off  = final_off;
+        job.stripe_len  = final_len;
+        job.frame_seq   = (uint32_t)(frames_captured + dmm_drops + dma_errors);
+        job.ts_ns       = ts;
+        job.p1          = f_p1;
+        job.gyro_slots  = 0U;
+        job.gyro_bytes  = 0U;
         if (drop_gyro_bytes > 0U) {
             memcpy(job.gyro_buf, drop_gyro_buf, drop_gyro_bytes);
             job.gyro_slots = drop_gyro_slots;
@@ -579,13 +737,18 @@ static int handle_rec(
                                    ((read_slot & 1) ? SRAW_FFLAG_SLOT_ID_BIT : 0U));
 
         /* Hand off to async copy thread (~0.01 ms) and immediately return to VSYNC poll! */
-        pthread_mutex_lock(&pipe.mu);
-        if (frames_captured == 0ULL) pipe.first_frame_ns = first_frame_ns;
-        pipe.jobs[pipe.q_tail] = job;
-        pipe.q_tail = (pipe.q_tail + 1U) % DMM_MAX_SLOTS;
-        pipe.q_count++;
-        pthread_cond_signal(&pipe.cv_job);
-        pthread_mutex_unlock(&pipe.mu);
+        pthread_mutex_lock(&pipe->mu);
+        if (frames_captured == 0ULL) pipe->first_frame_ns = first_frame_ns;
+        if (pipe->q_count < DMM_QUEUE_CAP) {
+            pipe->jobs[pipe->q_tail] = job;
+            pipe->q_tail = (pipe->q_tail + 1U) % DMM_QUEUE_CAP;
+            pipe->q_count++;
+            pthread_cond_signal(&pipe->cv_job);
+        } else {
+            pipe->slot_busy[final_slot] = 0;
+            pthread_cond_signal(&pipe->cv_slot_free);
+        }
+        pthread_mutex_unlock(&pipe->mu);
 
         last_trigger_slot = triggered_slot;
         ++frames_captured;
@@ -609,7 +772,7 @@ static int handle_rec(
         if (ts - last_report_ns >= 2000000000ULL) {
             double el = (double)(ts - start_ns) * 1e-9;
             double mbs = el > 0.0 ? ((double)cur_written_bytes / (el * 1e6)) : 0.0;
-            uint64_t drops_rep = dmm_drops + __atomic_load_n(&pipe.ring_drops, __ATOMIC_RELAXED);
+            uint64_t drops_rep = dmm_drops + __atomic_load_n(&pipe->ring_drops, __ATOMIC_RELAXED);
             write_status(
                 "state=RECORDING file=%s elapsed_s=%.1f frames_captured=%" PRIu64
                 " ring_drops=%" PRIu64 " ring_used_mb=%.1f/%u sd_mbs=%.2f\n",
@@ -628,7 +791,8 @@ static int handle_rec(
             }
             uint64_t target_ns = poll_t + wake_off;
             while (!__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
-                   !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+                   !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE) &&
+                   !__atomic_load_n(&pipe->slow_stop_req, __ATOMIC_ACQUIRE)) {
                 uint64_t now_c = now_ns();
                 if (now_c >= target_ns) break;
                 uint64_t rem = target_ns - now_c;
@@ -652,7 +816,13 @@ static int handle_rec(
     __atomic_store_n(&g_ui_rec_show, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui_rec_start_ns, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui_rec_sec, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ui_drawn_sec, 0xFFFFFFFFU, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui_frame_dim, 0U, __ATOMIC_RELAXED);
+    {
+        pid_t ui_tid = __atomic_exchange_n(&g_ui_thread_tid, (pid_t)0, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_ui_thread_pinned, 0, __ATOMIC_RELEASE);
+        if (ui_tid > 0) set_pid_cpu_affinity(ui_tid, 0U);
+    }
     rawrec_kick_ui();
 
     uint64_t t_stop0 = now_ns();
@@ -681,17 +851,25 @@ static int handle_rec(
     }
 
     /* Drain all in-flight DMM slots through copy thread before stopping writer */
-    pthread_mutex_lock(&pipe.mu);
-    pipe.done = 1;
-    pthread_cond_broadcast(&pipe.cv_job);
-    pthread_mutex_unlock(&pipe.mu);
+    pthread_mutex_lock(&pipe->mu);
+    pipe->done = 1;
+    pthread_cond_broadcast(&pipe->cv_job);
+    pthread_mutex_unlock(&pipe->mu);
     pthread_join(copy_tid, NULL);
-    uint64_t ring_drops = dmm_drops + pipe.ring_drops;
-    double sum_copy_ms = pipe.sum_copy_ms;
-    double max_copy_ms = pipe.max_copy_ms;
-    pthread_mutex_destroy(&pipe.mu);
-    pthread_cond_destroy(&pipe.cv_job);
-    pthread_cond_destroy(&pipe.cv_slot_free);
+    uint64_t frames_copied = pipe->frames_copied;
+    uint64_t pipe_ring_drops = pipe->ring_drops;
+    uint64_t pipe_drops_in_clip = pipe->drops_before_last_commit;
+    int      pipe_slow_stop = pipe->slow_stop_req;
+    uint64_t first_rdrop_ns = pipe->first_rdrop_ns;
+    uint64_t ring_drops = dmm_drops + pipe_ring_drops;
+    uint64_t clip_drops = dmm_drops + pipe_drops_in_clip;
+    double sum_copy_ms = pipe->sum_copy_ms;
+    double max_copy_ms = pipe->max_copy_ms;
+    pthread_mutex_destroy(&pipe->mu);
+    pthread_cond_destroy(&pipe->cv_job);
+    pthread_cond_destroy(&pipe->cv_slot_free);
+    free(pipe);
+    pipe = NULL;
 
     if (audio_thread_started) {
         ctx.audio.stop_audio = 1;
@@ -705,7 +883,7 @@ static int handle_rec(
     }
     uint64_t t_stop1 = now_ns();
 
-    uint64_t target_pcm = compute_target_wav_pcm_bytes(pipe.frames_copied, fps_num, fps_den);
+    uint64_t target_pcm = compute_target_wav_pcm_bytes(frames_copied, fps_num, fps_den);
     pthread_mutex_lock(&ctx.mu);
     uint64_t actual_pcm = ctx.audio.write_pos;
     if (target_pcm > 0ULL && actual_pcm > 0ULL) {
@@ -721,10 +899,14 @@ static int handle_rec(
 
     uint64_t frames_written = (uint64_t)sraw_index_count_written(&sraw_idx, ctx.read_pos);
     /* If sraw_idx hit OOM mid-recording but zero I/O errors occurred, all copied frames reached disk */
-    if (ctx.io_error == 0 && sraw_idx.oom && pipe.frames_copied > frames_written) {
-        frames_written = pipe.frames_copied;
+    if (ctx.io_error == 0 && sraw_idx.oom && frames_copied > frames_written) {
+        frames_written = frames_copied;
     }
     uint64_t exact_pcm = compute_target_wav_pcm_bytes(frames_written, fps_num, fps_den);
+    if (ctx.io_error != 0) {
+        /* Device failed or was hot-unplugged: stop all subsequent exFAT FAT/Bitmap/dir metadata commits. */
+        store_mark_io_aborted();
+    }
     store_exit_rec(drive, enter_rc, pg_rc);
     uint64_t t_stop3 = now_ns();
 
@@ -854,6 +1036,7 @@ static int handle_rec(
         }
     }
     int gyro_ok = (p2_gyro.calib.slot_count > 0U) ? 1 : 0;
+    uint32_t stlv_payload_bytes = 0U;
     if (ctx.io_error == 0 && frames_written > 0ULL && g_api.seek_fn) {
         uint64_t spos = 0ULL;
         if (g_api.seek_fn(ctx.fd, 0LL, 0, &spos) == 0) {
@@ -871,7 +1054,63 @@ static int handle_rec(
                     start_tc_bcd, bext_time_ref,
                     wav_ok, card_slot_1based, is_sd,
                     clip_stem, wav_ok ? wav_basename : "", datetime_str,
-                    &p1_clip_snap, index_offset, clip_uid, &p2_gyro.calib, (uint32_t)ring_drops);
+                    &p1_clip_snap, index_offset, clip_uid, &p2_gyro.calib,
+                    (uint32_t)((stopped_for_slow_ssd || pipe_slow_stop) ? clip_drops : ring_drops));
+
+                /* Populate SRAW v3.1 STLV header (416..447) + sector 1+ TLVs (512..) */
+                sraw_tlv_writer_t stlv_w;
+                sraw_stlv_init(&stlv_w, shdr4k);
+                {
+                    unsigned char tcmx[12];
+                    memset(tcmx, 0, sizeof(tcmx));
+                    uint32_t raw_tb = (fps_den > 0U) ? ((fps_num + fps_den / 2U) / fps_den) : 25U;
+                    uint32_t tb = (raw_tb >= 100U) ? (raw_tb / 2U) : raw_tb;
+                    uint8_t df_flag = (tb > 30U) ? (((start_tc_bcd & 0x80U) != 0U) ? 1U : 0U)
+                                                 : (((start_tc_bcd & 0x40U) != 0U) ? 1U : 0U);
+                    tcmx[0] = 0U; /* AP_RTC_TOD */
+                    tcmx[1] = 0U; /* TOD */
+                    tcmx[2] = df_flag;
+                    (void)sraw_tlv_append(&stlv_w, SRAW_TLV_TAG_TCMX, tcmx, (uint16_t)sizeof(tcmx), 0U);
+                }
+                {
+                    unsigned char geom[28];
+                    float gxyz[3] = { 0.0f, 0.0f, 0.0f };
+                    uint16_t gsmp = p2_gyro_get_gated_gravity(&p2_gyro, gxyz);
+                    sraw_pack_geom_tlv(geom, mode_key, fps_num, fps_den, width, height,
+                                       active_w, active_h, gsmp, gxyz);
+                    (void)sraw_tlv_append(&stlv_w, SRAW_TLV_TAG_GEOM, geom, (uint16_t)sizeof(geom), 0U);
+                }
+                {
+                    unsigned char clka[40];
+                    put_u64_le(clka + 0U,  start_rt_ns);
+                    put_u64_le(clka + 8U,  first_frame_ns);
+                    put_u64_le(clka + 16U, 0ULL);
+                    put_u64_le(clka + 24U, last_frame_ns);
+                    put_u64_le(clka + 32U, wav_ok ? (ctx.audio.wav_pcm_written / 4ULL) : 0ULL);
+                    (void)sraw_tlv_append(&stlv_w, SRAW_TLV_TAG_CLKA, clka, (uint16_t)sizeof(clka),
+                                          SRAW_TLV_FLAG_DROP_ON_TRIM);
+                }
+                {
+                    unsigned char hlth[24];
+                    memset(hlth, 0, sizeof(hlth));
+                    uint32_t dmask = ((dmm_drops > 0ULL) ? 1U : 0U) |
+                                     ((pipe_ring_drops > 0ULL) ? 2U : 0U) |
+                                     (((stopped_for_slow_ssd || pipe_slow_stop) ? 4U : 0U)) |
+                                     ((dma_errors > 0ULL) ? 8U : 0U);
+                    uint32_t max_wr_us = (ctx.max_sd_ms > 0.0) ? (uint32_t)(ctx.max_sd_ms * 1000.0) : 0U;
+                    uint32_t max_cp_us = (max_copy_ms > 0.0) ? (uint32_t)(max_copy_ms * 1000.0) : 0U;
+                    uint32_t vfc_drops = (uint32_t)(dmm_drops + pipe_ring_drops + dma_errors);
+                    put_u32_le(hlth + 0U,  dmask);
+                    put_u32_le(hlth + 4U,  ring_peak_pct_x100);
+                    put_u32_le(hlth + 8U,  max_wr_us);
+                    put_u32_le(hlth + 12U, max_cp_us);
+                    /* +16..19: soc_temp_c_x10 / sensor_temp_c_x10 (0 = unset) */
+                    put_u32_le(hlth + 20U, vfc_drops);
+                    (void)sraw_tlv_append(&stlv_w, SRAW_TLV_TAG_HLTH, hlth, (uint16_t)sizeof(hlth),
+                                          SRAW_TLV_FLAG_DROP_ON_TRIM);
+                }
+                stlv_payload_bytes = sraw_stlv_finalize(&stlv_w, SRAW_STLV_STATE_SEALED, SRAW_STLV_SEQ_HW_VFC_SKIP);
+
                 if (g_api.write_fn(ctx.fd, shdr4k, SRAW_HDR_BYTES) == (int)SRAW_HDR_BYTES) {
                     sraw_hdr_patched = 1;
                 }
@@ -895,20 +1134,24 @@ static int handle_rec(
     double span_s = (frames_captured > 1ULL) ? (double)(last_frame_ns - first_frame_ns) * 1e-9 : 0.0;
     double fps = (span_s > 0.0) ? ((double)(frames_captured - 1ULL) / span_s) : 0.0;
     double avg_dma_ms = frames_captured > 0ULL ? (sum_dma_ms / (double)frames_captured) : 0.0;
-    double avg_copy_ms = pipe.frames_copied > 0ULL ? (sum_copy_ms / (double)pipe.frames_copied) : 0.0;
+    double avg_copy_ms = frames_copied > 0ULL ? (sum_copy_ms / (double)frames_copied) : 0.0;
     double avg_io_ms = (ctx.read_pos > 0ULL) ? (ctx.sum_sd_ms * ((double)ALIGNED_IO_CHUNK / (double)ctx.read_pos)) : 0.0;
     double sd_mbs = total_s > 0.0 ? ((double)ctx.read_pos / (total_s * 1e6)) : 0.0;
     double sd_mbs_10s = (ns_at_10s > start_ns) ? ((double)bytes_at_10s / ((double)(ns_at_10s - start_ns) * 1e-3)) : sd_mbs;
     double sd_mbs_tail = (ns_at_10s > start_ns && t_stop2 > ns_at_10s && ctx.read_pos >= bytes_at_10s)
                              ? ((double)(ctx.read_pos - bytes_at_10s) / ((double)(t_stop2 - ns_at_10s) * 1e-3))
                              : sd_mbs;
-    double first_drop_s = (pipe.first_rdrop_ns > start_ns) ? ((double)(pipe.first_rdrop_ns - start_ns) * 1e-9) : -1.0;
+    double first_drop_s = (first_rdrop_ns > start_ns) ? ((double)(first_rdrop_ns - start_ns) * 1e-9) : -1.0;
     raw_store_status_t st_end;
     store_get_status(&st_end);
 
+    int slow_stop = (stopped_for_slow_ssd || pipe_slow_stop) ? 1 : 0;
     int ok = (ctx.io_error == 0 && close_rc == 0 && frames_written > 0ULL);
     if (!ok) {
         snprintf(g_last_warn, sizeof(g_last_warn), "io_error_%d", ctx.io_error_rc);
+        led_flash_error(3);
+    } else if (slow_stop) {
+        snprintf(g_last_warn, sizeof(g_last_warn), "sd_slow_stop_%" PRIu64, frames_written);
         led_flash_error(3);
     } else if (ring_drops > 0ULL) {
         snprintf(g_last_warn, sizeof(g_last_warn), "sd_slow_drops_%" PRIu64, ring_drops);
@@ -920,7 +1163,7 @@ static int handle_rec(
 
     /* Note: write_status() runs before pcie_link_boost_end(), so pcie_gen records pre_boost -> active_rec. */
     write_status(
-        "state=%s op=rec sraw_v=3 fhdr=%u hdr_ok=%d indx_ok=%d uid=%016" PRIx64 " file=%s wav_file=%s wav_ok=%d wav_spill=%d wav_bytes=%" PRIu64
+        "state=%s op=rec sraw_v=3 stlv_bytes=%u fhdr=%u hdr_ok=%d indx_ok=%d uid=%016" PRIx64 " file=%s wav_file=%s wav_ok=%d wav_spill=%d wav_bytes=%" PRIu64
         " wav_target=%" PRIu64 " tc=%02x:%02x:%02x:%02x bext_ref=%" PRIu64 " audio_pkts=%u audio_drops=%u"
         " sync_src=%s vfc_sync_ms=%.2f mono_sync_ms=%.2f sync_frames=%d"
         " vfc_raw=0x%06x vfc_aud=0x%06x/%u vfc_per_us=%u proisp=%u/%u vfc_disc=%u"
@@ -928,12 +1171,12 @@ static int handle_rec(
         " p1_iso=%u p1_ss=%u/%u p1_f=%.2f p1_fl=%.1f p1_ev=%+.1f p1_wb=m%u/%uK"
         " gyro_ok=%d gyro_slots=%u gyro_samples=%u gyro_bytes=%" PRIu64 " gyro_hz=%u tail_slots=%u"
         " fps_rat=%u/%u ps_inhibit=%d/%d pcie_gen=%u->%u drive=%c mrec=%d pg=%d mode=0x%04x raw_fmt=%u geom=%ux%u frame_bytes=%u"
-        " dmm_slots=%u pcidma_direct=%d rt_ok=%d usbstor=%d/%d qd2=%d xhci_cpu=%s max_sec_kb=%u/%u ring_mb=%u io_chunk=%u elapsed_s=%.3f frames_captured=%" PRIu64
-        " frames_written=%" PRIu64 " dmm_drops=%" PRIu64 " ring_drops=%" PRIu64 " dma_errors=%" PRIu64 " probes_pf=%.1f"
+        " dmm_slots=%u dmm_stripes=%u pcidma_direct=%d rt_ok=%d usbstor=%d/%d uasp=%d qd=%u qd2=%d xhci_cpu=%s max_sec_kb=%u/%u ring_mb=%u io_chunk=%u elapsed_s=%.3f frames_captured=%" PRIu64
+        " frames_written=%" PRIu64 " dmm_drops=%" PRIu64 " ring_drops=%" PRIu64 " slow_stop=%d dma_errors=%" PRIu64 " probes_pf=%.1f"
         " achieved_fps=%.3f avg_dma_ms=%.3f max_dma_ms=%.3f avg_copy_ms=%.3f max_copy_ms=%.3f"
         " io_writes=%" PRIu64 " avg_4m_ms=%.2f max_4m_ms=%.2f sd_mbs=%.2f sd_mbs_10s=%.2f sd_mbs_tail=%.2f first_drop_s=%.1f"
         " total_bytes=%" PRIu64 " io_error=%d io_error_rc=%d close_rc=0x%08x\n",
-        ok ? "DONE" : "ERROR", SRAW_FRAME_HDR_BYTES, sraw_hdr_patched, indx_ok, clip_uid,
+        ok ? "DONE" : "ERROR", stlv_payload_bytes, SRAW_FRAME_HDR_BYTES, sraw_hdr_patched, indx_ok, clip_uid,
         ctx.file_path, wav_ok ? ctx.audio.wav_path : "none", wav_ok, wav_spilled, ctx.audio.wav_pcm_written,
         ctx.audio.target_pcm_bytes,
         (start_tc_bcd >> 24) & 0xFFU, (start_tc_bcd >> 16) & 0xFFU, (start_tc_bcd >> 8) & 0xFFU, start_tc_bcd & 0xFFU,
@@ -949,16 +1192,17 @@ static int handle_rec(
         gyro_ok, p2_gyro.calib.slot_count, p2_gyro.calib.total_samples, p2_gyro.total_bytes, p2_gyro.calib.hz_gyro,
         (unsigned)tail_gyro_slots,
         fps_num, fps_den, g_upm_rc_mss_stop, g_upm_rc_aps_ng, g_pcie_orig_gen, g_pcie_rec_gen, drive, enter_rc, pg_rc, mode_key, raw_fmt ? raw_fmt : 6U, width, height, frame_bytes,
-        dmm_slots, pcidma_direct, rt_ok, (int)usbstor_pid, usbstor_rt, ctx.qd2_used, xhci_irq_cpu, st_end.max_sectors_kb, st_end.max_hw_sectors_kb, ring_mb, WRITER_MIN_IO_CHUNK, total_s, frames_captured, frames_written,
-        dmm_drops, pipe.ring_drops, dma_errors,
+        dmm_slots, dmm_stripes, pcidma_direct, rt_ok, (int)usbstor_pid, usbstor_rt, st_end.is_uasp, st_end.queue_depth, ctx.qd2_used, xhci_irq_cpu, st_end.max_sectors_kb, st_end.max_hw_sectors_kb, ring_mb, WRITER_MIN_IO_CHUNK, total_s, frames_captured, frames_written,
+        dmm_drops, pipe_ring_drops, slow_stop, dma_errors,
         frames_captured > 0ULL ? ((double)total_probes / (double)frames_captured) : 0.0,
         fps, avg_dma_ms, max_dma_ms, avg_copy_ms, max_copy_ms,
         ctx.io_writes, avg_io_ms, ctx.max_sd_ms, sd_mbs, sd_mbs_10s, sd_mbs_tail, first_drop_s,
         ctx.read_pos + eof_extra_bytes, ctx.io_error, ctx.io_error_rc, (unsigned)close_rc);
 
 #if !RAWREC_ENABLE_INTERNAL_MEDIA
-    (void)tune_pid_sched(usbstor_pid, 0U, 0);        /* Restore usb-storage kthread */
-    set_irq_affinity_mask(216U, "1\n", NULL, 0U);    /* Restore xHCI IRQ 216 to CPU0 */
+    if (usbstor_pid > 0) (void)tune_pid_sched(usbstor_pid, 0U, 0); /* Restore usb-storage kthread */
+    set_pid_cpu_affinity(xhci_irq_pid, 0U);                        /* Restore irq/216-xhci-hc affinity */
+    set_irq_affinity_mask(216U, "1\n", NULL, 0U);                  /* Restore xHCI IRQ 216 to CPU0 */
 #endif
     set_thread_cpu_mask(0U);
     (void)set_thread_prio(0, 0);
@@ -966,6 +1210,7 @@ static int handle_rec(
     sraw_index_free(&sraw_idx);
     pthread_mutex_destroy(&ctx.mu);
     pthread_cond_destroy(&ctx.has_chunk);
+    pthread_cond_destroy(&ctx.has_space);
     if (ctx.audio.ring_mem) free(ctx.audio.ring_mem);
     free(ring_mem);
     munmap(cached_base, map_len);

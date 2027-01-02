@@ -53,9 +53,12 @@ struct SampleRow {
 }
 
 /// Resolve rolling-shutter readout duration (ms) for Sony ILCE-7M4 sensor modes.
-/// Values are derived from CPAPP-B.BIN ROM timing tables (`sub_130198`) and
-/// verified against real-device RTMD (`0x011DF278`) for 0x5002 / 0x5220 / 0x0880.
+/// Prefers explicit SRAW v3.1 `GEOM` TLV readout time when present, then falls back
+/// to CPAPP-B.BIN ROM timing tables (`sub_130198`) verified against real-device RTMD.
 pub fn default_readout_ms(meta: &SrawMetadata) -> f64 {
+    if let Some(ms) = meta.stlv.geom_readout_ms() {
+        return ms;
+    }
     let fps = if meta.fps_num > 0 && meta.fps_den > 0 {
         (meta.fps_num as f64) / (meta.fps_den as f64)
     } else {
@@ -192,8 +195,136 @@ pub fn default_readout_ms(meta: &SrawMetadata) -> f64 {
                 _ => 0.0,
             }
         }
-        _ => 0.0,
+        other => {
+            eprintln!(
+                "[gyro] WARN: unknown mode_key=0x{:04X} ({}x{} @{:.2}fps); rolling-shutter readout time unavailable",
+                other, meta.active_w, meta.active_h, fps
+            );
+            0.0
+        }
     }
+}
+
+/// Infer EXIF Orientation (Tag 274: 1=Normal, 3=180°, 6=90° CW, 8=90° CCW) from a gated
+/// gravity vector `[ax, ay, az]` in g-units (decoupled from mechanical IMU `"XYZ"` axes).
+/// Returns `None` when motion/tilt violates the `[0.85g, 1.15g]` magnitude or `|a_axis| > 0.7g` gate.
+pub fn exif_orientation_from_gravity(g_xyz: [f64; 3]) -> Option<u16> {
+    let [gx, gy, gz] = g_xyz;
+    if !gx.is_finite() || !gy.is_finite() || !gz.is_finite() {
+        return None;
+    }
+    let norm = (gx * gx + gy * gy + gz * gz).sqrt();
+    if !(0.85..=1.15).contains(&norm) {
+        return None;
+    }
+    let ax = gx.abs();
+    let ay = gy.abs();
+    let az = gz.abs();
+    // Require clear horizontal/vertical gravity dominance (not flat top-down / bottom-up)
+    if ax <= 0.7 && ay <= 0.7 {
+        return None;
+    }
+    if az > ax && az > ay {
+        return None;
+    }
+    if ay >= ax {
+        if gy >= 0.7 {
+            Some(1) // Landscape normal
+        } else if gy <= -0.7 {
+            Some(3) // Landscape 180° inverted
+        } else {
+            None
+        }
+    } else if gx >= 0.7 {
+        Some(6) // Portrait 90° CW
+    } else if gx <= -0.7 {
+        Some(8) // Portrait 90° CCW
+    } else {
+        None
+    }
+}
+
+/// Estimate EXIF Orientation (Tag 274) from `GEOM` TLV gravity vector or median-filtered
+/// opening `0.5–1.0 s` window of inline 2000 Hz LMB accelerometer samples.
+/// Never alters Gyroflow's mechanical IMU axis string (`"XYZ"`).
+pub fn estimate_exif_orientation_from_clip(
+    file: &File,
+    meta: &SrawMetadata,
+    entries: &[FrameEntry],
+) -> Option<u16> {
+    if let Some(g) = meta.stlv.geom_gravity() {
+        return exif_orientation_from_gravity(g);
+    }
+    let cal = &meta.gyro_calib;
+    let scale_a = if cal.scale_accel.is_finite() && cal.scale_accel > 1.0 {
+        cal.scale_accel as f64
+    } else {
+        8192.0
+    };
+    let off_ax = cal.accel_offset[0] as f64;
+    let off_ay = cal.accel_offset[1] as f64;
+    let off_az = cal.accel_offset[2] as f64;
+    let max_samples = (cal.hz as usize).clamp(500, 2000); // ~0.5..1.0 s window
+
+    let mut xs = Vec::with_capacity(max_samples);
+    let mut ys = Vec::with_capacity(max_samples);
+    let mut zs = Vec::with_capacity(max_samples);
+    let mut chunk_buf = Vec::new();
+
+    for e in entries {
+        if xs.len() >= max_samples {
+            break;
+        }
+        let gbytes = e.gyro_bytes as usize;
+        let gslots = e.gyro_slots as usize;
+        if gbytes < GYRO_SLOT_HDR_BYTES || gslots == 0 {
+            continue;
+        }
+        let Some(off) = e
+            .file_offset
+            .checked_add(meta.frame_hdr_size)
+            .and_then(|v| v.checked_add(e.payload_len as u64))
+        else {
+            continue;
+        };
+        chunk_buf.resize(gbytes, 0);
+        if read_exact_at(file, off, &mut chunk_buf).is_err() {
+            continue;
+        }
+        let mut pos = 0usize;
+        let mut local = 0usize;
+        while pos + GYRO_SLOT_HDR_BYTES <= chunk_buf.len() && local < gslots && xs.len() < max_samples {
+            let scnt = chunk_buf[pos + 20] as usize;
+            if scnt == 0 || scnt > 44 {
+                break;
+            }
+            pos += GYRO_SLOT_HDR_BYTES;
+            let need = scnt * 12;
+            if pos + need > chunk_buf.len() {
+                break;
+            }
+            for s in 0..scnt {
+                if xs.len() >= max_samples {
+                    break;
+                }
+                let so = pos + s * 12;
+                xs.push((r_i16(&chunk_buf, so + 6) as f64 - off_ax) / scale_a);
+                ys.push((r_i16(&chunk_buf, so + 8) as f64 - off_ay) / scale_a);
+                zs.push((r_i16(&chunk_buf, so + 10) as f64 - off_az) / scale_a);
+            }
+            pos += need;
+            local += 1;
+        }
+    }
+
+    if xs.len() < 40 {
+        return None;
+    }
+    let median = |v: &mut Vec<f64>| -> f64 {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v[v.len() / 2]
+    };
+    exif_orientation_from_gravity([median(&mut xs), median(&mut ys), median(&mut zs)])
 }
 
 /// Generate a complete Gyroflow v1.3 `.gcsv` payload in memory from a SRAW v3 file.
@@ -648,5 +779,17 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_exif_orientation_from_gravity_gating() {
+        assert_eq!(exif_orientation_from_gravity([0.02, 0.99, 0.05]), Some(1));
+        assert_eq!(exif_orientation_from_gravity([-0.03, -0.98, 0.04]), Some(3));
+        assert_eq!(exif_orientation_from_gravity([0.97, 0.05, 0.02]), Some(6));
+        assert_eq!(exif_orientation_from_gravity([-0.96, -0.04, 0.03]), Some(8));
+        // Flat top-down (Z-axis dominant) or excessive motion (>1.15g) must be gated out
+        assert_eq!(exif_orientation_from_gravity([0.0, 0.0, 1.0]), None);
+        assert_eq!(exif_orientation_from_gravity([0.0, 1.5, 0.0]), None);
+        assert_eq!(exif_orientation_from_gravity([0.5, 0.5, 0.5]), None);
     }
 }

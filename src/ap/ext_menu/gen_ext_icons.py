@@ -16,7 +16,7 @@ STEMS = [
     'fhd',    # row 3: ITEM_FHD  (5596) - XAVC S 3.5K>HD FF
     '58k4k',  # row 4: ITEM_58K_4K (5597) - XAVC HS 5.8K>4K 1.2x
     '58khd',  # row 5: ITEM_58K_HD (5598) - XAVC S 5.8K>HD 1.2x
-    's35og',  # row 6: ITEM_S35_OG (5599) - XAVC HS 4K 3:2 S35
+    's35og',  # row 6: ITEM_S35_OG (5599) - XAVC HS 4K 3:2 1.39x
     '3k2',    # row 7: ITEM_32K_100P (5610) - XAVC HS 3.2K 100p
 ]
 HDR_IDX = [0, 0, 1, 0, 1, 0, 0]  # 0 = XAVC HS, 1 = XAVC S
@@ -174,11 +174,30 @@ def main() -> None:
     m1_hdr_z = encode_list(m1_hdr_chunks)
     m1_bdg_z = encode_list(m1_bdg_chunks)
 
+    # 48p / 47.95p OSD & Main1 dynamic icon chunks (reusing exact shared 16-color palette
+    # so the existing 28 format icons remain 100% bit-for-bit unchanged)
+    fps48_specs = [
+        ('48p_hud_r0.png', 40, 32, (0, 3, 40, 28)),     # LiveView standard OSD 40x32 (0x0200293E)
+        ('48p_hud_r1.png', 76, 32, (8, 4, 68, 27)),     # LiveView fractional OSD 76x32 (0x020045E6)
+        ('48p_hud_r2.png', 30, 22, (0, 1, 30, 20)),     # Compact / Info OSD 30x22 (0x02003520)
+        ('48p_m1_norm.png', 70, 60, (8, 13, 62, 46)),   # Main1 / Fn tile 70x60 (80x60 stride +5 xoff)
+    ]
+    fps48_z = []
+    for fname, ew, eh, box in fps48_specs:
+        im = Image.open(SRC_DIR / fname)
+        assert im.size == (ew, eh), (fname, im.size)
+        raw4 = pack4(crop_rgba4(im, box))
+        z = lzss_enc(raw4)
+        assert lzss_dec(z, len(raw4)) == raw4
+        fps48_z.append((box, z))
+
     # Slot placement for Main1 chunks (all strictly verified 0-xref dead slots)
     assert len(hud_bdg_blob) + len(m1_hdr_z[0]) <= 0xD80, 'ext_hud_a overflow'
     assert len(hud_hdr_blob) + len(m1_bdg_z[2]) <= 0x60C, 'ext_hud_b overflow'
     assert len(m1_hdr_z[1]) + len(m1_bdg_z[0]) <= 0x430, 'ext_m1_a overflow'
     assert len(m1_bdg_z[1]) + len(m1_bdg_z[3]) <= 0x410, 'ext_m1_b overflow'
+    assert sum(len(z) for _, z in fps48_z[:3]) <= 0x484, 'ext_48p_a overflow'
+    assert len(fps48_z[3][1]) <= 0x350, 'ext_48p_b overflow'
 
     fmt = lambda b: ','.join(str(x) for x in b)
     code = (
@@ -236,6 +255,20 @@ def main() -> None:
         f'static const uint8_t ext_m1_bdg5_lzss[{len(m1_bdg_z[5])}] = {{{fmt(m1_bdg_z[5])}}};\n'
         '__attribute__((section(".ext_callbacks_rodata")))\n'
         f'static const uint8_t ext_m1_bdg6_lzss[{len(m1_bdg_z[6])}] = {{{fmt(m1_bdg_z[6])}}};\n'
+        'enum {\n'
+        '    EXT_FPS48_R0_W = 40, EXT_FPS48_R0_H = 32, EXT_FPS48_R0_X = 0, EXT_FPS48_R0_Y = 3, EXT_FPS48_R0_CW = 40, EXT_FPS48_R0_CH = 25,\n'
+        '    EXT_FPS48_R1_W = 76, EXT_FPS48_R1_H = 32, EXT_FPS48_R1_X = 8, EXT_FPS48_R1_Y = 4, EXT_FPS48_R1_CW = 60, EXT_FPS48_R1_CH = 23,\n'
+        '    EXT_FPS48_R2_W = 30, EXT_FPS48_R2_H = 22, EXT_FPS48_R2_X = 0, EXT_FPS48_R2_Y = 1, EXT_FPS48_R2_CW = 30, EXT_FPS48_R2_CH = 19,\n'
+        '    EXT_FPS48_M1_X = 8,  EXT_FPS48_M1_Y = 13, EXT_FPS48_M1_CW = 54, EXT_FPS48_M1_CH = 33,\n'
+        '};\n'
+        '__attribute__((section(".ext_48p_a_rodata")))\n'
+        f'static const uint8_t ext_fps48_r0_lzss[{len(fps48_z[0][1])}] = {{{fmt(fps48_z[0][1])}}};\n'
+        '__attribute__((section(".ext_48p_a_rodata")))\n'
+        f'static const uint8_t ext_fps48_r1_lzss[{len(fps48_z[1][1])}] = {{{fmt(fps48_z[1][1])}}};\n'
+        '__attribute__((section(".ext_48p_a_rodata")))\n'
+        f'static const uint8_t ext_fps48_r2_lzss[{len(fps48_z[2][1])}] = {{{fmt(fps48_z[2][1])}}};\n'
+        '__attribute__((section(".ext_48p_b_rodata")))\n'
+        f'static const uint8_t ext_fps48_m1_lzss[{len(fps48_z[3][1])}] = {{{fmt(fps48_z[3][1])}}};\n'
     )
     OUT_H.write_text(code, encoding='ascii')
     m1_tot = sum(len(x) for x in m1_hdr_z + m1_bdg_z)
@@ -243,6 +276,7 @@ def main() -> None:
         f'Wrote {OUT_H.name}: '
         f'menu={len(hdr_blob)+len(bdg_blob)}B, hud={len(hud_hdr_blob)+len(hud_bdg_blob)}B, '
         f'm1={m1_tot}B (hdr={[len(x) for x in m1_hdr_z]}, bdg={[len(x) for x in m1_bdg_z]}), '
+        f'fps48={[len(z) for _, z in fps48_z]}, '
         f'ext_hud_a={len(hud_bdg_blob)+len(m1_hdr_z[0])}/{0xD80}B, '
         f'ext_hud_b={len(hud_hdr_blob)+len(m1_bdg_z[2])}/{0x60C}B, '
         f'ext_m1_a={len(m1_hdr_z[1])+len(m1_bdg_z[0])}/{0x430}B, '

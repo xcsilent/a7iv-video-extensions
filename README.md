@@ -31,11 +31,11 @@
 
 | 拍摄模式 | 制式与帧率 | 裁切与输出规格 | 理论读出 | 适用题材与详细指南 |
 | --- | --- | --- | ---: | --- |
-| **5.8K 超采样 4K / HD** | **PAL 50p 专属** | `1.22×`（`5760×3240` → 4K HEVC / 1080p H.264） | **18.90 ms** | 追求最高 50p 锐度且裁切远小于原厂 S35 1.5× · [实拍指南](features/5k8-oversampled.md) |
+| **5.8K 超采样 4K / HD** | PAL 50p / **NTSC 47.952p** | `1.22×`（`5760×3240` → 4K HEVC / 1080p H.264） | **18.90 ms** | 最高锐度且裁切远小于原厂 S35 1.5×，NTSC 下严格匹配 23.976p 2× 慢放 · [实拍指南](features/5k8-oversampled.md) |
 | **全画幅无裁切 4K** | PAL 50p / NTSC 59.94p | `1.00×` 全幅（`3504×2336` → `3840×2160` 16:9） | **11.55 ms** | 告别 4K60 APS-C 裁切，广角与低果冻运动跟拍 · [实测指南](features/4k-full.md) |
 | **3.5K Open Gate（3:2）** | PAL 50p / NTSC 59.94p | `1.00×` 3:2（`3456×2304`，可一键切 `1.50×` S35 3:2 `0x0823`） | **11.55 / 15.40 ms** | 横竖屏二次构图、变形宽银幕，支持机内 3:2 回放 · [拍摄指南](features/open-gate.md) |
-| **S35 4K 3:2** | **PAL 50p 专属** | `1.395×` 3:2（`5024×3350` → `3840×2560` HEVC） | **16.57 ms** | S35 视角下真 4K 横向解析力 + 3:2 构图余量与 EVF 3:2 · [拍摄指南](features/s35-4k-32.md) |
-| **3.2K 100p** | **PAL 100p 专属** | `1.095×` 16:9（`6400×3584` 2×2 → `3200×1792`） | **8.96 ms** | 近全幅视角 100p 高帧率与超低果冻（含 100p 陀螺仪） · [拍摄指南](features/3k2-100p.md) |
+| **4K 3:2 1.39x** | PAL 50p / **NTSC 47.952p** | `1.395×` 3:2（`5024×3350` → `3840×2560` HEVC） | **16.57 ms** | S35 视角下真 4K 横向解析力 + 3:2 构图余量与 EVF 3:2 · [拍摄指南](features/s35-4k-32.md) |
+| **3.2K 1.1x（100p）** | **PAL 100p 专属** | `1.095×` 16:9（`6400×3584` 2×2 → `3200×1792`） | **8.96 ms** | 近全幅视角 100p 高帧率与超低果冻（含 100p 陀螺仪） · [拍摄指南](features/3k2-100p.md) |
 | **全画幅 3.5K 超采样 HD** | PAL 50p / NTSC 59.94p | `1.00×` 全幅（`3504×2336` → `1920×1080` H.264） | **11.55 ms** | 兼顾全幅广角视野与轻量高帧率交付 · [直出指南](features/3k5-hd.md) |
 | **USB-C SSD 视频 sRAW** | 50p / 59.94p（见指南） | 12-bit 压缩拜耳 `RDC6`（`.SRAW`）+ `.WAV` + 逐帧陀螺仪 | 随前端模式 | 极限后期宽容度，直连 SRAW Studio 闭环 · [sRAW 指南](features/sraw-video.md) |
 | *基准：原厂全幅 4K 30p* | 29.97p | `1.00×` 16:9（`7008×3942` → 4K，`0x0880`） | 26.73 ms | 原厂 4K30 基准（果冻效应较明显） |
@@ -51,9 +51,9 @@
 | 原生 S35 4K | **12.99 ms** | 59.94 | 3840×2160 | 4672×2628 | `0x0821` | 4.945 µs | 13.38 ms | 16.68 ms |
 | 原生全幅 1080 | **8.91 ms** | 59.94 | 1920×1080 | 2334×1314 | `0x0B20` | 6.782 µs | 9.24 ms | 16.68 ms |
 | 原生 1080 高帧率 | **6.52 ms** | 119.88 | 1920×1080 | 2334×1314 | `0x0AE0` | 4.965 µs | 6.76 ms | 8.34 ms |
-| **扩展 5.8K>4K 1.2x** | **18.90 ms** | 50.00 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **扩展 5.8K>HD 1.2x** | **18.90 ms** | 50.00 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 ms |
-| **扩展 S35 4K 3:2** | **16.57 ms** | 50.00 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 ms |
+| **扩展 5.8K>4K 1.2x** | **18.90 ms** | 50.00 / 47.952 | 3840×2160 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 / 20.85 ms |
+| **扩展 5.8K>HD 1.2x** | **18.90 ms** | 50.00 / 47.952 | 1920×1080 | 5760×3240 | `0x0882` | 5.833 µs | 19.36 ms | 20.00 / 20.85 ms |
+| **扩展 4K 3:2 1.39x** | **16.57 ms** | 50.00 / 47.952 | 3840×2560 | 5024×3350 | `0x0822` | 4.945 µs | — | 20.00 / 20.85 ms |
 | **扩展 3.5K S35 3:2** | **15.40 ms** | 50.00 / 59.94 | 3456×2304 | 4672×3114 | `0x0823` | 4.945 µs | — | 20.00 / 16.68 ms |
 | **扩展 4K Full** | **11.55 ms** | 59.94 | 3840×2160 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
 | **扩展 3.5K OG** | **11.55 ms** | 59.94 | 3456×2304 | 3504×2336 | `0x5002` | 4.945 µs | 11.81 ms | 16.68 ms |
@@ -76,6 +76,7 @@
 | **原生自定义 3D-LUT** | 导入 `.cube`（`User1–User16`）与内置 `s709 / 709(800%)`，支持 Log 监看分流、MP4 内嵌 LUT、PPLUT 烧录直出、自定义按键切换及 Base ISO 800 对齐 | [LUT 指南](features/custom-lut.md) |
 | **副厂镜头对焦协议解限** | 解除 CP 对第三方 E 卡口镜头（`model_id >= 0xC000`）的协议回包改写与命令位图过滤 | [离线验证](src/cp/tests/test_cp_lens_unfiltered.py) |
 | **副厂电池认证解限** | 解除机身单电池与竖拍手柄双槽位的副厂电池软认证弹窗与电量隐藏限制，完整保留内核 `upm.ko` 底层硬件安全保护 | [说明](features/battery-bypass.md) · [技术边界](docs/technical/cine-ei-dual-base-iso.md#4-副厂电池认证解限battery-bypass的软件边界) |
+| **静音电子快门高速解限** | 静态照片静音模式（纯电子快门）下动态解锁至 **`1/12800` s（14-bit，1/3 EV；`1/12000` s 1/2 EV）** 与 **`1/25600` s（12-bit，1/3 EV；`1/16000` s 1/2 EV）**，机械快门 / EFCS / 视频 / 闪光灯同步严格维持原厂 `≤ 1/8000` s 上限 | [CP Hook 源码](src/cp/eshutter/cp_eshutter_hooks.S) |
 
 ---
 
@@ -104,7 +105,7 @@
 
 1. 风险与方案确认：先向我说明风险并确认这是备用测试机；询问我机身端采用 Android USB-C OTG 工具箱（推荐）、Multi 硬件级备份 还是 纯电脑端 Erlla 流程（若无 Multi 硬件，先明确说明软件备份≠硬件级救砖并征得我同意）。
 2. 备份与原件核验：确认我已完成关键分区备份与哈希核验后，指导我从官方 Ver. 6.02 提取原件，运行 python patch/apply.py 重建核心组件并逐项核对 SHA-256。
-3. 选项确认与本地封包：由我选择包头版本（常规 6.04 或回官方 6.01）、私有（推荐）或公版 RSA-2048 签名证书，并主动询问是否通过 tools/build_optional_ssh.py 加入开放 SSH（默认纯净版）。封包时将 4 份开源插件放入 dev/nflasha15/lib/，强制在 dev/nflasha15 创建并校验 data/lut -> /cert/lut 软链，严禁改动机身校准/证书分区 dev/nflasha12；完成后输出离线解包、验签与哈希终检报告，并给出配对的 .pem 公钥路径。
+3. 选项确认与本地封包：由我选择包头版本（常规 6.04 或回官方 6.01）、私有（推荐）或公版 RSA-2048 签名证书，并主动询问是否通过 tools/build_optional_ssh.py 加入开放 SSH（默认纯净版）。封包时将 4 份开源插件放入 dev/nflasha15/lib/、2 份 UASP 内核模块放入 dev/nflasha15/kmod/，强制在 dev/nflasha15 创建并校验 data/lut -> /cert/lut 软链，严禁改动机身校准/证书分区 dev/nflasha12；完成后输出离线解包、验签与哈希终检报告，并给出配对的 .pem 公钥路径。
 4. 上机准备与冷启动验收：指导我刷入校验器公钥与调整版本号，经 SD 卡一步更新 BODYDATA.DAT，更新后提醒我断电拆装电池冷重启并逐项验收。
 ```
 
@@ -184,22 +185,24 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 | `nflasha15/lib/libmpr.so` | `1a7a8007828810f948eb4fb95b9a269176355553a69977f6d8f2ae59516f5532` |
 | `nflasha8/CPAPP-B.BIN` | `7b9b137d696e5972d20db7f9119076172ed8e0730805d7f0b4c31b87689e2c2b` |
 
-**重建目标输出（`6.04` 全特性版：7 档扩展格式 + 双原生 ISO Cine EI + 创意外观+ + 自定义对焦模型 + RAW6 + 副厂电池/镜头解限）**
+**重建目标输出（`6.04` 全特性版：7 档扩展格式含 NTSC 47.952p + 静音电子快门 1/12800 & 1/25600 + UASP 32-stream / SRAW v3.1 STLV + 双原生 ISO Cine EI + 创意外观+ + 自定义对焦模型 + 副厂电池/镜头解限）**
 
 | 差分清单 | 输出组件 | 输出 SHA-256 | 差分项数 |
 | --- | --- | --- | ---: |
-| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `216ddefe0269c8ff525517602f2a878b05adb98a00e2d29851e0eb913ac2e91e` | `1411` |
-| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `2e2532d5051336a993a6ab66f3ce7224fef78cace5a603b0fd8be138071d31f4` | `278` |
-| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `0d7ef7d9c2e6805dbabef91ba4e843b43fe2fbd62d197d6025ef2aa8bfe39537` | `1753` |
+| [patch/appFw.so.json](patch/appFw.so.json) | `appFw.so` | `1adbd2bb1e6b3c35b638a8242ba5b41550b7c03cbbaf35a9f838314621c225e7` | `1527` |
+| [patch/libmpr.so.json](patch/libmpr.so.json) | `libmpr.so` | `7cf403a60b0c4f0695343b5de89df594230aeb25b17c6c7c04a24ec75a5ab2e7` | `347` |
+| [patch/CPAPP-B.BIN.json](patch/CPAPP-B.BIN.json) | `CPAPP-B.BIN` | `f618942d5e9325d633325e76c296d70b566fcc4cba34c1c96f17278248df2e9e` | `1827` |
 
-**配套机内原生插件（100% 原创开源，运行 `patch/apply.py` 自动校验并输出，封包时全部放入 `dev/nflasha15/lib/` 即 `/usr/lib/`）**
+**配套机内原生插件与 UASP 内核模块（100% 原创/GPLv2 开源，运行 `patch/apply.py` 自动校验并输出；`.so` 放入 `dev/nflasha15/lib/` 即 `/usr/lib/`，`.ko` 放入 `dev/nflasha15/kmod/` 即 `/usr/kmod/`）**
 
-| 组件（也可由 `src/` 对应构建脚本本地交叉编译） | 版本 | 大小 | SHA-256 |
-| --- | --- | ---: | --- |
-| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so)（统一插件加载器） | `v1` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
-| [patch/plugins/librawrec.so](patch/plugins/librawrec.so)（USB-C SSD `RAW6` / SRAW v3 单体插件） | `v1` | `143,736` B | `517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85` |
-| [patch/plugins/libclk.so](patch/plugins/libclk.so)（创意外观+ `.clk` 单体插件） | `v1` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
-| [patch/plugins/libaf.so](patch/plugins/libaf.so)（自定义对焦模型 `.afm` 单体插件） | `v1` | `79,840` B | `232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4` |
+| 组件（也可由 `src/` 对应构建脚本本地交叉编译） | 版本 | 目标路径 | 大小 | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| [patch/plugins/liba7iv_loader.so](patch/plugins/liba7iv_loader.so)（统一插件加载器） | `v1` | `nflasha15/lib/` | `7,416` B | `27032e1ce9ac9bcfffb77590cb7920daeb56c9580bc9bc0ffd9c4290f286916d` |
+| [patch/plugins/librawrec.so](patch/plugins/librawrec.so)（USB-C SSD `RAW6` / SRAW v3.1 单体插件） | `v1` | `nflasha15/lib/` | `161,296` B | `d759fb209788dd783b5e46597f86358a8ba165b1d250822be005a9e32b8eaf45` |
+| [patch/plugins/libclk.so](patch/plugins/libclk.so)（创意外观+ `.clk` 单体插件） | `v1` | `nflasha15/lib/` | `82,368` B | `8697e8ea6fa044fc3812ae498f057d4a5acfb521456fc6b3acd243a150929c48` |
+| [patch/plugins/libaf.so](patch/plugins/libaf.so)（自定义对焦模型 `.afm` 单体插件） | `v1` | `nflasha15/lib/` | `80,264` B | `8e17c7185a7b0ce9f475f0b390d70a1d10f25e2f8a572be48e45ffccc9134176` |
+| [patch/plugins/uas.ko](patch/plugins/uas.ko)（Linux 4.9.337 UASP 32-stream 模块，已解禁 RTL9210） | `4.9.337-scel` | `nflasha15/kmod/` | `31,432` B | `516b8432b749d2278f3401e248fea81fa0fbca995dcf9289953d4e9cc1a4d6bf` |
+| [patch/plugins/usb-storage.ko](patch/plugins/usb-storage.ko)（开启 `CONFIG_USB_UAS=m` 移交的 USB 存储模块） | `4.9.337-scel` | `nflasha15/kmod/` | `53,280` B | `ab7bcb600405d8b4690d9dd17b1eb4d1c5f8588887ca650b7c586c8d5e3c58bf` |
 
 </details>
 
@@ -217,6 +220,7 @@ python patch/apply.py --base "official-6.02" --out "xavc-patched-components"
 - `custom-creative-look`：创意外观+（`.clk`）AP 菜单桥接与 CP 硬件色彩矩阵/3D-LUT/色相/对比度管线 Hook（与 `libclk.so` 协同）。
 - `custom-af-model`：自定义对焦识别模型（`.afm`）AP 菜单融合、取景器图标/事件桥接与 `AED2`/`BED` 双宿主热重载入口（与 `libaf.so` 协同）。
 - `battery-bypass`：副厂 NP-FZ100 电池认证拦截与弹窗 4 处指令绕过（无提示正常显示剩余电量）。
+- `eshutter`：静态静音电子快门高速上限动态解限（CP `0x2CC412` 区分 14-bit `1/12800` / 12-bit `1/25600` 与 1/3·1/2 EV 步进；AP 仅开启 `ShutterSpeed_opt` 7 字节可见性位）。
 - `lens-af`：副厂 E 卡口镜头型号过滤 4 字节绕过（`cp_Mount_IsModelIdFiltered` @ `0x997618`）。
 - `shared-runtime`：扩展代码/数据段、CP 启动搬运装载与公用运行态框架。
 
@@ -277,8 +281,8 @@ a7iv-video-extensions/
 
 - **Android 工具箱和电脑各自负责什么？没有安卓手机能用吗？**
   **电脑**负责从官方 6.02 离线重建核心组件并封装 `BODYDATA.DAT`；**Android 工具箱**负责机身端分区备份、刷入公钥与修改版本号。没有安卓手机也可全程在电脑端按 Erlla 文档完成机身端步骤。
-- **「扩展格式」菜单在哪里？为什么看不到 5.8K、S35 4K 3:2 或 3.2K 100p？**
-  拨盘切至「电影（Movie）」，在「图像质量 → 文件格式」同级即可看到「扩展格式」，也可经 Main1 瓷贴、Fn 菜单或自定义键（Screen 212）快速切换。**`5.8K>4K 1.2x`、`5.8K>HD 1.2x`、`S35 4K 3:2` 与 `3.2K 100p` 均需先将机身切换为 PAL 制式**。任选原厂格式即可退出；切到照片/直接录像/S&Q 时自动隔离关闭。
+- **「扩展格式」菜单在哪里？为什么在 NTSC 下看不到 `3.2K 100p`？**
+  拨盘切至「电影（Movie）」，在「图像质量 → 文件格式」同级即可看到「扩展格式」，也可经 Main1 瓷贴、Fn 菜单或自定义键（Screen 212）快速切换。**`5.8K>4K 1.2x`、`5.8K>HD 1.2x` 与 `4K 3:2 1.39x` 已同时支持 PAL 50p 与 NTSC 47.952p**（NTSC 下严格匹配 23.976p 2× 慢放）；仅 **`3.2K 1.1x（100p）`** 目前需切换为 PAL 制式。任选原厂格式即可退出；切到照片/直接录像/S&Q 时自动隔离关闭。
 - **自定义 `.cube` LUT、`.clk` 创意外观+ 与 `.afm` 对焦模型在 SD 卡 / CFA 卡分别放哪里？换卡或拆电池会丢吗？**
   `.cube` 视频 LUT 放 **SD 卡 `/PRIVATE/SONY/PRO/LUT/`** 或 **CFA 卡（CFexpress Type A）`/SONY/PRO/LUT/`**，导入 `User1–User16` 后持久化于机身（需封包时按 [AGENTS.md](AGENTS.md) 建立 `/usr/data/lut -> /cert/lut` 软链）。`.clk` 创意外观+ 放 **SD 卡 `/PRIVATE/SONY/PRO/CLK/`** 或 **CFA 卡 `/SONY/PRO/CLK/`**（建议 ASCII 文件名，双卡槽均自动扫描）。`.afm` 对焦模型放 **SD 卡 `/PRIVATE/SONY/PRO/AF/`** 或 **CFA 卡 `/SONY/PRO/AF/`**，导入机身持久库（上限 16 套）后拔卡与断电冷重启均自动保留恢复。三类资源均可在 **[A7 IV Color & AF Lab](https://xcsilent.github.io/a7iv-video-extensions/)** 浏览或转换。
 - **自定义对焦模型（`.afm`）会影响原厂人/动物/鸟类识别吗？**

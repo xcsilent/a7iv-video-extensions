@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "100% original open-source on-camera AArch64 plugins (zero Sony binaries). Place all .so files in dev/nflasha15/lib/ (/usr/lib/).",
+  "description": "100% original open-source on-camera AArch64 plugins and GPLv2 Linux 4.9.337-scel UASP kernel modules (zero Sony binaries). Place .so files in dev/nflasha15/lib/ (/usr/lib/) and .ko files in dev/nflasha15/kmod/ (/usr/kmod/).",
   "files": [
     {
       "name": "liba7iv_loader.so",
@@ -14,11 +14,11 @@
     {
       "name": "librawrec.so",
       "version": "v1",
-      "size": 143736,
-      "sha256": "517d9e60a6cc13e8289dbc8cb890f5b848223b2b2b9d67471c96ee037d15ba85",
+      "size": 161296,
+      "sha256": "d759fb209788dd783b5e46597f86358a8ba165b1d250822be005a9e32b8eaf45",
       "target_path": "nflasha15/lib/librawrec.so",
       "builder": "src/raw_rec/build_raw_rec.py",
-      "description": "Monolithic USB-C SSD RAW6 / SRAW v3 recorder plugin"
+      "description": "Monolithic USB-C SSD RAW6 / SRAW v3.1 (STLV + UASP QD=2 + 4-stripe DMM) recorder plugin"
     },
     {
       "name": "libclk.so",
@@ -32,11 +32,29 @@
     {
       "name": "libaf.so",
       "version": "v1",
-      "size": 79840,
-      "sha256": "232a938c0752561e3d761e38d0f964204bd66078fb2c2126255f15624ba734c4",
+      "size": 80264,
+      "sha256": "8e17c7185a7b0ce9f475f0b390d70a1d10f25e2f8a572be48e45ffccc9134176",
       "target_path": "nflasha15/lib/libaf.so",
       "builder": "src/af_plugin/build_af_plugin.py",
       "description": "Monolithic Custom AF Subject Model (.afm / AED2 + BED) plugin"
+    },
+    {
+      "name": "uas.ko",
+      "version": "4.9.337-scel",
+      "size": 31432,
+      "sha256": "516b8432b749d2278f3401e248fea81fa0fbca995dcf9289953d4e9cc1a4d6bf",
+      "target_path": "nflasha15/kmod/uas.ko",
+      "builder": "src/raw_rec/build_uasp_kmod.py",
+      "description": "Open-source Linux 4.9.337-scel UASP 32-stream kernel module (RTL9210 enabled) for /usr/kmod/"
+    },
+    {
+      "name": "usb-storage.ko",
+      "version": "4.9.337-scel",
+      "size": 53280,
+      "sha256": "ab7bcb600405d8b4690d9dd17b1eb4d1c5f8588887ca650b7c586c8d5e3c58bf",
+      "target_path": "nflasha15/kmod/usb-storage.ko",
+      "builder": "src/raw_rec/build_uasp_kmod.py",
+      "description": "Open-source Linux 4.9.337-scel usb-storage module with CONFIG_USB_UAS=m handoff for /usr/kmod/"
     }
   ]
 }

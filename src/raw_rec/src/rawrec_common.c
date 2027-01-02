@@ -70,6 +70,26 @@ static void set_thread_cpu_mask(uint32_t mask) {
 #endif
 }
 
+static void set_pid_cpu_affinity(pid_t pid, uint32_t cpu_mask) {
+#if defined(__linux__)
+    if (pid <= 0) return;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 4L) return;
+    cpu_set_t cs;
+    CPU_ZERO(&cs);
+    if (cpu_mask == 0U) {
+        for (int i = 0; i < (int)ncpu && i < CPU_SETSIZE; ++i) CPU_SET(i, &cs);
+    } else {
+        for (int i = 0; i < (int)ncpu && i < 32 && i < CPU_SETSIZE; ++i) {
+            if (cpu_mask & (1U << i)) CPU_SET(i, &cs);
+        }
+    }
+    (void)sched_setaffinity(pid, sizeof(cs), &cs);
+#else
+    (void)pid; (void)cpu_mask;
+#endif
+}
+
 #if !RAWREC_ENABLE_INTERNAL_MEDIA
 /* Locate a Linux kernel thread by /proc/<pid>/comm (e.g. "usb-storage") and optionally pin it
  * to `cpu_mask` + boost to SCHED_RR `rt_prio` (pass rt_prio==0 && cpu_mask==0 to restore). */

@@ -22,10 +22,13 @@ mod gyro;
 #[path = "../dng.rs"]
 mod dng;
 
-use dng::{decode_frame_to_dng, dng_frame_file_size};
-use gyro::{clip_has_gyro, default_readout_ms, generate_gcsv_bytes};
+use dng::{decode_frame_to_dng_ex, dng_frame_file_size};
+use gyro::{clip_has_gyro, default_readout_ms, estimate_exif_orientation_from_clip, generate_gcsv_bytes};
 use parking_lot::{Condvar, Mutex};
-use sraw::{parse_sraw, read_exact_at, sanitize_companion_filename, FrameEntry, SrawMetadata};
+use sraw::{
+    find_wav_by_clip_uid, parse_sraw, probe_wav_bext, read_exact_at, sanitize_companion_filename,
+    FrameEntry, SrawMetadata, SRAW_FRAME_MAGIC, STLV_SEQ_HW_VFC_SKIP,
+};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs::File;
@@ -51,6 +54,8 @@ struct ClipInfo {
     wav_file: Option<File>,
     wav_size: u64,
     has_gyro: bool,
+    exif_orientation: u16,
+    seq_base: Option<u32>,
     gcsv_name: String,
     gcsv_cache: OnceLock<Option<Arc<Vec<u8>>>>,
 }
@@ -219,6 +224,21 @@ impl SrawVfs {
 
             let (wav_name, wav_file, wav_size) = find_paired_wav(&p, &meta, &name);
             let has_gyro = clip_has_gyro(&meta, &entries);
+            let exif_orientation = estimate_exif_orientation_from_clip(&file, &meta, &entries).unwrap_or(1);
+            let seq_base = if meta.stlv.seq_mode == STLV_SEQ_HW_VFC_SKIP {
+                entries.first().and_then(|e0| {
+                    let mut h0 = [0u8; 8];
+                    read_exact_at(&file, e0.file_offset, &mut h0).ok()?;
+                    let m = u32::from_le_bytes([h0[0], h0[1], h0[2], h0[3]]);
+                    if m == SRAW_FRAME_MAGIC {
+                        Some(u32::from_le_bytes([h0[4], h0[5], h0[6], h0[7]]))
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
             let dng_size = dng_frame_file_size(&meta);
             let gcsv_name = format!("{}.gcsv", name);
 
@@ -233,6 +253,8 @@ impl SrawVfs {
                 wav_file,
                 wav_size,
                 has_gyro,
+                exif_orientation,
+                seq_base,
                 gcsv_name,
                 gcsv_cache: OnceLock::new(),
             });
@@ -440,7 +462,15 @@ impl SrawVfs {
         read_exact_at(&clip.file, payload_off, &mut payload)
             .map_err(|e| format!("Failed reading RAW payload: {}", e))?;
 
-        let dng = decode_frame_to_dng(&clip.meta, frame_idx, &fhdr, &payload, self.decode_threads)?;
+        let dng = decode_frame_to_dng_ex(
+            &clip.meta,
+            frame_idx,
+            &fhdr,
+            &payload,
+            self.decode_threads,
+            clip.exif_orientation,
+            clip.seq_base,
+        )?;
         Ok(Arc::new(dng))
     }
 
@@ -519,7 +549,33 @@ fn find_paired_wav(sraw_path: &Path, meta: &SrawMetadata, clip_name: &str) -> (O
         if let Ok(f) = File::open(&cand) {
             if let Ok(m) = f.metadata() {
                 if m.is_file() && m.len() > 0 {
+                    if meta.clip_uid != 0 {
+                        if let Some(bext) = probe_wav_bext(&cand) {
+                            if let Some(w_uid) = bext.clip_uid {
+                                if w_uid != 0 && w_uid != meta.clip_uid {
+                                    eprintln!(
+                                        "[srawfs] WARN: ignoring mismatched WAV {} (bext clip_uid={:016x} != sraw {:016x})",
+                                        cand.display(),
+                                        w_uid,
+                                        meta.clip_uid
+                                    );
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     return (Some(format!("{}.WAV", clip_name)), Some(f), m.len());
+                }
+            }
+        }
+    }
+    if meta.clip_uid != 0 {
+        if let Some(matched) = find_wav_by_clip_uid(parent, meta.clip_uid) {
+            if let Ok(f) = File::open(&matched) {
+                if let Ok(m) = f.metadata() {
+                    if m.is_file() && m.len() > 0 {
+                        return (Some(format!("{}.WAV", clip_name)), Some(f), m.len());
+                    }
                 }
             }
         }

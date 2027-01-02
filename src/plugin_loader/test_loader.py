@@ -603,8 +603,14 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 400 && __atomic_load_n(&host.ver, __ATOMIC_ACQUIRE) != 2u; ++i) usleep(5000);
     assert(host.ver == 2u && host.seen_gen == 2u && rt.reload_gen == 2u);
     {
-        char sbuf[256];
-        assert(read_status(status_path, sbuf, sizeof(sbuf)) > 0);
+        char sbuf[256] = {0};
+        for (int i = 0; i < 200; ++i) {
+            if (read_status(status_path, sbuf, sizeof(sbuf)) > 0 &&
+                strstr(sbuf, "state=RELOADED") != NULL && strstr(sbuf, "gen=2") != NULL) {
+                break;
+            }
+            usleep(5000);
+        }
         assert(strstr(sbuf, "state=RELOADED") != NULL && strstr(sbuf, "gen=2") != NULL);
     }
 

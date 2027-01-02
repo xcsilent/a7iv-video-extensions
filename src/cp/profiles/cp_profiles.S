@@ -19,7 +19,18 @@ k60_full_format_begin:
     add r3,r3,#17
     str r3,[r0]
     dmb ish
-    strd r1,r5,[r8,#0x28]
+    mov r3,r5
+    cbnz r3,1f
+    cbz r6,1f
+    ldrb r0,[r6,#19]
+    cmp r0,#0xad
+    beq 2f
+    cmp r0,#0xae
+    beq 2f
+    cmp r0,#0xb0
+    bne 1f
+2:  mov r3,#3
+1:  strd r1,r3,[r8,#0x28]
     msr apsr_nzcvq,r2
     pop {r0,r2,r3,pc}
 .size k60_full_format_begin,.-k60_full_format_begin
@@ -56,9 +67,12 @@ k60_full_format_copy:
     movne r5,#0
     and r6,r5,#15
     sub r6,r6,#2
-    cmp r6,#7
+    cmp r6,#11
     it hi
     movhi r5,#0
+    cmp r6,#10
+    it eq
+    moveq r5,#0
     dmb ish
     ldr r12,=k60_full_format_snapshot
     str r5,[r12]

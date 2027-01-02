@@ -3,7 +3,7 @@
 Zero retired-8K (format=5) hooks, zero UXC file modifications, zero added .rela.dyn.
 Outputs:
   - <output>/lib/appFw.so   (Official 6.02 + Custom LUT + Extended Format 0xA5..0xAB + AV-CAM.BIN auto-patch)
-  - <output>/lib/libmpr.so  (Official 6.02 + PH1.p_memsz 0x164A40 + 3.5K OG / S35 4K 3:2 recording & playback patches)
+  - <output>/lib/libmpr.so  (Official 6.02 + PH1.p_memsz 0x164A48 + 3.5K OG / S35 4K 3:2 recording & playback patches)
   - <output>/manifest.json
 """
 
@@ -60,6 +60,9 @@ EXT_SLOTS = (
     ('ext_m1_a', 0x37A39B8, 0x430, 'fd7bb9a9fd030091'),
     ('ext_m1_b', 0x37A2D40, 0x410, 'fd7baea9fd030091'),
     ('ext_aux', 0x379F570, 0xA68, 'ffc30ed1fd7bbaa9'),
+    ('ext_ntsc', 0x37A05BC, 0x50C, 'fd7ba2a9fd030091'),
+    ('ext_48p_a', 0x37AC698, 0x484, 'fd7ba7a9fd030091'),
+    ('ext_48p_b', 0x379D2A0, 0x350, 'fd7ba5a9fd030091'),
 )
 EXT_BSS_VA, EXT_BSS_END = 0x8F60000, 0x8F61000
 
@@ -136,6 +139,9 @@ MENU_OPT_COL19_GROUPS = (
     ('EI_Auto_opt',        0x4034C70, range(1, 20)),
     ('EI_Low_opt',         0x4031CF0, range(1, 14)),
     ('EI_High_opt',        0x4035970, range(1, 14)),
+    # Electronic Shutter Phase 2 OSD wheel/menu visibility (rows 5505=1/10000..5511=1/25600;
+    # still dynamically gated by sub_1C47F10..40 -> ap_ShutterSpeed_IsValueInRange against CP live max & EV step).
+    ('ShutterSpeed_opt',   0x404F770, range(0, 7)),
 )
 
 # Exact 4-byte 800/3200 calibration & Cine EI UI patches (zero UXC modification;
@@ -340,9 +346,9 @@ def encode_pp_clamp_stub(ldr_insn: int = 0xB9400400, exp_ldr: str = 'w0, [x0, #4
 def generate_av_cam_header(out_path: Path) -> dict:
     """Emit compact C header from opengate_av_iso_35k.json (isolated 3.5K OG + 3:2 Proxy patches)."""
     plan = json.loads(AV_CAM_OG_PLAN.read_text('utf-8'))
-    # Use the dual-core policy hook (changed between 6.03 3.5K-only and S35 4K OG) as the final
-    # installation marker so partial writes or stale 6.03 DRAM images never pass the fast-path check.
-    sentinel_va = 0x21B8B4
+    # Use the normal-recording NTSC ENC_OPEN IPC latch hook (0x171120) as the final installation
+    # marker so partial writes or stale 6.03/6.04 DRAM images never pass the fast-path check.
+    sentinel_va = 0x171120
     patches = sorted(plan['patches'], key=lambda p: 1 if int(p['va'], 16) == sentinel_va else 0)
     def fnv1a_32(buf: bytes) -> int:
         h = 0x811C9DC5
@@ -820,6 +826,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
         ext_wgt_local_pos=0x1715190, ext_wgt_width=0x1717EC0,
         ext_main1_swipe=0x18A5A88, ext_str_init=0x18C3B34, ext_str_draw=0x18C4788,
         ext_native_main_val_continue=0x1C1474C,
+        ext_native_fps_str_copy=0x1856CFC,
         ext_native_set_text=0x1714DA0, ext_native_set_id=0x1716EE0,
         ext_native_key_continue=0x183FEA8,
         ext_native_ui_notify_continue=0x1F02688,
@@ -899,7 +906,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
                 f'.{n} {va:#x} : {{ *(.text.{n}) ' +
                 (
                     '*(.data*) *(.rodata*) ' if n == 'ext_procam'
-                    else f'*(.{n}_rodata) ' if n in ('ext_wire', 'ext_hud_a', 'ext_hud_b', 'ext_m1_a', 'ext_m1_b', 'ext_init', 'ext_callbacks', 'ext_aux')
+                    else f'*(.{n}_rodata) ' if n in ('ext_wire', 'ext_hud_a', 'ext_hud_b', 'ext_m1_a', 'ext_m1_b', 'ext_init', 'ext_callbacks', 'ext_aux', 'ext_ntsc', 'ext_48p_a', 'ext_48p_b')
                     else ''
                 ) + '}\n' +
                 f'ASSERT(SIZEOF(.{n}) <= {size:#x}, "{n} overflow")\n'
@@ -1036,6 +1043,12 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
         (0x3619810, 0xA94153F3, 'ext_convert_main_params_epilogue', False),
         (0x35BD250, 0xB9401260, 'ext_vdt_proxy_pin_fmt', False),
         (0x18B7C08, encode_bl(0x18B7C08, 0x183C8E0), 'ext_af_window_send', True),
+        (0x18B4F4C, encode_bl(0x18B4F4C, 0x1856CFC), 'ext_hud_fps_text_hook', True),
+        (0x18B4FF8, encode_bl(0x18B4FF8, 0x1856CFC), 'ext_hud_fps_text_hook', True),
+        (0x18B50BC, encode_bl(0x18B50BC, 0x1856CFC), 'ext_hud_fps_text_hook', True),
+        (0x18B5160, encode_bl(0x18B5160, 0x1856CFC), 'ext_hud_fps_text_hook', True),
+        (0x18B51AC, encode_bl(0x18B51AC, 0x1856CFC), 'ext_hud_fps_text_hook', True),
+        (0x227A368, 0xB90032C0, 'ext_m1_fps_text_hook', True),
         (0x1B374E0, encode_bl(0x1B374E0, 0x28F18F0), 'ext_dlg_menu_id_ptr', True),
         (0x1B510E4, encode_bl(0x1B510E4, 0x28F18F0), 'ext_dlg_menu_id_ptr', True),
     ) + (
@@ -1061,6 +1074,7 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
     ) + (
         (
             (0x18B470C, 0xB9003C01, 'ext_hud_icon_hook', True),
+            (0x18B4D88, 0xB9003C01, 'ext_hud_fps_icon_hook', True),
         ) if ext_icons else ()
     )
     for va, expected, name, link in hooks:
@@ -1100,9 +1114,9 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
         hs58k=True,
         hs58k_profiles=dict(hs4k=dict(name='XAVC HS 5.8K>4K 1.2x', tag=0xA9, native_format=6),
                             shd=dict(name='XAVC S 5.8K>HD 1.2x', tag=0xAA, native_format=8)),
-        s35_og_profile=dict(name='XAVC HS 4K 3:2 S35', tag=0xAB, native_format=6, width=3840, height=2560, mode='0x0822'),
+        s35_og_profile=dict(name='XAVC HS 4K 3:2 1.39x', tag=0xAB, native_format=6, width=3840, height=2560, mode='0x0822'),
         s35_35k_og_profile=dict(name='XAVC HS 3.5K OG (APS-C S35=On)', tag=0xA5, native_format=6, width=3456, height=2304, mode='0x0823'),
-        k32_100p_profile=dict(name='XAVC HS 3.2K 100p', tag=0xAC, native_format=6, width=3200, height=1792, fps=100, mode='0x5220'),
+        k32_100p_profile=dict(name='XAVC HS 3.2K 1.1x', tag=0xAC, native_format=6, width=3200, height=1792, fps=100, mode='0x5220'),
         restriction_callback=4231,
         hooks=len(hooks),
         raw_plugin=raw_plugin,
@@ -1116,8 +1130,8 @@ def patch_appfw_ext_menu(raw: bytes, *, raw_plugin: bool = True, ext_icons: bool
             fhd='0x0200fff4 (XAVC S 3.5K>HD FF)',
             hs58k_4k='0x0200fff5 (XAVC HS 5.8K>4K 1.2x)',
             hs58k_hd='0x0200fff6 (XAVC S 5.8K>HD 1.2x)',
-            s35_og='0x0200fff7 (XAVC HS 4K 3:2 S35)',
-            k32_100p='0x0200fff8 (XAVC HS 3.2K 100p)',
+            s35_og='0x0200fff7 (XAVC HS 4K 3:2 1.39x)',
+            k32_100p='0x0200fff8 (XAVC HS 3.2K 1.1x)',
         ),
     )
 
@@ -1130,11 +1144,29 @@ def compile_libmpr_gyro_100p() -> tuple[bytes, dict[str, int]]:
         mpr_lmb_peek_next=0xFD86C,
         mpr_lmb_pop_head=0xFD968,
         mpr_og_flag=0x45EE80,
+        mpr_ntsc_fps_flag=0x45EE88,
         mpr_ret_109cd8=0x109CD8,
         mpr_ret_1093e4=0x1093E4,
         mpr_ret_109408=0x109408,
         mpr_ret_10a928=0x10A928,
         mpr_skip_pop_10a92c=0x10A92C,
+        mpr_ret_225f24=0x225F24,
+        mpr_ret_225ff8=0x225FF8,
+        mpr_ret_226380=0x226380,
+        mpr_ret_2c937c=0x2C937C,
+        mpr_ret_2c942c=0x2C942C,
+        mpr_ret_11ab88=0x11AB88,
+        mpr_ret_11ab8c=0x11AB8C,
+        mpr_ret_11abb0=0x11ABB0,
+        mpr_ret_247e0c=0x247E0C,
+        mpr_ret_103eb8=0x103EB8,
+        mpr_ret_2505d4=0x2505D4,
+        mpr_ret_19db5c=0x19DB5C,
+        mpr_ret_d42c0=0xD42C0,
+        mpr_ret_d4374=0xD4374,
+        mpr_ret_d6894=0xD6894,
+        mpr_ret_d6a4c=0xD6A4C,
+        mpr_ret_2264ac=0x2264AC,
     )
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1229,17 +1261,35 @@ def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
     )
     image[slot_off:slot_off + len(gyro_blob)] = gyro_blob
     gyro_hook_specs = (
-        ('lmb_fps_gate',   0x109CD0, '1ff00071', 'mpr_hook_lmb_fps_gate'),
-        ('lmb_sync_vfc',   0x1093E0, '63c20191', 'mpr_hook_lmb_sync_vfc'),
-        ('fetch_lmb_100p', 0x109404, '5f1c0071', 'mpr_hook_fetch_lmb_100p'),
-        ('lmb_pop_100p',   0x10A924, '40d30191', 'mpr_hook_lmb_pop_100p'),
+        ('lmb_fps_gate',   0x109CD0, '1ff00071', 'mpr_hook_lmb_fps_gate',   False),
+        ('lmb_sync_vfc',   0x1093E0, '63c20191', 'mpr_hook_lmb_sync_vfc',   False),
+        ('fetch_lmb_100p', 0x109404, '5f1c0071', 'mpr_hook_fetch_lmb_100p', False),
+        ('lmb_pop_100p',   0x10A924, '40d30191', 'mpr_hook_lmb_pop_100p',   False),
+        ('enc_open_ntsc1', 0x0D2C38, '7f3e0239', 'mpr_hook_enc_open_ntsc',  True),
+        ('enc_open_ntsc2', 0x0D2F0C, '7f3e0239', 'mpr_hook_enc_open_ntsc',  True),
+        ('mp4_mvhd_ts',    0x225F20, 'c2149e52', 'mpr_hook_mp4_mvhd_ts',    False),
+        ('mp4_mdhd_ts',    0x225FF4, '3f804c71', 'mpr_hook_mp4_mdhd_ts',    False),
+        ('mp4_stts_delta', 0x22637C, '3f804c71', 'mpr_hook_mp4_stts_delta', False),
+        ('fr_num_den',     0x2C9378, '1f2c0071', 'mpr_hook_fr_num_den',     False),
+        ('fr_num',         0x2C9428, '1f2c0071', 'mpr_hook_fr_num',         False),
+        ('chunk_align_48', 0x11AB84, '5fc80071', 'mpr_hook_chunk_align_48', False),
+        ('chunk_align_96', 0x11ABAC, '5f900171', 'mpr_hook_chunk_align_96', False),
+        ('nrt_timescale',  0x247E08, 'ea03012a', 'mpr_hook_nrt_timescale',  False),
+        ('mp_conv_fr',     0x103EB4, 'fd7bbca9', 'mpr_hook_mp_conv_fr',     False),
+        ('nrt_avc_fps',    0x2505D0, '60864629', 'mpr_hook_nrt_avc_fps',    False),
+        ('rtmd_fps',       0x19DB58, '809e41b9', 'mpr_hook_rtmd_fps',       False),
+        ('sidb_fr_main',   0x0D42BC, '80da41b9', 'mpr_hook_sidb_fr_main',   False),
+        ('sidb_fr_proxy',  0x0D4370, '800a42b9', 'mpr_hook_sidb_fr_proxy',  False),
+        ('mpf_fr_main',    0x0D6890, 'c0da41b9', 'mpr_hook_mpf_fr_main',    False),
+        ('mpf_fr_proxy',   0x0D6A48, 'c00a42b9', 'mpr_hook_mpf_fr_proxy',   False),
+        ('vprf_ntsc',      0x2264A8, '3f804c71', 'mpr_hook_vprf_ntsc',      False),
     )
     gyro_hooks = {}
-    for hname, hva, old_hex, sym_name in gyro_hook_specs:
+    for hname, hva, old_hex, sym_name, is_bl in gyro_hook_specs:
         hoff = va2off(hva)
         assert image[hoff:hoff + 4] == bytes.fromhex(old_hex), (hname, hex(hva), image[hoff:hoff + 4].hex())
         dst_va = gyro_syms[sym_name]
-        struct.pack_into('<I', image, hoff, encode_b(hva, dst_va))
+        struct.pack_into('<I', image, hoff, (encode_bl if is_bl else encode_b)(hva, dst_va))
         gyro_hooks[hname] = {'va': hex(hva), 'target_va': hex(dst_va), 'symbol': sym_name}
 
     # Extend PT_LOAD[0].p_filesz/p_memsz 0x2E9E44 -> 0x2EA448 (covers 0x2E9E50..0x2EA447 caves; PT_LOAD[1] starts at vaddr 0x2FA448)
@@ -1249,13 +1299,13 @@ def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
     assert struct.unpack_from('<QQ', image, ph0_off + 32) == (0x2E9E44, 0x2E9E44)
     struct.pack_into('<QQ', image, ph0_off + 32, 0x2EA448, 0x2EA448)
 
-    # Extend PT_LOAD[1].p_memsz from 0x1649A8 -> 0x164A40 (covers 0x45EE80..0x45EE88, 0 extra pages)
+    # Extend PT_LOAD[1].p_memsz from 0x1649A8 -> 0x164A48 (covers 0x45EE80..0x45EE8F: og_flag, pb_wh, ntsc_fps_flag; 0 extra pages)
     load1_idx = next(i for i, s in enumerate(elf.iter_segments())
                      if s['p_type'] == 'PT_LOAD' and s['p_vaddr'] == 0x2FA448)
     ph1_off = elf.header['e_phoff'] + load1_idx * elf.header['e_phentsize']
     assert ph1_off + 40 == 0xA0
     assert struct.unpack_from('<Q', image, 0xA0)[0] == 0x1649A8
-    struct.pack_into('<Q', image, 0xA0, 0x164A40)
+    struct.pack_into('<Q', image, 0xA0, 0x164A48)
 
     out = bytes(image)
     return out, {
@@ -1265,9 +1315,10 @@ def patch_libmpr_35k(raw: bytes) -> tuple[bytes, dict]:
         'ph0_p_filesz_before': '0x2e9e44',
         'ph0_p_filesz_after': '0x2ea448',
         'ph1_p_memsz_before': '0x1649a8',
-        'ph1_p_memsz_after': '0x164a40',
+        'ph1_p_memsz_after': '0x164a48',
         'og_flag_va': '0x45ee80',
         'pb_wh_va': '0x45ee84',
+        'ntsc_fps_flag_va': '0x45ee88',
         'plan': LIBMPR_OG_PLAN.name,
         'plan_sha256': sha(LIBMPR_OG_PLAN.read_bytes()),
         'patches_applied': len(plan['patches']),

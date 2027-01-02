@@ -102,6 +102,9 @@ static int cp_ram_write_byte_rmw(cp_bounce_t *b, uint32_t addr, uint8_t val) {
 }
 
 static int resolve_mode_geom(uint32_t mode_key, uint32_t *w, uint32_t *h, uint32_t *aw, uint32_t *ah) {
+    /* RDC buffer (w, h) match CP Port-7 (+0x110) DMA stride/lines verified from
+     * cp_LoadLayer1RawGeometry (0x6CFF0C) + cp_SplitEE_ConfigureSecondGroup (0x6CD684);
+     * active (aw, ah) match the effective sensor crop inside the padded RDC canvas. */
     switch (mode_key) {
         case 0x0B20U:
         case 0x0BC0U:
@@ -109,22 +112,22 @@ static int resolve_mode_geom(uint32_t mode_key, uint32_t *w, uint32_t *h, uint32
             *w = 2368U; *h = 1322U; *aw = 2334U; *ah = 1314U;
             return 1;
         case 0x5220U:
-            *w = 3200U; *h = 1792U; *aw = 3200U; *ah = 1792U;
+            *w = 3264U; *h = 1824U; *aw = 3200U; *ah = 1792U;
             return 1;
         case 0x5002U:
-            *w = 3520U; *h = 2336U; *aw = 3504U; *ah = 2336U;
+            *w = 3520U; *h = 2344U; *aw = 3504U; *ah = 2336U;
             return 1;
         case 0x0821U:
-            *w = 4672U; *h = 2628U; *aw = 4672U; *ah = 2628U;
+            *w = 4736U; *h = 2644U; *aw = 4672U; *ah = 2628U;
             return 1;
         case 0x0823U:
-            *w = 4672U; *h = 3114U; *aw = 4672U; *ah = 3114U;
+            *w = 4736U; *h = 3130U; *aw = 4672U; *ah = 3114U;
             return 1;
         case 0x0822U:
-            *w = 5024U; *h = 3350U; *aw = 5024U; *ah = 3350U;
+            *w = 5056U; *h = 3366U; *aw = 5024U; *ah = 3350U;
             return 1;
         case 0x0882U:
-            *w = 5760U; *h = 3240U; *aw = 5760U; *ah = 3240U;
+            *w = 5824U; *h = 3256U; *aw = 5760U; *ah = 3240U;
             return 1;
         case 0x0820U:
         case 0x0880U:

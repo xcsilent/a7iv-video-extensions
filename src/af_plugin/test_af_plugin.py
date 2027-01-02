@@ -77,6 +77,7 @@ HARNESS_C = r"""
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -266,6 +267,28 @@ static uint32_t g_mock_fn0001_calls = 0u, g_mock_fn0104_calls = 0u, g_mock_fn727
 static uint32_t g_mock_scr212_orig_calls = 0u, g_mock_prmid1713_orig_calls = 0u;
 static int      g_mock_grm_fail_once = 0;
 static uint32_t g_mock_sleep_block_ms = 0u;
+static int      g_inject_af_on_sleep = 0;
+static int      g_inject_af_on_mount = 0;
+static uint32_t g_inject_af_release_ms = 0u;
+
+static void *af_release_thread_fn(void *arg) {
+    uint32_t ms = (uint32_t)(uintptr_t)arg;
+    if (ms > 0u) usleep(ms * 1000u);
+    __atomic_store_n(&g_mock_touch_busy, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mock_page_restr, 0u, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void trigger_temp_af_press(uint32_t hold_ms) {
+    __atomic_store_n(&g_mock_touch_busy, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mock_page_restr, 1u, __ATOMIC_RELEASE);
+    if (hold_ms > 0u) {
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, af_release_thread_fn, (void *)(uintptr_t)hold_ms) == 0) {
+            pthread_detach(tid);
+        }
+    }
+}
 
 /* Ordered timeline log */
 static char     g_events[96][64];
@@ -469,7 +492,7 @@ static void *mock_prop_set(void *h, const uint32_t *v) {
     return h;
 }
 static void mock_prop_commit(void *h)   { (void)h; }
-static uint32_t mock_page_restr(void)   { return g_mock_page_restr; }
+static uint32_t mock_page_restr(void)   { return __atomic_load_n(&g_mock_page_restr, __ATOMIC_ACQUIRE); }
 static uint32_t mock_human_restr(void)  { return g_mock_human_restr; }
 static uint32_t mock_animal_restr(void) { return g_mock_animal_restr; }
 static uint32_t mock_bird_restr(void)   { return g_mock_bird_restr; }
@@ -559,6 +582,9 @@ static int mock_mount_bind(const char *src, const char *dst) {
     char ev[64];
     snprintf(ev, sizeof(ev), "Mount:%s", a7iv_afm_target_filename((uint32_t)tid));
     log_event(ev);
+    if (__atomic_exchange_n(&g_inject_af_on_mount, 0, __ATOMIC_ACQ_REL) != 0) {
+        trigger_temp_af_press(g_inject_af_release_ms);
+    }
     return 0;
 }
 
@@ -581,6 +607,9 @@ static void mock_usleep(uint32_t usec) {
     char ev[32];
     snprintf(ev, sizeof(ev), "Sleep:%u", usec);
     log_event(ev);
+    if (__atomic_exchange_n(&g_inject_af_on_sleep, 0, __ATOMIC_ACQ_REL) != 0) {
+        trigger_temp_af_press(g_inject_af_release_ms);
+    }
     if (g_mock_sleep_block_ms > 0u) {
         usleep(g_mock_sleep_block_ms * 1000u);
     }
@@ -1450,6 +1479,150 @@ int main(int argc, char **argv) {
         wait_idle();
     }
     assert(subj_get() == A7IV_AF_SUBJ_VAL_HUMAN);
+
+    /* 20. S1/AF-ON immediate-focus race regression (OSD switch -> immediate AF press):
+     *     Must wait for AF release and complete target reload instead of getting stuck on Human(0)
+     *     or leaving split-brain state! */
+    shutdown_fn_p();
+    /* Restore the 3 standard fixture models (0=a_car_aed2, 1=b_car_bed, 2=c_plane) */
+    {
+        DIR *cdp = opendir(store_dir);
+        assert(cdp != NULL);
+        struct dirent *cde;
+        while ((cde = readdir(cdp)) != NULL) {
+            if (cde->d_name[0] == '.') continue;
+            char rp[384];
+            snprintf(rp, sizeof(rp), "%s/%s", store_dir, cde->d_name);
+            unlink(rp);
+        }
+        closedir(cdp);
+        const char *fnames[3] = { "a_car_aed2.afm", "b_car_bed.afm", "c_plane.afm" };
+        uint8_t *cpbuf = (uint8_t *)malloc(A7IV_AFM_MAX_FILE_SIZE);
+        assert(cpbuf != NULL);
+        for (int i = 0; i < 3; ++i) {
+            char sp[320], dp[320];
+            snprintf(sp, sizeof(sp), "%s/PRIVATE/SONY/PRO/AF/%s", slot1_dir, fnames[i]);
+            snprintf(dp, sizeof(dp), "%s/%s", store_dir, fnames[i]);
+            int f1 = open(sp, O_RDONLY);
+            assert(f1 >= 0);
+            ssize_t r = read(f1, cpbuf, A7IV_AFM_MAX_FILE_SIZE);
+            close(f1);
+            assert(r > (ssize_t)A7IV_AFM_HEADER_SIZE);
+            int f2 = open(dp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            assert(f2 >= 0 && write(f2, cpbuf, (size_t)r) == r);
+            close(f2);
+        }
+        free(cpbuf);
+    }
+    memset(g_mount_active, 0, sizeof(g_mount_active));
+    *(uint32_t *)(g_base + A7IV_AF_SYSTEM_MODE_VA) = 2u;
+    *(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) = A7IV_AF_SUBJ_VAL_HUMAN;
+    *(uint32_t *)(g_base + A7IV_AF_SW_HUMAN_VA)    = 0u;
+    *(uint32_t *)(g_base + A7IV_AF_SW_ANIMAL_VA)   = 0u;
+    *(uint32_t *)(g_base + A7IV_AF_SW_BIRD_VA)     = 0u;
+    g_mock_touch_busy = 0u;
+    g_mock_page_restr = 0u;
+    *(uint64_t *)(g_base + A7IV_AF_SET_STR_ID_GOT_VA) = (uint64_t)(uintptr_t)mock_poison_plt0;
+    init_stock_rb_maps();
+    a7iv_raw_plugin_bridge_t bridge5;
+    memset(&bridge5, 0, sizeof(bridge5));
+    bridge5.ui_updater = &fake_upd;
+    test_cfg(store_dir, tmp_dir, "/usr/sabin", status_p, "", "",
+             A7IV_AF_CERT_MIN_FREE_BYTES, mock_mount_bind, mock_umount, mock_usleep);
+    assert(plugin_init((uintptr_t)g_base, &bridge5) == 0);
+    typedef void (*set_wait_fn)(uint32_t, uint32_t, uint32_t);
+    set_wait_fn set_wait_limits = (set_wait_fn)dlsym(h, "af_test_set_wait_limits");
+    touch_1373_fn touch5 = (touch_1373_fn)(uintptr_t)(*(uint64_t *)(g_base + A7IV_AF_TOUCH_1373_SLOT_VA));
+
+    /* 20a: Active = Custom 0 (a_car_aed2, AED2 hw=1). Tap OSD -> Custom 1 (b_car_bed, BED hw=2),
+     *      and user immediately presses AF during the 220 ms CP-unload sleep window, then releases after 60 ms.
+     *      MUST finish switching to Bird(2)/Custom 1 instead of staying stranded on Human(0)! */
+    subj_confirm(A7IV_AF_ITEM_MERGED_BASE + 0u);
+    wait_idle();
+    assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_ANIMAL);
+    assert(subj_get() == A7IV_AF_CUSTOM_VAL_BASE + 0u);
+
+    g_event_count = 0u;
+    g_inject_af_release_ms = 60u;
+    __atomic_store_n(&g_inject_af_on_sleep, 1, __ATOMIC_RELEASE);
+    assert(touch5(fake_ctrl) == 1u); /* Cycles Custom 0 -> Custom 1 (b_car_bed) */
+    wait_idle();
+    assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_BIRD);
+    assert(subj_get() == A7IV_AF_CUSTOM_VAL_BASE + 1u);
+    assert(g_mount_active[A7IV_AFM_TARGET_BED_DIC1] == 1);
+    assert(strcmp(g_events[g_event_count - 1u], "SetSubj:2") == 0);
+
+    /* 20b: Active = Human(0). Tap confirm -> Custom 2 (c_plane, BED hw=2),
+     *      user presses AF right as bind-mount completes, releases after 60 ms.
+     *      MUST finish switching to Airplane instead of staying on Human(0)! */
+    subj_confirm(A7IV_AF_STOCK_ITEM_HUMAN);
+    wait_idle();
+    assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_HUMAN);
+    g_event_count = 0u;
+    g_inject_af_release_ms = 60u;
+    __atomic_store_n(&g_inject_af_on_mount, 1, __ATOMIC_RELEASE);
+    subj_confirm(A7IV_AF_ITEM_MERGED_BASE + 2u); /* c_plane (BED, PREFER_STOCK_ICON Airplane) */
+    wait_idle();
+    assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_BIRD);
+    assert(subj_get() == A7IV_AF_CUSTOM_VAL_BASE + 2u);
+    memset(icon_arg, 0, sizeof(icon_arg));
+    icon_arg[0] = 0u; icon_arg[10] = 1u; icon_arg[18] = A7IV_AF_SUBJ_VAL_BIRD;
+    bridge5.on_af_osd_icon(NULL, icon_out, NULL, icon_arg, mock_osd_icon_orig);
+    assert(*(uint32_t *)(icon_out + 60) == A7IV_AF_OSD_LCD_ON_PLANE);
+
+    /* 20c: Active = Custom 2 (BED hw=2). Restore to Stock Bird(2), user presses AF during 220 ms unload sleep,
+     *      releases after 60 ms -> MUST land on Stock Bird(2), NOT stranded on Human(0)! */
+    g_event_count = 0u;
+    g_inject_af_release_ms = 60u;
+    __atomic_store_n(&g_inject_af_on_sleep, 1, __ATOMIC_RELEASE);
+    subj_confirm(A7IV_AF_STOCK_ITEM_BIRD);
+    wait_idle();
+    assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_BIRD);
+    assert(subj_get() == A7IV_AF_SUBJ_VAL_BIRD);
+    assert(g_mount_active[A7IV_AFM_TARGET_BED_DIC1] == 0);
+    assert(strcmp(g_events[g_event_count - 1u], "SetSubj:2") == 0);
+
+    /* 20d: Timeout / permanent HAITA block in shooting mode must NOT leave split-brain state!
+     *      When AF/HAITA remains held past timeout, mounts & active state must cleanly roll back to Stock. */
+    if (set_wait_limits) {
+        set_wait_limits(5000u, 60u, 60u);
+        subj_confirm(A7IV_AF_STOCK_ITEM_HUMAN);
+        wait_idle();
+        __atomic_store_n(&g_mock_touch_busy, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_mock_page_restr, 1u, __ATOMIC_RELEASE);
+        subj_confirm(A7IV_AF_ITEM_MERGED_BASE + 0u); /* Try to activate Car AED2 while AF stays held */
+        wait_idle();
+        __atomic_store_n(&g_mock_touch_busy, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_mock_page_restr, 0u, __ATOMIC_RELEASE);
+        /* Hardware stayed Human(0), so plugin must NOT keep stale mounts or active_custom=1! */
+        assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_HUMAN);
+        assert(subj_get() == A7IV_AF_SUBJ_VAL_HUMAN);
+        assert(g_mount_active[A7IV_AFM_TARGET_AED2_DIC1] == 0);
+        /* Verify stock stage is NOT blocked by stale g_active_custom_atomic */
+        uint32_t st_before = g_stock_stage_calls;
+        subj_stage(A7IV_AF_SUBJ_VAL_ANIMAL);
+        assert(g_stock_stage_calls == st_before + 1u);
+
+        /* 20e: Phase-1 unload blocked past timeout keeps previously mounted Custom 0 intact! */
+        *(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) = A7IV_AF_SUBJ_VAL_HUMAN;
+        subj_confirm(A7IV_AF_ITEM_MERGED_BASE + 0u);
+        wait_idle();
+        assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_ANIMAL);
+        assert(subj_get() == A7IV_AF_CUSTOM_VAL_BASE + 0u);
+        assert(g_mount_active[A7IV_AFM_TARGET_AED2_DIC1] == 1);
+        __atomic_store_n(&g_mock_touch_busy, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_mock_page_restr, 1u, __ATOMIC_RELEASE);
+        subj_confirm(A7IV_AF_ITEM_MERGED_BASE + 2u); /* Try switch AED2 -> Plane while AF stays held */
+        wait_idle();
+        __atomic_store_n(&g_mock_touch_busy, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_mock_page_restr, 0u, __ATOMIC_RELEASE);
+        assert(*(uint32_t *)(g_base + A7IV_AF_SUBJ_GLOBAL_VA) == A7IV_AF_SUBJ_VAL_ANIMAL);
+        assert(subj_get() == A7IV_AF_CUSTOM_VAL_BASE + 0u);
+        assert(g_mount_active[A7IV_AFM_TARGET_AED2_DIC1] == 1);
+        assert(g_mount_active[A7IV_AFM_TARGET_BED_DIC1] == 0);
+
+        set_wait_limits(25000u, 15000u, 4000u);
+    }
 
     shutdown_fn_p();
     printf("AF_PLUGIN_QEMU_ALL_PASS\n");

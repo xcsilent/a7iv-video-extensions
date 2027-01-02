@@ -23,7 +23,8 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR
 from unicorn.arm64_const import (
     UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4,
-    UC_ARM64_REG_X5, UC_ARM64_REG_X6, UC_ARM64_REG_X7, UC_ARM64_REG_X8, UC_ARM64_REG_X19,
+    UC_ARM64_REG_X5, UC_ARM64_REG_X6, UC_ARM64_REG_X7, UC_ARM64_REG_X8, UC_ARM64_REG_X16,
+    UC_ARM64_REG_X19,
     UC_ARM64_REG_X20, UC_ARM64_REG_X21, UC_ARM64_REG_X22, UC_ARM64_REG_X26, UC_ARM64_REG_X27,
     UC_ARM64_REG_X29, UC_ARM64_REG_SP, UC_ARM64_REG_X30, UC_ARM64_REG_PC,
     UC_ARM64_REG_W0, UC_ARM64_REG_W1, UC_ARM64_REG_W2, UC_ARM64_REG_W3, UC_ARM64_REG_W5,
@@ -47,7 +48,7 @@ def verify_libmpr_35k(mpr_path: Path, meta_mpr: dict) -> list[str]:
     loads = [s for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
     assert len(loads) == 2
     assert loads[0]['p_filesz'] == 0x2EA448 and loads[0]['p_memsz'] == 0x2EA448
-    assert loads[1]['p_vaddr'] == 0x2FA448 and loads[1]['p_memsz'] == 0x164A40
+    assert loads[1]['p_vaddr'] == 0x2FA448 and loads[1]['p_memsz'] == 0x164A48
 
     plan = json.loads(LIBMPR_PLAN.read_text('utf-8'))
     for p in plan['patches']:
@@ -524,10 +525,168 @@ def verify_libmpr_35k(mpr_path: Path, meta_mpr: dict) -> list[str]:
         for h in hk:
             mu.hook_del(h)
 
+    # 6) Stage 1 NTSC 47.952p (flag==1) & Stage 2 95.904p (flag==2) hooks (isolated at +0x45EE88):
+    # 6a) Static NRT 47.952p typo fix (0x2DC3EC: 48 -> 48000)
+    assert struct.unpack('<I', mu.mem_read(0x2DC3EC, 4))[0] == 48000
+    # 6b) SetEncOpenParam (0xD2C38) & SetEncOpenParam2 (0xD2F0C): write flag into [X19, #0x8F], preserve X0
+    ENC_OPEN_BUF = 0x01004000
+    for site in (0xD2C38, 0xD2F0C):
+        for flag in (0, 1, 2):
+            mu.mem_write(0x45EE88, struct.pack('<I', flag))
+            mu.mem_write(ENC_OPEN_BUF + 0x8F, b'\xFF')
+            run_mpr(site, site + 4, {UC_ARM64_REG_X19: ENC_OPEN_BUF, UC_ARM64_REG_W0: 5})
+            assert mu.mem_read(ENC_OPEN_BUF + 0x8F, 1)[0] == flag
+            assert mu.reg_read(UC_ARM64_REG_W0) == 5
+    # 6c) libXavcMp4 3 leaves (mvhd 0x225F20, mdhd 0x225FF4, stts 0x22637C)
+    for flag, fp16, exp_mvhd, exp_mdhd, exp_stts in (
+        (0, 3276800, 50000, 50000, 1000),  # PAL 50p untouched
+        (0, 6553600, 100000, 100000, 1000),  # PAL 100p untouched
+        (1, 3276800, 48000, 48000, 1001),  # NTSC 47.952p
+        (2, 6553600, 96000, 96000, 1001),  # NTSC 95.904p
+        (1, 3928230, 60000, 60000, 1001),  # stock 59.94p untouched
+    ):
+        mu.mem_write(0x45EE88, struct.pack('<I', flag))
+        assert run_mpr(0x225F20, STOP, {UC_ARM64_REG_W1: fp16}) == exp_mvhd
+        assert run_mpr(0x225FF4, STOP, {UC_ARM64_REG_W1: fp16}) == exp_mdhd
+        assert run_mpr(0x22637C, STOP, {UC_ARM64_REG_W1: fp16}) == exp_stts
+    # 6d) ConvertFrameRateToNumerAndDenom (0x2C9378) & ConvertFrameRateToNumer (0x2C9428)
+    NUM_P, DEN_P = 0x01004200, 0x01004204
+    for flag, fr, exp_nd, exp_n in (
+        (0, 5, (50, 1), 50), (0, 8, (100, 1), 100),
+        (1, 4, (48000, 1001), 48), (1, 5, (48000, 1001), 48), (1, 8, (100, 1), 100),
+        (2, 8, (96000, 1001), 96), (2, 5, (50, 1), 50),
+    ):
+        mu.mem_write(0x45EE88, struct.pack('<I', flag))
+        run_mpr(0x2C9378, STOP, {UC_ARM64_REG_W0: fr, UC_ARM64_REG_X1: NUM_P, UC_ARM64_REG_X2: DEN_P})
+        assert struct.unpack('<II', mu.mem_read(NUM_P, 8)) == exp_nd, (flag, fr)
+        assert run_mpr(0x2C9428, STOP, {UC_ARM64_REG_W0: fr}) == exp_n, (flag, fr)
+    # 6e) xavcs_CalcChunkAlignFrameCount branch hooks (0x11AB84 -> 48, 0x11ABAC -> 96)
+    mu.reg_write(UC_ARM64_REG_W2, 48)
+    mu.emu_start(0x11AB84, 0x11AB8C, count=20)
+    assert mu.reg_read(UC_ARM64_REG_PC) == 0x11AB8C
+    mu.reg_write(UC_ARM64_REG_W2, 96)
+    mu.emu_start(0x11ABAC, 0x11ABB8, count=20)
+    assert mu.reg_read(UC_ARM64_REG_PC) == 0x11ABB8 and mu.reg_read(UC_ARM64_REG_W0) == 48
+    # 6f) nrt_LookupTimescaleInfo (0x247E08) dynamic (48000,1001) & (96000,1001)
+    NRT_IN, NRT_OUT = 0x01004300, 0x01004320
+    mu.mem_write(NRT_IN, struct.pack('<II', 48000, 1001))
+    mu.mem_write(NRT_OUT, bytes(16))
+    assert run_mpr(0x247E08, STOP, {UC_ARM64_REG_X0: NRT_IN, UC_ARM64_REG_W1: 0, UC_ARM64_REG_X2: NRT_OUT}) == 1
+    assert bytes(mu.mem_read(NRT_OUT, 12)) == struct.pack('<IBBBxI', 0, 1, 1, 0, 0)
+    mu.mem_write(NRT_IN, struct.pack('<II', 96000, 1001))
+    mu.mem_write(NRT_OUT, bytes(16))
+    assert run_mpr(0x247E08, STOP, {UC_ARM64_REG_X0: NRT_IN, UC_ARM64_REG_W1: 0, UC_ARM64_REG_X2: NRT_OUT}) == 1
+    assert bytes(mu.mem_read(NRT_OUT, 12)) == struct.pack('<IBBBxI', 0, 0, 0, 1, 4)
+    # 6g) Playback: XavcsMovieReader::ConvertLibSizeAndFrameRate (0x10CCEC) accepts 47.952p & 95.904p
+    assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 3840, UC_ARM64_REG_W2: 2160, UC_ARM64_REG_W3: 3142584, UC_ARM64_REG_X4: 0}) == 29
+    assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 1920, UC_ARM64_REG_W2: 1080, UC_ARM64_REG_W3: 3142584, UC_ARM64_REG_X4: 0}) == 19
+    assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 3200, UC_ARM64_REG_W2: 1792, UC_ARM64_REG_W3: 6285168, UC_ARM64_REG_X4: 0}) == 57
+    # Cover exact Q16.16 (0x2FF3B9, 0x5FE772/0x5FE773), decimal (0x2FF3B6, 0x5FE76C), window edges & out-of-window rejects
+    for fp_48 in (0x2FF3B5, 0x2FF3B6, 0x2FF3B9, 0x2FF3BB):
+        assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 3840, UC_ARM64_REG_W2: 2160, UC_ARM64_REG_W3: fp_48, UC_ARM64_REG_X4: 0}) == 29, hex(fp_48)
+        assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 1920, UC_ARM64_REG_W2: 1080, UC_ARM64_REG_W3: fp_48, UC_ARM64_REG_X4: 0}) == 19, hex(fp_48)
+    for fp_96 in (0x5FE76B, 0x5FE76C, 0x5FE772, 0x5FE773, 0x5FE774):
+        assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 3200, UC_ARM64_REG_W2: 1792, UC_ARM64_REG_W3: fp_96, UC_ARM64_REG_X4: 0}) == 57, hex(fp_96)
+    for fp_bad in (0x2FF3B4, 0x2FF3BC, 0x5FE76A, 0x5FE775):
+        assert run_mpr(0x10CCEC, STOP, {UC_ARM64_REG_W1: 3840, UC_ARM64_REG_W2: 2160, UC_ARM64_REG_W3: fp_bad, UC_ARM64_REG_X4: 0}) == 0, hex(fp_bad)
+    # 6h) NRT AVC codec-name lookup hook (0x2505D0 in sub_2504FC): (48000,1001)->(50000,1000) & (96000,1001)->(100000,1000)
+    AVC_OBJ = 0x01004400
+    for (n_in, d_in), (n_exp, d_exp) in (
+        ((48000, 1001), (50000, 1000)),
+        ((96000, 1001), (100000, 1000)),
+        ((24000, 1001), (24000, 1001)),
+        ((50000, 1000), (50000, 1000)),
+        ((60000, 1001), (60000, 1001)),
+    ):
+        mu.mem_write(AVC_OBJ + 0x34, struct.pack('<II', n_in, d_in))
+        run_mpr(0x2505D0, 0x2505D4, {UC_ARM64_REG_X19: AVC_OBJ})
+        assert mu.reg_read(UC_ARM64_REG_PC) == 0x2505D4
+        assert (mu.reg_read(UC_ARM64_REG_W0), mu.reg_read(UC_ARM64_REG_W1)) == (n_exp, d_exp), (n_in, d_in)
+    # 6i) RTMD 0x8106 CaptureFrameRate hook (0x19DB58 in ExecuteSerialize_Camera):
+    #     flag=1 -> (48000,1001) on 60000/1001, 24000/1001, 50000/1000;
+    #     flag=2 -> (96000,1001) on 60000/1001, 120000/1001, 24000/1001, 100000/1000;
+    #     unrelated rates (29.97p / 25p / S&Q) must stay untouched even if flag is non-zero.
+    META_OBJ = 0x01004500
+    RTMD_FP = 0x01004600
+    for flag, n_in, d_in, exp_pair in (
+        (1, 60000, 1001, (48000, 1001)),
+        (1, 24000, 1001, (48000, 1001)),
+        (1, 50000, 1000, (48000, 1001)),
+        (1, 30000, 1001, (30000, 1001)),
+        (1, 25000, 1000, (25, 1)),
+        (2, 60000, 1001, (96000, 1001)),
+        (2, 120000, 1001, (96000, 1001)),
+        (2, 24000, 1001, (96000, 1001)),
+        (2, 100000, 1000, (96000, 1001)),
+        (2, 30000, 1001, (30000, 1001)),
+        (2, 50000, 1000, (50, 1)),
+        (0, 60000, 1001, (60000, 1001)),
+        (0, 50000, 1000, (50, 1)),
+    ):
+        mu.mem_write(0x45EE88, struct.pack('<I', flag))
+        mu.mem_write(META_OBJ + 0x19C, struct.pack('<II', n_in, d_in))
+        mu.mem_write(RTMD_FP + 0x44, bytes(8))
+        run_mpr(0x19DB58, 0x19DB6C, {UC_ARM64_REG_X20: META_OBJ, UC_ARM64_REG_X29: RTMD_FP,
+                                     UC_ARM64_REG_W1: d_in, UC_ARM64_REG_W2: 1})
+        assert mu.reg_read(UC_ARM64_REG_PC) == 0x19DB6C
+        assert struct.unpack('<II', mu.mem_read(RTMD_FP + 0x44, 8)) == exp_pair, (flag, n_in, d_in)
+    # 6j) MoviePlayer::ConvertNumDenomToFrameRate (0x103EB4) maps 48000/1001->60000/1001 (NTSC) & 96000/1001->120000/1001
+    for (n_in, d_in), (n_exp, d_exp) in (
+        ((48000, 1001), (60000, 1001)),
+        ((96000, 1001), (120000, 1001)),
+        ((50000, 1000), (50000, 1000)),
+        ((60000, 1001), (60000, 1001)),
+    ):
+        run_mpr(0x103EB4, 0x103EB8, {UC_ARM64_REG_X0: n_in | (d_in << 32)})
+        assert mu.reg_read(UC_ARM64_REG_PC) == 0x103EB8
+        got = mu.reg_read(UC_ARM64_REG_X0)
+        assert (got & 0xFFFFFFFF, got >> 32) == (n_exp, d_exp), (n_in, d_in)
+    # 6k) sidb (EnqueueFileQueueStopCmp 0xD42BC/0xD4370) & MEDIAPRO.XML (SetMediaProfileClipInfoParam 0xD6890/0xD6A48)
+    # Remap PAL shell 5->7 (flag==1) and 8->9 (flag==2) to NTSC; preserve X16 stack-offset reg & stock rates
+    REC_INFO = 0x01004700
+    for site, base_reg, off in (
+        (0xD42BC, UC_ARM64_REG_X20, 0x1D8),
+        (0xD4370, UC_ARM64_REG_X20, 0x208),
+        (0xD6890, UC_ARM64_REG_X22, 0x1D8),
+        (0xD6A48, UC_ARM64_REG_X22, 0x208),
+    ):
+        for flag, fr_in, fr_exp in (
+            (0, 5, 5), (0, 8, 8), (0, 7, 7),
+            (1, 5, 7), (1, 0, 0), (1, 3, 3), (1, 8, 8),
+            (2, 8, 9), (2, 5, 5), (2, 7, 7),
+        ):
+            mu.mem_write(0x45EE88, struct.pack('<I', flag))
+            mu.mem_write(REC_INFO + off, struct.pack('<I', fr_in))
+            run_mpr(site, site + 4, {base_reg: REC_INFO, UC_ARM64_REG_X16: 0x159C})
+            assert mu.reg_read(UC_ARM64_REG_PC) == site + 4
+            assert mu.reg_read(UC_ARM64_REG_W0) == fr_exp, (hex(site), flag, fr_in)
+            assert mu.reg_read(UC_ARM64_REG_X16) == 0x159C, (hex(site), 'X16 clobbered')
+    # 6l) libXavcMp4 sub_226468 (0x2264A8..0x2264CC): stateless mdhd 48000/96000 -> NTSC VPRF 0x3BF0A6/0x77E14F & tvSystem=0
+    VTRK = 0x01004800
+    VOUT = 0x01004900
+    for mdhd, vprf_in, exp_vprf, exp_pal in (
+        (48000,  0x00320000, 0x003BF0A6, 0),  # NTSC 47.952p -> 59.94, NTSC
+        (96000,  0x00640000, 0x0077E14F, 0),  # NTSC 95.904p -> 119.88, NTSC
+        (50000,  0x00320000, 0x00320000, 1),  # Stock PAL 50p untouched
+        (100000, 0x00640000, 0x00640000, 1),  # Stock PAL 100p untouched
+        (60000,  0x003BF0A6, 0x003BF0A6, 0),  # Stock NTSC 59.94p untouched
+        (25000,  0x00190000, 0x00190000, 1),  # Stock PAL 25p untouched
+    ):
+        mu.mem_write(VTRK + 4, struct.pack('<I', mdhd))
+        mu.mem_write(VOUT, bytes(0x20))
+        run_mpr(0x2264A8, 0x2264CC, {UC_ARM64_REG_X20: VTRK, UC_ARM64_REG_X4: VOUT,
+                                     UC_ARM64_REG_X19: VOUT, UC_ARM64_REG_W1: vprf_in})
+        assert mu.reg_read(UC_ARM64_REG_PC) == 0x2264CC
+        got_pal, got_vprf = struct.unpack('<II', mu.mem_read(VOUT + 8, 8))
+        assert (got_vprf, got_pal) == (exp_vprf, exp_pal), (mdhd, hex(vprf_in), hex(got_vprf), got_pal)
+        assert mu.reg_read(UC_ARM64_REG_W1) == exp_vprf
+    mu.mem_write(0x45EE88, struct.pack('<I', 0))
+
     return [
         'libmpr_35k_elf_memsz_and_proxy_patches_verified',
         'libmpr_35k_rec_proxy_pb_and_nrt_xml_unicorn_verified',
         'libmpr_gyro_100p_4hooks_halfslot_klv_continuity_verified',
+        'libmpr_ntsc_47952p_95904p_muxer_nrt_audio_pb_verified',
     ]
 
 
@@ -543,6 +702,7 @@ def verify_av_cam_35k_unicorn(av_plan: dict) -> list[str]:
     mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     mu.mem_map(0, 0x400000)
     mu.mem_write(0, bytes(av_raw[:0x400000]))
+    mu.mem_map(0xB8A000, 0x1000)  # AV-CAM RW .data page hosting av_ntsc_flag (0xB8A7D8)
     mu.mem_map(0x01000000, 0x40000)
 
     def run_av(start, stop, regs=None):
@@ -821,6 +981,7 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     mpr_rec_calls = []
     pcie_gens = []
     resync_calls = []
+    notify_prop_calls = []
     set_text_calls = []
     set_id_calls = []
     native_restr_calls = []
@@ -900,6 +1061,9 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr in (0x24EF9BC, 0x24F1014):
             resync_calls.append(addr)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+        elif addr == 0x256C714:  # ext_notify_prop
+            notify_prop_calls.append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr == 0x313A1B8:
             dmm_opens.append(addr)
@@ -1456,14 +1620,28 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     assert sent_bb == [] and struct.unpack('<I', mu.mem_read(A2, 4))[0] == 0
     cases.append('playback_lut_infrabb_and_dmm_alloc_verified')
 
-    # Verify 89 option-row gates (33 Custom LUT + 56 Cine EI) + User1 index 3
-    assert len(lut['menu_opt_col19']) == 89
+    # Verify 96 option-row gates (33 Custom LUT + 56 Cine EI + 7 E-Shutter 1/10000..1/25600) + User1 index 3
+    assert len(lut['menu_opt_col19']) == 96
     assert len(lut['menu_col19']) == 14
     assert len(lut['haita_relocs']) == 19
     # Verify LogShooting_opt enables (0=Off, 2=FlexISO, 3=Cine EI Quick, 4=Cine EI) and leaves row[1]=On disabled
     assert [struct.unpack_from('<H', raw, 0x404B470 + i * 0x80 + 0x6A)[0] for i in range(5)] == [1, 0, 1, 1, 1]
     # Verify BaseISO_opt enables (0=ISO 800, 2=ISO 3200, 4='-') and leaves row[1]=2500, row[3]=12800 disabled
     assert [struct.unpack_from('<H', raw, 0x3FCFC70 + i * 0x80 + 0x6A)[0] for i in range(5)] == [1, 0, 1, 0, 1]
+    # Verify ShutterSpeed_opt enables col19 on 5505=1/10000..5511=1/25600 while keeping 5512=1/32000 disabled
+    assert [struct.unpack_from('<H', raw, 0x404F6F0 + i * 0x80 + 0x6A)[0] for i in range(9)] == [1, 1, 1, 1, 1, 1, 1, 1, 0]
+    # Verify stock ap_ShutterSpeed_IsValueInRange (0x2E2D034) dynamic range filter in Unicorn
+    # (keeps >1/8000 hidden for Mech/EFCS, >1/12800 hidden for 14-bit, and gates 1/3 EV vs 1/2 EV cleanly)
+    def _ss_avail(val_id, max_den, ev_third):
+        mu.mem_write(A1, struct.pack('<9I', 1, 8000, 0, 0, 1, max_den, 30, 1, 0))
+        mu.reg_write(UC_ARM64_REG_X4, 0)
+        return run64(0x2E2D034, val_id, A1, ev_third, 0) & 0xFF
+    assert [_ss_avail(v, 12800, 1) for v in range(0x44, 0x4D)] == [1, 1, 0, 1, 0, 0, 0, 0, 0]
+    assert [_ss_avail(v, 12000, 0) for v in range(0x44, 0x4D)] == [1, 0, 1, 0, 0, 0, 0, 0, 0]
+    assert [_ss_avail(v, 25600, 1) for v in range(0x44, 0x4D)] == [1, 1, 0, 1, 1, 1, 0, 1, 0]
+    assert [_ss_avail(v, 16000, 0) for v in range(0x44, 0x4D)] == [1, 0, 1, 0, 1, 0, 0, 0, 0]
+    assert [_ss_avail(v, 8000, 1)  for v in range(0x44, 0x4D)] == [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert [_ss_avail(v, 8000, 0)  for v in range(0x44, 0x4D)] == [1, 0, 0, 0, 0, 0, 0, 0, 0]
     # Verify 10 exact 4-byte 800/3200 calibration + Cine EI UI patches (zero UXC edits)
     assert struct.unpack_from('<I', raw, 0x02E883E4)[0] == 0x52819001  # extern_BASE_ISO: MOVZ W1, #3200
     assert struct.unpack_from('<I', raw, 0x03FCFD78)[0] == 0x0200A062  # BaseISO_452 row[2].res = "ISO 3200"
@@ -1662,10 +1840,10 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         assert bytes(mu.mem_read(AV_DRAM + off, len(p['new']) // 2)) == bytes.fromhex(p['new'])
     for off in av_fhd_offs:
         assert struct.unpack('<I', mu.mem_read(AV_DRAM + off, 4))[0] == 0
-    # Subsequent calls verify the new dual-core sentinel hook in a single page.
+    # Subsequent calls verify the normal-recording NTSC ENC_OPEN sentinel hook (0x171120) in a single page.
     av_syscalls.clear()
     assert run64(syms['ext_ensure_av_cam_35k']) == 1
-    assert [c for c in av_syscalls if c[0] == 'mmap'] == [('mmap', '0x40121b000', '0x1000')]
+    assert [c for c in av_syscalls if c[0] == 'mmap'] == [('mmap', '0x401171000', '0x1000')]
     cases.append('av_cam_35k_auto_patch_and_fastpath_verified')
 
     # 4. Verify Zero-8K (format=6) wire, S35, MPR guarded sync & to_fhd (comb + qual=14) hooks
@@ -1686,11 +1864,16 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     run64(0x361E568, REC, stop=0x361E56C)
     assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == 0, 'Guard failed on unpatched libmpr!'
     assert mpr_rec_calls == [(5, 35)]
-    # 4b) Patched libmpr (3.2K-100p enc_h hook + expanded PH1.p_memsz=0x164A40):
-    #     First confirm stale 6.03 (0x94085CC6) & S35-only (0x94085CC9) libmpr words at +0xD2B7C are rejected!
+    # 4b) Patched libmpr (NTSC-capable enc_h hook + expanded PH1.p_memsz=0x164A48):
+    #     Confirm stale 6.03/S35 words AND stale 6.04 p_memsz=0x164A40 are rejected!
     mu.mem_write(FAKE_MPR + 0x78, struct.pack('<II', 1, 6))       # PT_LOAD, RW
     mu.mem_write(FAKE_MPR + 0x88, struct.pack('<Q', 0x2FA448))    # p_vaddr
-    mu.mem_write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A40))    # p_memsz
+    mu.mem_write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A40))    # stale 6.04 p_memsz
+    mu.mem_write(FAKE_MPR + 0xD2B7C, struct.pack('<I', 0x94085CCF))
+    mu.mem_write(0x08F60010, bytes(8))
+    run64(0x361E568, REC, stop=0x361E56C)
+    assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == 0, 'Guard failed on stale 0x164A40 libmpr!'
+    mu.mem_write(FAKE_MPR + 0xA0, struct.pack('<Q', 0x164A48))    # Stage 1 p_memsz (covers 0x45EE88)
     for stale_word in (0x94085CC6, 0x94085CC9):
         mu.mem_write(0x08F60010, bytes(8))  # clear cached mpr_og_flag ptr
         mu.mem_write(FAKE_MPR + 0xD2B7C, struct.pack('<I', stale_word))
@@ -1700,8 +1883,9 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
     for pal_val, rate_val, fmt_val, sel, comb_in, qual_in, exp_flag in (
         (0, 0, 6, 2, 5, 35, 1), (0, 0, 6, 2, 7, 22, 1),
         (1, 1, 6, 6, 5, 35, 2), (1, 1, 6, 6, 7, 22, 2),
-        (0, 0, 6, 6, 5, 35, 0),  # S35 4K OG requires PAL -> inactive in NTSC
-        (0, 0, 6, 7, 5, 35, 0),  # 3.2K 100p requires PAL -> inactive in NTSC
+        (0, 0, 6, 6, 5, 35, 2),  # Stage 2a: S35 4K 3:2 47.952p active in NTSC (og=2, ntsc=1)
+        (0, 1, 6, 6, 5, 35, 0),  # rate mismatch in NTSC -> inactive
+        (0, 0, 6, 7, 5, 35, 0),  # 3.2K 100p PAL-only here (96p isolated to feat/ntsc-96p)
         (0, 0, 8, 2, 5, 35, 0),  # format mismatch -> inactive
         (0, 0, 8, 3, 3, 14, 0),  # XAVC S 3.5K HD 50M 4:2:2 10bit pass-through
         (0, 0, 8, 3, 1, 14, 0),  # XAVC S 3.5K HD 50M 4:2:0 8bit pass-through
@@ -2029,9 +2213,6 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
         elif addr == syms['ext_save_sidecar']:
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
-        elif addr == 0x256C714:  # ext_notify_prop
-            ff_state.setdefault('notified', []).append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
-            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
     ff_h = mu.hook_add(UC_HOOK_CODE, _ff_confirm_hook)
     try:
         mu.mem_write(0x07FEAF48, struct.pack('<I', 1))  # HS 4K 50p
@@ -2097,10 +2278,29 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, old_sel, old_sel))
             mu.mem_write(FAKE_MPR + 0x45EE80, struct.pack('<I', 1 if old_sel == 2 else 0))
             resync_calls.clear()
+            notify_prop_calls.clear()
             run64(0x1CD2F40, x0=0x0900E200, x1=target_fmt, stop=0x1CD2F44)
             assert struct.unpack('<II', mu.mem_read(0x08F60008, 8)) == (0, 0), (old_sel, old_fmt, target_fmt)
             assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == 0
             assert resync_calls == exp_resync, (old_sel, old_fmt, target_fmt, pre_s35, post_s35, rates, reject_req, resync_calls)
+            exp_notified = [1327, 1335] if old_sel >= 4 else []
+            assert notify_prop_calls == exp_notified, (old_sel, notify_prop_calls)
+        # NTSC 47.952p (sel=4..6) exit to stock 60p must notify 1327/1335 so Main1/HUD refreshes 48p -> 60p
+        for old_sel, old_fmt in ((4, 6), (5, 8), (6, 6)):
+            ff_state['reject'] = False
+            ff_state['old_sel'] = old_sel
+            ff_state['expect_pre'] = (old_fmt == 6)
+            ff_state['post_s35'] = 1
+            mu.mem_write(0x08002E68, struct.pack('<I', 7))
+            mu.mem_write(0x08003548, struct.pack('<I', 0))  # NTSC
+            mu.mem_write(0x07FEAED0, struct.pack('<I', old_fmt))
+            mu.mem_write(0x07FEAF48, struct.pack('<I', 0))  # HS 4K 60p
+            mu.mem_write(0x07FEAF98, struct.pack('<I', 0))  # S HD 60p
+            mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, old_sel, old_sel))
+            resync_calls.clear()
+            notify_prop_calls.clear()
+            run64(0x1CD2F40, x0=0x0900E200, x1=old_fmt, stop=0x1CD2F44)
+            assert notify_prop_calls == [1327, 1335], (old_sel, notify_prop_calls)
     finally:
         mu.hook_del(ff_h)
     # 4d-5) Direct-target ext_confirm in-flight guards (ready==2 & selected!=0):
@@ -2169,7 +2369,8 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         (1, 1, 5, 6, 6, 1, 1152, 768),   # S35 4K OG (PAL) + AVC Proxy  -> 1152x768
         (1, 1, 5, 6, 7, 0, 1920, 1080),  # 3.2K 100p (PAL, 16:9) + HEVC Proxy -> native 1920x1080
         (1, 1, 5, 6, 7, 1, 1280, 720),   # 3.2K 100p (PAL, 16:9) + AVC Proxy  -> native 1280x720
-        (0, 0, 5, 6, 6, 0, 1920, 1080),  # S35 4K OG (NTSC) -> inactive, stock 1920x1080
+        (0, 0, 5, 6, 6, 0, 1728, 1152),  # Stage 2a: S35 4K 3:2 48p (NTSC) + HEVC Proxy -> 1728x1152
+        (0, 0, 5, 6, 6, 1, 1152, 768),   # Stage 2a: S35 4K 3:2 48p (NTSC) + AVC Proxy  -> 1152x768
         (0, 0, 5, 6, 1, 0, 1920, 1080),  # 4K Full + HEVC Proxy -> stock 1920x1080
         (0, 0, 5, 6, 1, 1, 1280, 720),   # 4K Full + AVC Proxy  -> stock 1280x720
         (0, 0, 5, 8, 3, 0, 1920, 1080),  # 3.5K HD + HEVC Proxy -> stock 1920x1080
@@ -2197,8 +2398,9 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         (1, 1, 5, 6, 7, 0x303, 18, 21),  # 3.2K 100p PROXY    -> 21 (100p)
         (1, 1, 5, 6, 7, 0x202, 18, 18),  # 3.2K 100p HDMI     -> native 18 (50p)
         (1, 1, 5, 6, 7, 0x404, 18, 18),  # 3.2K 100p other    -> native 18
-        (0, 0, 5, 6, 7, 0x101, 20, 20),  # NTSC -> inactive, native 20
-        (1, 1, 5, 6, 6, 0x101, 18, 18),  # sel=6 -> native 18
+        (0, 0, 5, 6, 7, 0x101, 20, 20),  # NTSC sel=7 inactive (96p isolated to feat/ntsc-96p) -> native 20
+        (0, 0, 5, 6, 6, 0x101, 20, 18),  # Stage 2a: 4K 3:2 48p (NTSC) REC_MAIN -> 18 (50p shell)
+        (1, 1, 5, 6, 6, 0x101, 18, 18),  # sel=6 PAL -> native 18
         (1, 1, 0, 6, 7, 0x101, 18, 18),  # Photo -> native 18
     ):
         mu.mem_write(0x08003548, struct.pack('<I', pal_val))
@@ -2344,17 +2546,72 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             run64(0x361E568, REC, stop=0x361E56C)
             assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == 0
             assert mpr_rec_calls == [(3 if sel == 5 else 5, 14 if sel == 5 else 35)]
-        # NTSC negative guard: neither sel=4 nor sel=5 may activate in NTSC
-        mu.mem_write(0x08003548, struct.pack('<I', 0))
-        mu.mem_write(0x07FEAF48, struct.pack('<I', 0))
-        mu.mem_write(0x07FEAF98, struct.pack('<I', 0))
-        for sel, base_fmt in ((4, 6), (5, 8)):
+        # Stage 1 + 2 NTSC 47.952p: sel=4 -> 0xAD ("5.8K 48p"), sel=5 -> 0xAE ("HD 48p"),
+        # sel=6 -> 0xB0 ("4K 3:2 48p", og_flag=2). All emit req[3]=18 (50p shell), set ntsc_fps_flag=1,
+        # rewrite rec_param+0x180=5 (+proxy +0x1B0=5), force VDT rate=18, and show "48p" (0x02010001).
+        mu.mem_write(0x08003548, struct.pack('<I', 0))  # NTSC
+        mu.mem_write(0x07FEAF48, struct.pack('<I', 0))  # HS 60p shell
+        mu.mem_write(0x07FEAF98, struct.pack('<I', 0))  # XAVC S HD 60p shell
+        for sel, base_fmt, exp_tag, exp_hud, rate_item, exp_og in (
+            (4, 6, 0xAD, '5.8K 48p', 149, 0),
+            (5, 8, 0xAE, 'HD 48p', 170, 0),
+            (6, 6, 0xB0, '4K 3:2 48p', 149, 2),
+        ):
             mu.mem_write(0x07FEAED0, struct.pack('<I', base_fmt))
             mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, sel, sel))
             mu.mem_write(REQ, struct.pack('<8I', 55, 1, 1, 1, 0, 0, 0, 0))
             run64(0x359F2CC, REQ, stop=0x359F2D0)
-            assert struct.unpack('<8I', mu.mem_read(REQ, 32)) == (55, 1, 1, 1, 0, 0, 0, 0)
+            assert struct.unpack('<8I', mu.mem_read(REQ, 32)) == (55, 4, 2, 18, 1, 0, 0x4C4C4655, 0)
+            FP = 0x0900E000
+            mu.mem_write(FP, bytes(0x60))
+            mu.reg_write(UC_ARM64_REG_X19, REQ)
+            mu.reg_write(UC_ARM64_REG_X29, FP)
+            run64(0x35F8DF8, stop=0x35F8DFC)
+            assert mu.mem_read(FP + 0x4B, 1)[0] == exp_tag
+            # HUD label
+            mu.reg_write(UC_ARM64_REG_X21, 0x12345678)
+            run64(0x18B48AC, stop=0x18B48B0)
+            hud_p = mu.reg_read(UC_ARM64_REG_X3)
+            assert bytes(mu.mem_read(hud_p, 16)).split(b'\x00', 1)[0].decode('ascii') == exp_hud
+            # SetMovieRecParam: og_flag=exp_og, ntsc_fps_flag=1, +0x180=5, proxy +0x1B0=5
+            mu.mem_write(REC, bytes(0x1C0))
+            mu.mem_write(REC + 0x178, struct.pack('<III', 3 if sel == 5 else 5, 14 if sel == 5 else 35, 7))
+            mu.mem_write(REC + 0x1A6, b'\x01')
+            mu.mem_write(REC + 0x1B0, struct.pack('<I', 7))
+            run64(0x361E568, REC, stop=0x361E56C)
+            assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE80, 4))[0] == exp_og
+            assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE88, 4))[0] == 1
+            assert struct.unpack('<I', mu.mem_read(REC + 0x180, 4))[0] == 5
+            assert struct.unpack('<I', mu.mem_read(REC + 0x1B0, 4))[0] == 5
+            # VDT rate hook (0x35BD1F8): 0x101 & 0x303 -> 18 (50p shell)
+            for pin in (0x101, 0x303):
+                mu.mem_write(FP + 0x58, struct.pack('<I', pin))
+                mu.mem_write(REQ + 0xC, struct.pack('<I', 20))
+                mu.reg_write(UC_ARM64_REG_X19, REQ)
+                mu.reg_write(UC_ARM64_REG_X29, FP)
+                assert run64(0x35BD1F8, stop=0x35BD1FC) == 18
+            # Menu Rec Frame Rate text virtualization: item 149 / 170 -> 0x02010001 -> "48p"
+            assert run64(syms['ext_k32_item_res'], rate_item, 0) == 0x02010001
+            set_text_calls.clear()
+            run64(0x18C4C38, 0, 0x02010001, stop=0x18C4C3C)
+            assert set_text_calls == ['48p']
+        # Negative guard: sel=7 (3.2K 1.1x) stays PAL-only on feat/ntsc-48p (96p on feat/ntsc-96p)
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 7, 7))
+        mu.mem_write(REQ, struct.pack('<8I', 55, 1, 1, 1, 0, 0, 0, 0))
+        run64(0x359F2CC, REQ, stop=0x359F2D0)
+        assert struct.unpack('<8I', mu.mem_read(REQ, 32)) == (55, 1, 1, 1, 0, 0, 0, 0)
+        for sid, exp_s in ((0x0200FFF8, 'XAVC HS 3.2K 1.1x'), (0x02010000, '3.2K\n1.1x')):
+            set_text_calls.clear()
+            run64(0x18C4C38, 0, sid, stop=0x18C4C3C)
+            assert set_text_calls == [exp_s], (hex(sid), set_text_calls)
+        # Clear ntsc_fps_flag cleanly on returning to stock format
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 0, 0))
+        run64(0x361E568, REC, stop=0x361E56C)
+        assert struct.unpack('<I', mu.mem_read(FAKE_MPR + 0x45EE88, 4))[0] == 0
         cases.append('hs58k_4k_and_xavc_s_hd_profiles_verified')
+        cases.append('ntsc_58k_47952p_ap_wire_mpr_proxy_vdt_hud_verified')
 
     # 4g) Scheme A: Screen 749 merged File Format list (0x221F658/0x2221878/0x2221054/0x2221214/0x2221A00)
     #     + Main1 File Format tile display (0x18A5AFC) with strict tab & Photo/S&Q/Timelapse/Direct-Rec isolation
@@ -2472,7 +2729,7 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
         (0x0200FFFA, '3.5K>4K\nFF'),
         (0x0200FFFB, 'XAVC HS\n3.5K OG'),
         (0x0200FFFC, '3.5K>HD\nFF'),
-    ) + (((0x0200FFFD, '5.8K>4K\n1.2x'), (0x0200FFFE, '5.8K>HD\n1.2x')) if ext.get('hs58k') else ()) + (((0x0200FFFF, '5K>4K\nS35 3:2'),) if ext.get('rows', 0) >= 7 else ()) + (((0x02010000, '3.2K 100p\n1.1x'),) if ext.get('rows', 0) >= 8 else ())
+    ) + (((0x0200FFFD, '5.8K>4K\n1.2x'), (0x0200FFFE, '5.8K>HD\n1.2x')) if ext.get('hs58k') else ()) + (((0x0200FFFF, '5K>4K\nS35 3:2'),) if ext.get('rows', 0) >= 7 else ()) + (((0x02010000, '3.2K\n1.1x'),) if ext.get('rows', 0) >= 8 else ())
     set_text_calls.clear(); set_id_calls.clear()
     for sid, _ in m1_sids:
         run64(0x18C4C38, 0, sid, stop=0x18C4C3C)
@@ -2881,6 +3138,88 @@ def verify_ap(ap_dir: Path, check_wires: bool = True, *, lut_storage: str = 'set
             got_hud = struct.unpack('<I', mu.mem_read(HUD_PARAM + 0x3C, 4))[0]
             assert got_hud == native_id, (sw, exp_m, sel, hex(got_hud))
         cases.append('ext_all_28_icons_menu_hud_main1_unicorn_verified')
+        # NTSC 5.8K 47.952p OSD bitmap icons (0x18B4D88), text HUD (0x18B4F4C), Main1 text (0x227A368) & Main1/Fn icons
+        poc_icon_calls.clear()
+        poc_icon_fbs.clear()
+        mu.mem_write(0x08003548, struct.pack('<I', 0))  # NTSC
+        mu.mem_write(0x07FEAF48, struct.pack('<I', 0))  # hs4k_rate = 60p
+        mu.mem_write(0x07FEAF98, struct.pack('<I', 0))  # hd_rate = 60p
+        mu.mem_write(0x08002328, struct.pack('<I', 1))
+        mu.mem_write(0x07FE28D8, struct.pack('<I', 1))
+        mu.mem_write(0x08002E68, struct.pack('<I', 7))
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 4, 4))  # sel=4 (5.8K 4K 48p)
+        fps48_got = []
+        for native_fps_id in (0x0200293E, 0x020045E6, 0x02003520):
+            mu.mem_write(HUD_PARAM + 0x3C, struct.pack('<I', 0))
+            run64(0x18B4D88, HUD_PARAM, native_fps_id, stop=0x18B4D8C)
+            rid = struct.unpack('<I', mu.mem_read(HUD_PARAM + 0x3C, 4))[0]
+            assert rid != native_fps_id and (rid >> 16) == 0x0300, (hex(native_fps_id), hex(rid))
+            fps48_got.append(rid)
+        assert len([c for c in poc_icon_calls if c[0] == 'create']) == 5, poc_icon_calls
+        assert [(c[1], c[2]) for c in poc_icon_calls if c[0] == 'param'] == [(40, 32), (76, 32), (30, 22), (80, 60), (80, 60)]
+        assert len(poc_icon_fbs) == 5
+        for fb_w, fb_h, fb_bytes in poc_icon_fbs:
+            pxs = struct.unpack(f'<{fb_w * fb_h}H', fb_bytes)
+            assert sum(1 for px in pxs if px != 0) > 100
+        # Main1/Fn items 149 (HS4K 60p) & 170 (SHD 60p) return white/orange 48p icons + "48p" text
+        m1_n48 = run64(syms['ext_k32_item_res'], 149, 1)
+        m1_s48 = run64(syms['ext_k32_item_res'], 149, 2)
+        assert m1_n48 and m1_s48 and m1_n48 != m1_s48 and (m1_n48 >> 16) == 0x0300
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 8))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 5, 5))  # sel=5 (5.8K HD 48p)
+        assert run64(syms['ext_k32_item_res'], 170, 0) == 0x02010001
+        assert run64(syms['ext_k32_item_res'], 170, 1) == m1_n48
+        assert run64(syms['ext_k32_item_res'], 170, 2) == m1_s48
+        # Text HUD hook (0x18B4F4C -> ext_hud_fps_text_hook -> 0x1856CFC): "60"->"48", "59"->"47", "94"->"95"
+        TXT_IN = 0x09141580
+        for s_in, s_exp in ((b'60\x00', b'48'), (b'59\x00', b'47'), (b'94\x00', b'95'), (b'24\x00', b'24')):
+            mu.mem_write(TXT_IN, s_in)
+            run64(0x18B4F4C, 0x09141600, TXT_IN, stop=0x1856CFC)
+            assert mu.reg_read(UC_ARM64_REG_PC) == 0x1856CFC
+            out_s = bytes(mu.mem_read(mu.reg_read(UC_ARM64_REG_X1), 8)).split(b'\x00', 1)[0]
+            assert out_s == s_exp, (s_in, out_s)
+        # Main1 FPS text hook (0x227A368): 0x0200A8D6 -> 0x02010001 ("48p"), 0x0204E85B -> 0x02010002 ("47.95p")
+        M1_TXT = 0x09141500
+        for in_id, exp_id, exp_str in (
+            (0x0200A8D6, 0x02010001, '48p'),
+            (0x0204E85B, 0x02010002, '47.95p'),
+            (0x0200A901, 0x0200A901, None),
+        ):
+            mu.mem_write(M1_TXT + 0x30, struct.pack('<I', 0))
+            mu.reg_write(UC_ARM64_REG_X22, M1_TXT)
+            run64(0x227A368, in_id, stop=0x227A36C)
+            got_id = struct.unpack('<I', mu.mem_read(M1_TXT + 0x30, 4))[0]
+            assert got_id == exp_id, (hex(in_id), hex(got_id))
+            if exp_str is not None:
+                set_text_calls.clear()
+                run64(0x18C4C38, 0x09000123, got_id, stop=0x18C4C3C)
+                assert set_text_calls == [exp_str], set_text_calls
+        # Stage 2a NTSC 4K 3:2 (sel=6) reuses 48p icons cleanly
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 6, 6))  # sel=6 (4K 3:2 48p)
+        for idx_i, native_fps_id in enumerate((0x0200293E, 0x020045E6, 0x02003520)):
+            mu.mem_write(HUD_PARAM + 0x3C, struct.pack('<I', 0))
+            run64(0x18B4D88, HUD_PARAM, native_fps_id, stop=0x18B4D8C)
+            assert struct.unpack('<I', mu.mem_read(HUD_PARAM + 0x3C, 4))[0] == fps48_got[idx_i]
+        assert run64(syms['ext_k32_item_res'], 149, 1) == m1_n48
+        # Negative control: PAL sel=4 preserves native 50p/60p OSD icons & Main1 text untouched
+        mu.mem_write(0x08003548, struct.pack('<I', 1))  # PAL
+        mu.mem_write(0x07FEAF48, struct.pack('<I', 1))  # hs4k_rate = 50p
+        mu.mem_write(0x07FEAED0, struct.pack('<I', 6))
+        mu.mem_write(0x08F60000, struct.pack('<4I', 1, 0, 4, 4))
+        for native_fps_id in (0x0200293E, 0x020045E6, 0x02003520, 0x0200293C):
+            mu.mem_write(HUD_PARAM + 0x3C, struct.pack('<I', 0))
+            run64(0x18B4D88, HUD_PARAM, native_fps_id, stop=0x18B4D8C)
+            assert struct.unpack('<I', mu.mem_read(HUD_PARAM + 0x3C, 4))[0] == native_fps_id
+        mu.mem_write(M1_TXT + 0x30, struct.pack('<I', 0))
+        mu.reg_write(UC_ARM64_REG_X22, M1_TXT)
+        run64(0x227A368, 0x0200A8D6, stop=0x227A36C)
+        assert struct.unpack('<I', mu.mem_read(M1_TXT + 0x30, 4))[0] == 0x0200A8D6
+        # Restore PAL/rate defaults before next icon-registration test
+        mu.mem_write(0x07FEAF48, struct.pack('<I', 1))
+        mu.mem_write(0x07FEAF98, struct.pack('<I', 1))
+        cases.append('ntsc_48p_osd_icons_text_and_main1_verified')
         # First-time Fn / Custom Key Screen 212 (black-belt) entry must lazily register icons
         # even if Menu / Main1 / HUD has never been opened yet (clear icon slot arrays for fresh boot sim).
         poc_icon_calls.clear()

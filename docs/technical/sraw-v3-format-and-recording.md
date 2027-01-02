@@ -44,9 +44,10 @@ flowchart TB
 1. **统一加载器 + 单体插件架构（详见 [unified-plugin-loader.md](unified-plugin-loader.md)）**：
    - `appFw.so` 在开机完成扩展格式初始化后加载 `/usr/lib/liba7iv_loader.so`（零 `.init_array` 构造器），通过 `RawPluginBridge`（`0x8F60F00`）统一初始化单体插件 `/usr/lib/librawrec.so`（`v1`），向原厂菜单注册正交的 `RAW Rec`（`menu 1568`）与 Setup > USB 菜单（USB 菜单实现参考 [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) 仓库）；
    - 采集、exFAT 存储与 UI 回调全部收敛至单一 `librawrec.so`（与 `liba7iv_loader.so`、`libclk.so`、`libaf.so` 同置于 `/usr/lib/`，支持 `/log/librawrec.so` 开发覆写与 `/log/disable_rawrec` 止损开关）。
-2. **独立 USB-C Host 与零依赖 exFAT 直写**：
+2. **独立 USB-C Host、UASP 32-Stream 与零依赖 exFAT 直写**：
    - 通过 `libUsbBusPower` 与 `libUsbControl` 独立切换 Type-C 供电角色与 DWC3 xHCI Host 模式，不干扰原厂 Wi-Fi / 有线网络与机内 SD/CFexpress 槽位；
-   - 自动探测 `/dev/sd[a-z]` 链路速率（USB SuperSpeed / SuperSpeedPlus）与 exFAT VBR 几何，使用内置 exFAT 引擎以 **4 MiB 对齐 `O_DIRECT`** 持续写入 `/A7IV_RAW/Cxxxx.SRAW` 与伴随 `Cxxxx.WAV`，每段素材停录后立即 `fdatasync` 并安全卸载。
+   - 配套开源 GPLv2 模块 `/usr/kmod/{uas.ko,usb-storage.ko}`（移除 RTL9210 误封黑名单，构建自 [src/raw_rec/build_uasp_kmod.py](../../src/raw_rec/build_uasp_kmod.py)），支持开机自动移交 **32-stream UASP（`qd=30`）** 与无锁双槽并发 `QD=2` 写入（实测 **943.6 MB/s**）；大帧（>10.48 MiB）在单 20 MiB DMM 内切分 4-Stripe × 6 槽流水线，同时支持 `0.98` 测速门限与持续欠速自动停录保护；
+   - 自动探测 `/dev/sd[a-z]` 链路速率（USB SuperSpeed / SuperSpeedPlus）与 exFAT VBR 几何，使用内置 exFAT 引擎以 **4 MiB / 8 MiB 对齐 `O_DIRECT`** 持续写入 `/A7IV_RAW/Cxxxx.SRAW` 与伴随 `Cxxxx.WAV`，每段素材停录后立即 `fdatasync` 并安全卸载（遇 I/O 断盘错误自动跳过元数据落盘防损文件系统）。
 3. **机内音画同步与功耗保护**：
    - 伴随 `.WAV` 写入标准 Broadcast WAV（`bext` Chunk 含 `TimeReference`），且机内已完成 `sync_adjust_frames` 对齐（第 0 采样即对齐视频第 0 帧）；
    - 录制期间自动挂起原厂自动关机/休眠策略（UPM MSS + APS 抑制），防止长录中断。
@@ -84,6 +85,7 @@ flowchart TB
 - `96..128`：`sync_adjust_frames`（诊断记录，播放器不得重复偏移）、`tc_packed`（BCD `HH:MM:SS:FF`，`>=100p` 遵循 SMPTE ST 12-3 半时基）、`bext_time_ref`、伴随音频参数（`audio_sr` / `audio_ch` / `audio_bits`）、`wb_kelvin`
 - `176..272`：`reel_name`、`wav_name`、`datetime_str`、`index_off`
 - `400..412`：`gyro_slots_total`、`gyro_samples_total`（每 512 B 槽位含 40 采样点）、`first_lmb_seq`
+- `416..4095`（**SRAW v3.1 `STLV` 扩展区**）：`416..447` 为 32 B `STLV` 总头（独立 `stlv_crc64` 与基础头绑定哈希，防旧版裁切自毒化），`512..4095` 扇区对齐存放 `TCMX`（高精度时间码/帧率）、`GEOM`（含开录重力矢量与裁剪原点）、`CLKA`（由 `mpr::time::GetLTM()` 换算的真实 UTC epoch ns 锚点）与 `HLTH`（掉帧/环健康统计）；同时 `FRM3+4` 升级为单调 `seq_mode=1` 真实帧号以支持掉帧跳号。
 
 ### 2. 索引校验与断电容错
 - 正常停录在 `index_off` 写入 `"A7M4INDX"` 索引头 + `count × 16 B` 帧条目表 + 尾部陀螺仪，并以 **FNV-1a 64-bit**（Offset Basis `0xCBF29CE484222325`，Prime `0x00000100000001B3`）覆盖校验。

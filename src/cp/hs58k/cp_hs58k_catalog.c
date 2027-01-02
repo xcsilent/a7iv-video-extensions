@@ -88,13 +88,13 @@ static __attribute__((noinline)) void k58_clone_row(struct k58_catalog *out, uin
 }
 
 static __attribute__((noinline))
-void k58_set_timing(struct k58_catalog *out, uint32_t idx, uint32_t h, uint32_t v, uint32_t cnq) {
+void k58_set_timing_slot(struct k58_catalog *out, uint32_t idx, uint32_t slot,
+                         uint32_t h, uint32_t v, uint32_t cnq) {
     uint32_t timing[6];
     timing[0] = timing[3] = h;
     timing[1] = timing[4] = v;
     timing[2] = timing[5] = cnq;
-    copy((void *)(uintptr_t)(out->view[11] + idx * 24u), timing, sizeof(timing));
-    copy((void *)(uintptr_t)(out->view[12] + idx * 24u), timing, sizeof(timing));
+    copy((void *)(uintptr_t)(out->view[slot] + idx * 24u), timing, sizeof(timing));
 }
 
 const struct k82x_spec k82x_specs[4] = {
@@ -136,7 +136,13 @@ void k82x_apply_row(struct k58_catalog *out, uint32_t k, const struct k82x_spec 
     if (is2) {
         ((uint16_t *)(uintptr_t)(out->view[7] + idx * 28u))[5] = 2u; /* VdNum=2 for 2x HFR sub_4331C4 */
         primary[12] = primary[14] = 16u;
-        k58_set_timing(out, idx, 360u, 2000u, 0u);
+        k58_set_timing_slot(out, idx, 11u, 360u, 2000u, 0u);
+        k58_set_timing_slot(out, idx, 12u, 360u, 2000u, 0u);
+    } else if (k == 0u) {
+        /* 0x0822 (5024x3350 S35 4K 3:2 1.395x):
+         * view[11]: exact NTSC 47.952p (48000/1001) H=364, V=4125, cnq=0 (364*4125=1501500 @ 72 MHz).
+         * view[12]: stock 0x0821 PAL 50p (356, 4040, 2909441) preserved from clone. */
+        k58_set_timing_slot(out, idx, 11u, 364u, 4125u, 0u);
     }
     ((uint16_t *)(uintptr_t)(out->view[14] + idx * 38u))[13] = (uint16_t)z;
     uint16_t *derived = (uint16_t *)(uintptr_t)(out->view[17] + idx * 18u);
@@ -144,6 +150,10 @@ void k82x_apply_row(struct k58_catalog *out, uint32_t k, const struct k82x_spec 
     derived[8] = s->drv8;
     struct k82x_aux *aux = &out->s35[k];
     k58_build_zaf_sgc(aux->zaf_sgc, z, s->e, is2 ? 360u : 356u, s->h, 1u + is2);
+    if (k == 0u) {
+        copy(out->zaf_sgc_0822_ntsc, aux->zaf_sgc, sizeof(out->zaf_sgc_0822_ntsc));
+        out->zaf_sgc_0822_ntsc[0x4fu] = (364u * 11u) / 2u; /* 2002 for even H=364 */
+    }
     copy(aux->ipl0_2, (const void *)(uintptr_t)(is2 ? 0xc023a4u : 0xbf50b4u), sizeof(aux->ipl0_2));
     aux->ipl0_2[0] = ((uint32_t)s->y_orig << 16) | 0x0101u;
 }
@@ -218,7 +228,11 @@ static uint32_t k58_apply_row30(struct k58_catalog *out, uint32_t left) {
         *(uint32_t *)(f7 + 12) = 0x41c00000u; /* 24.0f */
         derived[6] = 2500u;
     }
-    k58_set_timing(out, K58_INDEX, h, v, cnq);
+    /* view[11]: exact NTSC 47.952p (48000/1001) timing H=420, V=3575, cnq=0 (420*3575=1501500 @ 72 MHz).
+     * Even H=420 shares the verified immutable ZafSgcTable (hi[15]=(420*11)/2=2310) with PAL 50p.
+     * view[12]: PAL 50p timing (default H=420, V=3428, cnq=0). */
+    k58_set_timing_slot(out, K58_INDEX, 11u, h, (h == 420u && v == 3428u && !cnq) ? 3575u : v, cnq);
+    k58_set_timing_slot(out, K58_INDEX, 12u, h, v, cnq);
     return 0;
 }
 
@@ -263,26 +277,38 @@ __attribute__((noinline)) uint32_t k58_catalog_build(struct k58_catalog *out, co
     return 0;
 }
 
-static __attribute__((noinline)) uint32_t k58_rebuild_request(struct k58_catalog *out, uint8_t *controller) {
+static __attribute__((noinline)) uint32_t k58_rebuild_row(
+        struct k58_catalog *out, uint8_t *controller, uint32_t k, uint32_t tslot) {
     uint8_t auxiliary[K58_REQUEST_BYTES] __attribute__((aligned(4)));
     typedef uint32_t (*build)(void *, const void *, const void *, uint32_t, void *, void *);
-    for (uint32_t k = 0; k < 4u; ++k) {
-        uint32_t idx = K58_INDEX + k;
-        uint32_t tslot = (k == 1u || k == 2u) ? (11u + (out->view[3] & 1u)) : 12u;
-        zero(auxiliary, sizeof(auxiliary));
-        ((build)0x348ea5u)(out->view, controller + 0x548,
-            (const void *)(uintptr_t)(out->view[tslot] + idx * 24u), idx,
-            out->requests[idx], auxiliary);
-        const uint8_t *req = out->requests[idx];
-        if (*(const uint32_t *)(req + 0x20) != out->keys[idx] ||
-            *(const uint16_t *)(req + 0x50) != k82x_specs[k].w ||
-            *(const uint16_t *)(req + 0x62) != k82x_specs[k].h)
-            return 7;
-    }
+    uint32_t idx = K58_INDEX + k;
+    zero(auxiliary, sizeof(auxiliary));
+    ((build)0x348ea5u)(out->view, controller + 0x548,
+        (const void *)(uintptr_t)(out->view[tslot] + idx * 24u), idx,
+        out->requests[idx], auxiliary);
+    const uint8_t *req = out->requests[idx];
+    if (*(const uint32_t *)(req + 0x20) != out->keys[idx] ||
+        *(const uint16_t *)(req + 0x50) != k82x_specs[k].w ||
+        *(const uint16_t *)(req + 0x62) != k82x_specs[k].h)
+        return 7;
     return 0;
 }
 
-__attribute__((noinline)) uint32_t k58_catalog_attach(struct k58_catalog *out) {
+static __attribute__((noinline)) uint32_t k58_rebuild_request(
+        struct k58_catalog *out, uint8_t *controller, uint32_t ntsc_slow) {
+    uint32_t flag = ntsc_slow ? 1u : 0u;
+    for (uint32_t k = 0; k < 4u; ++k) {
+        uint32_t tslot = (k == 2u) ? (11u + (out->view[3] & 1u))
+                       : (k == 3u) ? 12u
+                       : (flag ? 11u : 12u);
+        uint32_t rc = k58_rebuild_row(out, controller, k, tslot);
+        if (rc) return rc;
+    }
+    out->ntsc_mask = flag ? 3u : 0u;
+    return 0;
+}
+
+__attribute__((noinline)) uint32_t k58_catalog_attach(struct k58_catalog *out, uint32_t ntsc_slow) {
     uint8_t *controller = (uint8_t *)0x12ba16cu;
     uint32_t **slot = (uint32_t **)(controller + 0x684);
     if (*(uint32_t *)controller != 0xc98220u) return 5;
@@ -290,7 +316,7 @@ __attribute__((noinline)) uint32_t k58_catalog_attach(struct k58_catalog *out) {
     if (stock != (uint32_t *)(controller + 0x68c)) return 6;
     uint32_t rc = k58_catalog_build(out, stock, ((const volatile uint32_t *)k58_tune)[3]);
     if (rc) return rc;
-    rc = k58_rebuild_request(out, controller);
+    rc = k58_rebuild_request(out, controller, ntsc_slow);
     if (rc) return rc;
     /* Published once, storage belongs to the persistent pipeline allocation. */
     if (!__atomic_compare_exchange_n(slot, &stock, out->view, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
@@ -298,14 +324,32 @@ __attribute__((noinline)) uint32_t k58_catalog_attach(struct k58_catalog *out) {
     return 0;
 }
 
-__attribute__((noinline)) uint32_t k58_catalog_refresh(struct k58_catalog *out) {
+__attribute__((noinline)) uint32_t k58_catalog_refresh(struct k58_catalog *out, uint32_t ntsc_slow) {
     uint8_t *controller = (uint8_t *)0x12ba16cu;
     uint32_t **slot = (uint32_t **)(controller + 0x684);
     if (*(uint32_t *)controller != 0xc98220u) return 5;
     if (__atomic_load_n(slot, __ATOMIC_ACQUIRE) != out->view) return 6;
     uint32_t rc = k58_apply_row30(out, ((const volatile uint32_t *)k58_tune)[3]);
     if (rc) return rc;
-    return k58_rebuild_request(out, controller);
+    return k58_rebuild_request(out, controller, ntsc_slow);
+}
+
+/* Safe even while another mode's slot is live (any_slot_ready!=0): both view[11]
+ * (NTSC 47.952p) & view[12] (PAL 50p) are already immutable in tables;
+ * rebuilds only requests[30 + row_k] so 0xA1C917 copies exact SGC timing on live switch. */
+__attribute__((noinline)) uint32_t k58_catalog_select_timing(
+        struct k58_catalog *out, uint32_t row_k, uint32_t ntsc_slow) {
+    if (row_k != 0u && row_k != 1u) return 0u;
+    uint32_t flag = ntsc_slow ? 1u : 0u;
+    uint32_t bit = 1u << row_k;
+    if (((out->ntsc_mask & bit) != 0u) == flag) return 0u;
+    uint8_t *controller = (uint8_t *)0x12ba16cu;
+    uint32_t **slot = (uint32_t **)(controller + 0x684);
+    if (*(uint32_t *)controller != 0xc98220u) return 5;
+    if (__atomic_load_n(slot, __ATOMIC_ACQUIRE) != out->view) return 6;
+    uint32_t rc = k58_rebuild_row(out, controller, row_k, flag ? 11u : 12u);
+    if (!rc) out->ntsc_mask = flag ? (out->ntsc_mask | bit) : (out->ntsc_mask & ~bit);
+    return rc;
 }
 
 uint32_t k58_stage_bytes(void *self, uint32_t index) {

@@ -9,8 +9,8 @@ use crate::live_photo::{
 };
 use crate::sidecar::ClipSidecar;
 use crate::sraw::{
-    estimate_auto_exposure, parse_sraw, sanitize_companion_filename, FrameEntry, FrameShootingMeta,
-    SrawMetadata, SrawPrefetchReader,
+    estimate_auto_exposure, find_wav_by_clip_uid, parse_sraw, probe_wav_bext,
+    sanitize_companion_filename, FrameEntry, FrameShootingMeta, SrawMetadata, SrawPrefetchReader,
 };
 use crate::tray::{TrayController, TrayEvent};
 use crate::trim::{format_bytes_human, start_trim_job, TrimJob, TrimOutcome, TrimSaveMode};
@@ -719,18 +719,47 @@ impl SrawPlayerApp {
                             }
                         }
                         let mut wav_note = String::new();
+                        let mut wav_uid_warn: Option<String> = None;
                         for cand in wav_candidates {
                             if cand.is_file() {
                                 if let Ok(engine) = AudioEngine::open(&cand) {
+                                    if meta.clip_uid != 0 {
+                                        if let Some(w_uid) = engine.info.bext_clip_uid {
+                                            if w_uid != 0 && w_uid != meta.clip_uid {
+                                                wav_uid_warn = Some(format!(
+                                                    "警告：伴随 WAV clip_uid ({:016x}) 与 SRAW ({:016x}) 不匹配",
+                                                    w_uid, meta.clip_uid
+                                                ));
+                                            }
+                                        }
+                                    }
                                     engine.set_muted(self.muted);
                                     engine.set_volume(self.volume);
                                     engine.set_speed(self.speed);
                                     wav_note = format!(
-                                        " · 流式WAV {}Hz/{}bit",
-                                        engine.info.sample_rate, engine.info.bits_per_sample
+                                        " · 流式WAV {}Hz/{}bit{}",
+                                        engine.info.sample_rate,
+                                        engine.info.bits_per_sample,
+                                        if wav_uid_warn.is_some() { " [UID不匹配]" } else { "" }
                                     );
                                     self.audio = Some(engine);
                                     break;
+                                }
+                            }
+                        }
+                        if self.audio.is_none() && meta.clip_uid != 0 {
+                            if let Some(parent) = path.parent() {
+                                if let Some(uid_wav) = find_wav_by_clip_uid(parent, meta.clip_uid) {
+                                    if let Ok(engine) = AudioEngine::open(&uid_wav) {
+                                        engine.set_muted(self.muted);
+                                        engine.set_volume(self.volume);
+                                        engine.set_speed(self.speed);
+                                        wav_note = format!(
+                                            " · UID匹配WAV {}Hz/{}bit",
+                                            engine.info.sample_rate, engine.info.bits_per_sample
+                                        );
+                                        self.audio = Some(engine);
+                                    }
                                 }
                             }
                         }
@@ -797,7 +826,11 @@ impl SrawPlayerApp {
                         self.zoom_mode = ZoomMode::Fit;
                         self.pan_offset = egui::Vec2::ZERO;
                         self.wb_picker_active = false;
-                        self.set_status(info_str, false);
+                        if let Some(warn) = wav_uid_warn {
+                            self.set_status(format!("{} | {}", warn, info_str), true);
+                        } else {
+                            self.set_status(info_str, false);
+                        }
                     }
                     Err(e) => self.set_status(format!("读取失败: {}", e), true),
                 }
@@ -2552,6 +2585,15 @@ impl SrawPlayerApp {
             let cand_lower = meta.path.with_extension("wav");
             if cand_lower.is_file() {
                 return Some(cand_lower);
+            }
+            if meta.clip_uid != 0 {
+                if let Some(parent) = meta.path.parent() {
+                    if let Some(matched) = find_wav_by_clip_uid(parent, meta.clip_uid) {
+                        if probe_wav_bext(&matched).and_then(|b| b.clip_uid) == Some(meta.clip_uid) {
+                            return Some(matched);
+                        }
+                    }
+                }
             }
         }
         None

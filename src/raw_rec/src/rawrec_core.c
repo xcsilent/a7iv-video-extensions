@@ -218,6 +218,9 @@ static volatile int g_rec_active = 0;         /* 1 while recording is active */
 static volatile int g_ui_rec_show = 0;        /* 1 while native LCD/EVF REC frame + timer should be shown */
 static volatile int g_ui_ssd_missing = 0;     /* 1 in SSD backend when no SSD is attached -> HUD shows "NO SSD" */
 static volatile uint32_t g_ui_rec_sec = 0U;   /* Elapsed recording seconds for native 0:00 timer */
+static volatile uint32_t g_ui_drawn_sec = 0xFFFFFFFFU; /* Last elapsed second actually rendered by UI thread */
+static volatile pid_t    g_ui_thread_tid = 0; /* Sony ui_screen_updater TID pinned to CPU0 during REC */
+static volatile int      g_ui_thread_pinned = 0;
 static volatile uint64_t g_ui_rec_start_ns = 0ULL; /* CLOCK_MONOTONIC start timestamp for jitter-free HUD timer */
 static volatile uint32_t g_ui_frame_dim = 0U; /* 0=bright red 0xBB, 1=dim red 0x88 (SD warning pulse) */
 static volatile int g_stop_req = 0;           /* 1 to stop current recording immediately */
@@ -335,7 +338,7 @@ static void handle_ping(void) {
     write_status(
         "state=READY version=%u gen=%u pid=%d backend=%s rtc_api=%d sencore_ok=%d led_ok=%d audio_api=%d"
         " bridge=%d ui_upd=%d raw_mode=%d raw6_ok=%d raw16_ok=%d raw16_en=%d rec_active=%d"
-        " ssd_en=%d ssd_st=%s cc=%u host=%d host_rc=%d/%d/%d host_reheals=%u host_susp=%u ssd_ready=%d can_wr=%d ui_no_ssd=%d media=%s disk=%s part=%s fs=%s usb_mbps=%d"
+        " ssd_en=%d ssd_st=%s cc=%u host=%d host_rc=%d/%d/%d host_reheals=%u host_susp=%u ssd_ready=%d can_wr=%d ui_no_ssd=%d media=%s disk=%s part=%s fs=%s usb_mbps=%d uasp=%d qd=%u kmod_rc=%d"
         " model=%s disk_gb=%.1f part_gb=%.1f exfat_ckb=%u max_sec_kb=%u/%u clip_dir=%s speed_mbs=%.1f"
         " ps_held=%d/%d ps_rc=%d/%d/%d/%d mss_mask=0x%x beep=%u/%u/%u/%d"
         " mem_mb=%u mode=0x%04x fps=%.0f need6_mbs=%.1f need16_mbs=%.1f lv=%d(%u:%u:%u:%u)"
@@ -348,7 +351,7 @@ static void handle_ping(void) {
         st.ssd_enabled, ssd_state_name(st.ssd_state), (unsigned)st.cc_lane,
         st.host_active, st.host_port_rc, st.host_start_rc, st.host_stop_rc, st.host_reheals, st.host_suspends,
         st.ready, st.can_write_files, (int)g_ui_ssd_missing, st.media_label, st.disk_node, st.dev_node, st.fs_type,
-        st.usb_speed_mbps, st.model,
+        st.usb_speed_mbps, st.is_uasp, st.queue_depth, st.uasp_kmod_rc, st.model,
         (double)st.disk_size_bytes / 1e9, (double)st.part_size_bytes / 1e9,
         st.exfat_cluster_kb, st.max_sectors_kb, st.max_hw_sectors_kb, st.clip_dir, st.speed_mbs,
         g_upm_mss_held, g_upm_aps_held,

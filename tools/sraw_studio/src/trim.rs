@@ -1,5 +1,9 @@
 use crate::sidecar::{sidecar_path_for, ClipSidecar};
-use crate::sraw::{fnv1a_64, read_exact_at, FrameEntry, SrawMetadata, SRAW_INDX_MAGIC};
+use crate::sraw::{
+    fnv1a_64, pack_stlv_into_header, parse_stlv_header, probe_wav_bext, read_exact_at,
+    FrameEntry, SrawMetadata, StlvStatus, SRAW_INDX_MAGIC, STLV_FLAG_DROP_ON_TRIM,
+    STLV_STATE_TRIMMED,
+};
 use parking_lot::Mutex;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -278,22 +282,6 @@ fn advance_bcd_tc(tc_packed: u32, delta_frames: usize, fps_num: u32, fps_den: u3
             None
         }
     };
-    let hh_b = ((tc_packed >> 24) & 0xFF) as u8;
-    let mm_b = ((tc_packed >> 16) & 0xFF) as u8;
-    let ss_b = ((tc_packed >> 8) & 0xFF) as u8;
-    let ff_raw = (tc_packed & 0xFF) as u8;
-    let df_flag = ff_raw & 0x40;
-    let ff_b = ff_raw & 0x3F;
-
-    let (Some(hh), Some(mm), Some(ss), Some(ff)) = (
-        decode_bcd(hh_b),
-        decode_bcd(mm_b),
-        decode_bcd(ss_b),
-        decode_bcd(ff_b),
-    ) else {
-        return tc_packed;
-    };
-
     let den = fps_den.max(1) as u64;
     let raw_tb = ((fps_num as u64) + den / 2) / den;
     let raw_tb = raw_tb.max(1);
@@ -303,6 +291,26 @@ fn advance_bcd_tc(tc_packed: u32, delta_frames: usize, fps_num: u32, fps_den: u3
         (delta_frames / 2) as u64
     } else {
         delta_frames as u64
+    };
+
+    let hh_b = ((tc_packed >> 24) & 0xFF) as u8;
+    let mm_b = ((tc_packed >> 16) & 0xFF) as u8;
+    let ss_b = ((tc_packed >> 8) & 0xFF) as u8;
+    let ff_raw = (tc_packed & 0xFF) as u8;
+    // For tb > 30 (50p/60p), BCD tens digits 4..5 occupy bit 6 (0x40); use bit 7 (0x80) for DF flag.
+    let (df_flag, ff_b) = if tb > 30 {
+        (ff_raw & 0x80, ff_raw & 0x7F)
+    } else {
+        (ff_raw & 0x40, ff_raw & 0x3F)
+    };
+
+    let (Some(hh), Some(mm), Some(ss), Some(ff)) = (
+        decode_bcd(hh_b),
+        decode_bcd(mm_b),
+        decode_bcd(ss_b),
+        decode_bcd(ff_b),
+    ) else {
+        return tc_packed;
     };
 
     if hh >= 24 || mm >= 60 || ss >= 60 || ff >= tb {
@@ -491,6 +499,40 @@ fn patch_sraw_header(
             write_u32_le(hdr, 408, 0);
         }
     }
+    // SRAW v3.1 STLV maintenance: preserve COPY_ON_TRIM TLVs, drop DROP_ON_TRIM TLVs,
+    // mark recording_state = TRIMMED (2), and recompute bound_hdr_hash64 + stlv_crc64.
+    if hdr.len() >= 4096 {
+        let stlv = parse_stlv_header(hdr, hdr.len() as u64);
+        if matches!(stlv.status, StlvStatus::Intact | StlvStatus::LegacyTrimmed) {
+            let kept: Vec<_> = stlv
+                .records
+                .into_iter()
+                .filter(|r| (r.flags & STLV_FLAG_DROP_ON_TRIM) == 0)
+                .collect();
+            let _ = pack_stlv_into_header(hdr, &kept, STLV_STATE_TRIMMED, stlv.seq_mode);
+        }
+    }
+}
+
+/// Guard against silent WAV overwrite when both SRAW and companion WAV carry non-zero `clip_uid`
+/// and they disagree.
+fn verify_companion_wav_uid(meta: &SrawMetadata, wav_path: &Path) -> Result<(), String> {
+    if meta.clip_uid == 0 || !wav_path.exists() {
+        return Ok(());
+    }
+    if let Some(bext) = probe_wav_bext(wav_path) {
+        if let Some(w_uid) = bext.clip_uid {
+            if w_uid != 0 && w_uid != meta.clip_uid {
+                return Err(format!(
+                    "伴随 WAV ({}) 的 BWF clip_uid ({:016x}) 与 SRAW ({:016x}) 不匹配，已拒绝静默裁切/覆盖以保护音频文件",
+                    wav_path.file_name().and_then(|s| s.to_str()).unwrap_or("WAV"),
+                    w_uid,
+                    meta.clip_uid
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn unique_trim_path(src: &Path) -> PathBuf {
@@ -535,6 +577,10 @@ pub fn execute_trim(
     }
     if est.is_no_op {
         return Err("当前裁切区间与原片一致，请先拖动头部或尾部手柄".to_string());
+    }
+
+    if let Some(wp) = wav_path {
+        verify_companion_wav_uid(meta, wp)?;
     }
 
     let in_f = est.in_frame;
@@ -1295,6 +1341,10 @@ mod tests {
         assert_eq!(advance_bcd_tc(0x0100_0000, 210, 120000, 1001), 0x0100_0145);
         // Drop-frame 29.97p: 00:00:59:29 + 1 frame -> 00:01:00:02 (skipping 00 and 01)
         assert_eq!(advance_bcd_tc(0x0000_5969, 1, 30000, 1001), 0x0001_0042);
+        // 50p NDF frame 45 (0x45 has bit6=1 as tens=4) must advance to 0x46, not misread as DF!
+        assert_eq!(advance_bcd_tc(0x0100_0145, 1, 50000, 1000), 0x0100_0146);
+        // 59.94p DF (bit7=0x80): 00:00:59:59 DF (0xD9) + 1 -> 00:01:00:04 DF (0x84)
+        assert_eq!(advance_bcd_tc(0x0000_59D9, 1, 60000, 1001), 0x0001_0084);
     }
 
     #[test]
@@ -1365,6 +1415,82 @@ mod tests {
         let f3 = File::open(&out3.output_sraw).unwrap();
         read_exact_at(&f3, e3[0].file_offset + m3.frame_hdr_size, &mut b).unwrap();
         assert_eq!(b, [13, 13, 13, 13]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_trim_stlv_preservation_and_wav_uid_guard() {
+        use crate::sraw::{
+            pack_stlv_into_header, StlvRecord, StlvStatus, STLV_FLAG_DROP_ON_TRIM,
+            STLV_SEQ_HW_VFC_SKIP, STLV_STATE_SEALED, STLV_STATE_TRIMMED, STLV_TAG_HLTH,
+            STLV_TAG_TCMX,
+        };
+
+        let dir = std::env::temp_dir().join(format!("sraw_trim_stlv_uid_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let src = dir.join("clip_uid.SRAW");
+        let wav_bad = dir.join("clip_uid.WAV");
+        write_test_sraw(&src, 6);
+
+        // Inject clip_uid + v3.1 STLV (TCMX COPY + HLTH DROP) into src header
+        let mut raw = fs::read(&src).unwrap();
+        let sraw_uid = 0x1122_3344_5566_7788u64;
+        write_u64_le(&mut raw, 364, sraw_uid);
+        let recs = vec![
+            StlvRecord { tag: STLV_TAG_TCMX, flags: 0, data: vec![1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+            StlvRecord { tag: STLV_TAG_HLTH, flags: STLV_FLAG_DROP_ON_TRIM, data: vec![0x55; 24] },
+        ];
+        pack_stlv_into_header(&mut raw[..4096], &recs, STLV_STATE_SEALED, STLV_SEQ_HW_VFC_SKIP).unwrap();
+        fs::write(&src, &raw).unwrap();
+
+        // Write a minimal BWF WAV with a DIFFERENT clip_uid at bext+288
+        let mut whdr = vec![0u8; 4096];
+        whdr[0..4].copy_from_slice(b"RIFF");
+        write_u32_le(&mut whdr, 4, 4096 - 8 + 16);
+        whdr[8..12].copy_from_slice(b"WAVE");
+        whdr[12..16].copy_from_slice(b"fmt ");
+        write_u32_le(&mut whdr, 16, 16);
+        whdr[20] = 1;
+        whdr[22] = 2;
+        write_u32_le(&mut whdr, 24, 48000);
+        write_u32_le(&mut whdr, 28, 192000);
+        whdr[32] = 4;
+        whdr[34] = 16;
+        whdr[36..40].copy_from_slice(b"bext");
+        write_u32_le(&mut whdr, 40, 602);
+        let bad_ref = b"clip_uid_9999888877776666";
+        whdr[44 + 288..44 + 288 + bad_ref.len()].copy_from_slice(bad_ref);
+        whdr[646..650].copy_from_slice(b"JUNK");
+        write_u32_le(&mut whdr, 650, 3434);
+        whdr[4088..4092].copy_from_slice(b"data");
+        write_u32_le(&mut whdr, 4092, 16);
+        whdr.extend_from_slice(&[0u8; 16]);
+        fs::write(&wav_bad, &whdr).unwrap();
+
+        let (meta, entries) = parse_sraw(&src).unwrap();
+        assert_eq!(meta.clip_uid, sraw_uid);
+        assert_eq!(meta.stlv.status, StlvStatus::Intact);
+        assert_eq!(meta.stlv.records.len(), 2);
+
+        let cancel = AtomicBool::new(false);
+        let prog = Mutex::new(TrimProgress {
+            done_bytes: 0, total_bytes: 1, done_frames: 0, total_frames: 1,
+            speed_mbps: 0.0, stage: String::new(),
+        });
+
+        // 1. Mismatched WAV clip_uid must be rejected cleanly before mutating any file
+        let err = execute_trim(&meta, &entries, Some(&wav_bad), 1, 4, TrimSaveMode::OverwriteInPlace, false, &cancel, &prog);
+        assert!(err.is_err());
+
+        // 2. Trimming without mismatched WAV produces a valid v3.1 STLV header (TRIMMED, HLTH dropped, TCMX kept)
+        let out = execute_trim(&meta, &entries, None, 1, 4, TrimSaveMode::SaveAsNew, false, &cancel, &prog).unwrap();
+        let (m_out, _) = parse_sraw(&out.output_sraw).unwrap();
+        assert_eq!(m_out.stlv.status, StlvStatus::Intact);
+        assert_eq!(m_out.stlv.recording_state, STLV_STATE_TRIMMED);
+        assert_eq!(m_out.stlv.seq_mode, STLV_SEQ_HW_VFC_SKIP);
+        assert_eq!(m_out.stlv.records.len(), 1);
+        assert_eq!(m_out.stlv.records[0].tag, STLV_TAG_TCMX);
 
         let _ = fs::remove_dir_all(&dir);
     }

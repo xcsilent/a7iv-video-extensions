@@ -1895,6 +1895,506 @@ def verify_lmb_100p_bridge(cp_dir: Path) -> list[str]:
     return ['cp_lmb_100p_bridge_5220_unlock_and_lr_preserve_verified']
 
 
+def verify_ntsc_48p_cp(cp_dir: Path) -> list[str]:
+    """Verify Stage 1 NTSC 5.8K 47.952p CP chain:
+       1. Stock cp_ResolveSysVMode (@ 0xA1B8D8) is unhooked and natively returns 2 for r0==3.
+       2. k60_full_format_begin + k60_full_format_end set G.internal_frequency (G+0x2C) = 3 for
+          0xAD/0xAE (driving native 47.952 Hz MTG handoff via sub_38C25C/sub_42F000/sub_A1BA84)
+          and keep 0 for PAL 0xA9/0xAA & untagged messages; k60_full_format_copy preserves codes 10..11.
+       3. k58_clamp_divisor_freq_bridge (@ 0xA1E6E2 in cp_ClampAndCommitFrameDivisor) overrides
+          R3=3 -> 0 ONLY for custom 0x0882/0x5220 plans (1V full-rate 47.952p) while keeping
+          stock 23.976p plans (0x0880, 0x0821) at R3=3 (2V half-rate)."""
+    from unicorn import arm_const as arm
+
+    mu, meta, cp_bin, syms = load_cp_uc(cp_dir)
+    assert 'k58_clamp_divisor_freq_bridge' in syms
+    assert cp_bin[0xA1B8D8 - BASE:0xA1B8DC - BASE] == bytes.fromhex('032803d0')
+    assert cp_bin[0xA1E6E2 - BASE:0xA1E6E6 - BASE] != bytes.fromhex('136819b1')
+
+    STOP = 0x0207F000
+    SP = 0x02060000
+    mu.mem_write(STOP, b'\x00\xbf\x00\xbf')
+    desired = syms['k60_full_format_desired']
+    snapshot = syms['k60_full_format_snapshot']
+
+    def put32(a, v): mu.mem_write(a, struct.pack('<I', v & 0xFFFFFFFF))
+    def get32(a): return struct.unpack('<I', mu.mem_read(a, 4))[0]
+
+    # 1. Verify stock cp_ResolveSysVMode(3, 0) == 2 natively
+    mu.reg_write(arm.UC_ARM_REG_R0, 3)
+    mu.reg_write(arm.UC_ARM_REG_R1, 0)
+    mu.reg_write(arm.UC_ARM_REG_SP, SP)
+    mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+    mu.emu_start(0xA1B8D8 | 1, STOP, count=200)
+    assert mu.reg_read(arm.UC_ARM_REG_R0) == 2
+
+    # 2. Verify k58_clamp_divisor_freq_bridge (@ 0xA1E6E2) preserves regs and clears R3=3->0 ONLY for 0x0882/0x5220
+    plan_buf = 0x02069000
+    freq_ptr = 0x02069100
+    def run_clamp_hook(mode: int, freq_in: int, r1_flag: int) -> tuple[int, int]:
+        put32(plan_buf, mode)
+        put32(freq_ptr, freq_in)
+        mu.reg_write(arm.UC_ARM_REG_R0, 0xCAFEBABE)
+        mu.reg_write(arm.UC_ARM_REG_R1, r1_flag)
+        mu.reg_write(arm.UC_ARM_REG_R2, freq_ptr)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0xDEAD)
+        mu.reg_write(arm.UC_ARM_REG_R11, plan_buf)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        end_va = 0xA1E6E6 if r1_flag else 0xA1E6EE
+        mu.emu_start(0xA1E6E2 | 1, end_va, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == end_va
+        assert mu.reg_read(arm.UC_ARM_REG_R0) == 0xCAFEBABE
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == freq_ptr
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        return mu.reg_read(arm.UC_ARM_REG_R3), end_va
+
+    for r1_flag in (0, 1):
+        assert run_clamp_hook(0x0882, 3, r1_flag)[0] == 0   # 5.8K 47.952p -> 1V full-rate
+        assert run_clamp_hook(0x0822, 3, r1_flag)[0] == 0   # 4K 3:2 47.952p -> 1V full-rate
+        assert run_clamp_hook(0x5220, 3, r1_flag)[0] == 0   # 3.2K 95.904p -> 1V full-rate
+        assert run_clamp_hook(0x0880, 3, r1_flag)[0] == 3   # stock 23.976p FF -> stays 2V half-rate
+        assert run_clamp_hook(0x0821, 3, r1_flag)[0] == 3   # stock 23.976p S35 -> stays 2V half-rate
+        assert run_clamp_hook(0x0882, 0, r1_flag)[0] == 0   # PAL 50p -> stays 0
+        assert run_clamp_hook(0x0882, 5, r1_flag)[0] == 5   # 100p -> stays 5
+
+    # 2b. Verify AE/EC 1V 48p hooks:
+    #     - k58_ec_ae_23d_bridge (@ 0x2E0F86) & k58_ec_vd_23d_bridge (@ 0x7A655E):
+    #       clear state12[+0x23D] ONLY for active_mode 0x0882/0x5220; preserve stock 24p (0x0880/0x0821).
+    #     - k58_ec_ae_floor_bridge (@ 0x2E1E4A): skip -256 floor drop when [+0x23D]==0 (48p/96p)
+    #       while preserving -256 for stock 24p ([+0x238]=1, [+0x23D]=1).
+    #     - k58_ec_fps_238_bridge (@ 0x7B123E): report 4795 (0x0882) / 9590 (0x5220) when [+0x23D]==0
+    #       and preserve stock 2398 when [+0x23D]==1.
+    for sym_name in ('k58_ec_ae_23d_bridge', 'k58_ec_vd_23d_bridge',
+                     'k58_ec_ae_floor_bridge', 'k58_ec_fps_238_bridge'):
+        assert sym_name in syms, sym_name
+
+    st12 = 0x0206A000
+    mu.mem_write(st12, bytes(0x300))
+
+    def run_23d_hook(site_va: int, ret_va: int, base_reg: int, mode: int, r0_in: int) -> int:
+        put32(0x011D09E8, mode)
+        mu.mem_write(st12 + 0x23D, b'\xAA')
+        mu.reg_write(arm.UC_ARM_REG_R0, r0_in)
+        mu.reg_write(arm.UC_ARM_REG_R1, 0x11223344)
+        mu.reg_write(arm.UC_ARM_REG_R2, 0x55667788)
+        mu.reg_write(base_reg, st12)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.emu_start(site_va | 1, ret_va, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == ret_va
+        assert mu.reg_read(arm.UC_ARM_REG_R1) == 0x11223344
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == 0x55667788
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        return mu.mem_read(st12 + 0x23D, 1)[0]
+
+    for site_va, ret_va, base_reg in (
+        (0x2E0F86, 0x2E0F8A, arm.UC_ARM_REG_R9),
+        (0x7A655E, 0x7A6562, arm.UC_ARM_REG_R11),
+    ):
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0882, 1) == 0
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0822, 1) == 0
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x5220, 1) == 0
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0880, 1) == 1
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0821, 1) == 1
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0880, 0) == 0
+        assert run_23d_hook(site_va, ret_va, base_reg, 0x0882, 0) == 0
+
+    def run_floor_hook(b238: int, b23d: int, tv_in: int = 5526) -> int:
+        mu.mem_write(st12 + 0x238, bytes([b238]))
+        mu.mem_write(st12 + 0x23D, bytes([b23d]))
+        mu.mem_write(st12 + 0x1B4, struct.pack('<H', tv_in))
+        mu.reg_write(arm.UC_ARM_REG_R0, tv_in)
+        mu.reg_write(arm.UC_ARM_REG_R1, 0xDEAD)
+        mu.reg_write(arm.UC_ARM_REG_R9, st12)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.emu_start(0x2E1E4A | 1, 0x2E1E5A, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == 0x2E1E5A
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        return struct.unpack('<H', mu.mem_read(st12 + 0x1B4, 2))[0]
+
+    assert run_floor_hook(1, 0, 5526) == 5526  # 48p/96p: keep 1/48s (1V)
+    assert run_floor_hook(1, 1, 5526) == 5270  # stock 24p: drop to 1/24s (2V)
+    assert run_floor_hook(0, 0, 5541) == 5541  # stock 50p/60p: untouched
+    assert run_floor_hook(0, 1, 5285) == 5285  # stock 25p/30p: untouched
+
+    def run_fps_hook(mode: int, b23d: int) -> int:
+        put32(0x011D09E8, mode)
+        mu.mem_write(st12 + 0x23D, bytes([b23d]))
+        mu.reg_write(arm.UC_ARM_REG_R0, 0)
+        mu.reg_write(arm.UC_ARM_REG_R1, 0x64)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0xABCD1234)
+        mu.reg_write(arm.UC_ARM_REG_R4, st12)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.emu_start(0x7B123E | 1, 0x7B1242, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == 0x7B1242
+        assert mu.reg_read(arm.UC_ARM_REG_R1) == 0x64
+        assert mu.reg_read(arm.UC_ARM_REG_R3) == 0xABCD1234
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        return mu.reg_read(arm.UC_ARM_REG_R0)
+
+    assert run_fps_hook(0x0882, 0) == 4795     # 5.8K 47.952p
+    assert run_fps_hook(0x0822, 0) == 4795     # 4K 3:2 47.952p
+    assert run_fps_hook(0x5220, 0) == 9590     # 3.2K 95.904p
+    assert run_fps_hook(0x0880, 1) == 2398     # stock 23.976p
+    assert run_fps_hook(0x0821, 1) == 2398     # stock S35 23.976p
+    # Whitelist guard: non-custom modes MUST stay 2398 even if [+0x23D] == 0
+    assert run_fps_hook(0x0880, 0) == 2398
+    assert run_fps_hook(0x0821, 0) == 2398
+    assert run_fps_hook(0x5002, 0) == 2398
+
+    # 2c. Verify k58_prepared_freq_bridge (@ 0x431324 in cp_BuildPreparedIspFrameConfig):
+    #     maps prepared+0x448 from 3->0 (0x0882 1V 47.952p) and 3->5 (0x5220 HFR 95.904p)
+    #     so downstream ISP/YC frame-flow does not apply 2:1 odd/even VFC frame drops,
+    #     while keeping all stock modes (0x0880, 0x0821, PAL 50p/100p) untouched.
+    assert 'k58_prepared_freq_bridge' in syms
+    prep_buf = 0x0206B000
+    mu.mem_write(prep_buf, bytes(0x600))
+
+    def run_prepared_freq_hook(mode: int, freq_in: int) -> int:
+        put32(plan_buf, mode)
+        put32(prep_buf + 0x448, 0xDEADBEEF)
+        mu.reg_write(arm.UC_ARM_REG_R0, freq_in)
+        mu.reg_write(arm.UC_ARM_REG_R2, 0x13579BDF)
+        mu.reg_write(arm.UC_ARM_REG_R4, 0xCAFEBABE)
+        mu.reg_write(arm.UC_ARM_REG_R10, prep_buf)
+        mu.reg_write(arm.UC_ARM_REG_R11, plan_buf)
+        mu.reg_write(arm.UC_ARM_REG_SP, SP)
+        mu.emu_start(0x431324 | 1, 0x431328, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_PC) == 0x431328
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == 0x13579BDF
+        assert mu.reg_read(arm.UC_ARM_REG_R10) == prep_buf
+        assert mu.reg_read(arm.UC_ARM_REG_R11) == plan_buf
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == SP
+        return get32(prep_buf + 0x448)
+
+    assert run_prepared_freq_hook(0x0882, 3) == 0  # NTSC 5.8K 47.952p -> 1V full-rate
+    assert run_prepared_freq_hook(0x0822, 3) == 0  # NTSC 4K 3:2 47.952p -> 1V full-rate
+    assert run_prepared_freq_hook(0x5220, 3) == 5  # NTSC 3.2K 95.904p -> HFR 2x-rate
+    assert run_prepared_freq_hook(0x0880, 3) == 3  # stock 23.976p FF -> untouched
+    assert run_prepared_freq_hook(0x0821, 3) == 3  # stock 23.976p S35 -> untouched
+    assert run_prepared_freq_hook(0x0882, 0) == 0  # PAL 5.8K 50p -> untouched
+    assert run_prepared_freq_hook(0x5220, 5) == 5  # PAL 3.2K 100p -> untouched
+
+    # 3. Wire begin + commit + G.internal_frequency=3 + k60_full_format_copy (0x7D50FA) survival
+    def copy_stub(uc, addr, _sz, _ud):
+        if addr == 0x585FB8:
+            uc.reg_write(arm.UC_ARM_REG_PC, uc.reg_read(arm.UC_ARM_REG_LR))
+    h_cp = mu.hook_add(UC_HOOK_CODE, copy_stub, begin=0x585FB8, end=0x585FB8)
+    try:
+        msg_buf = 0x02068000
+        def begin_commit_copy(rate_byte: int, tag: int, ilmode_in: int = 0) -> tuple[int, int, int]:
+            wire = bytearray(bytes.fromhex('050000401b000000030000000000000000000000'))
+            wire[9] = rate_byte
+            wire[19] = tag
+            mu.mem_write(msg_buf, bytes(wire))
+            put32(DESIRED_STATE + 0x2C, 0x99)
+            mu.reg_write(arm.UC_ARM_REG_R1, 3)
+            mu.reg_write(arm.UC_ARM_REG_R5, ilmode_in)
+            mu.reg_write(arm.UC_ARM_REG_R6, msg_buf)
+            mu.reg_write(arm.UC_ARM_REG_R8, DESIRED_STATE)
+            mu.reg_write(arm.UC_ARM_REG_SP, SP)
+            mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+            mu.emu_start(syms['k60_full_format_begin'] | 1, STOP, count=5000)
+            mu.reg_write(arm.UC_ARM_REG_R0, 0)
+            mu.reg_write(arm.UC_ARM_REG_R6, msg_buf)
+            mu.reg_write(arm.UC_ARM_REG_R8, DESIRED_STATE)
+            mu.reg_write(arm.UC_ARM_REG_SP, SP)
+            mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+            mu.emu_start(syms['k60_full_format_end'] | 1, STOP, count=5000)
+            des_code = get32(desired) & 15
+            g_freq = get32(DESIRED_STATE + 0x2C)
+            put32(snapshot, 0)
+            mu.reg_write(arm.UC_ARM_REG_R0, B)
+            mu.reg_write(arm.UC_ARM_REG_R1, DESIRED_STATE)
+            mu.reg_write(arm.UC_ARM_REG_R2, 0xD14)
+            mu.reg_write(arm.UC_ARM_REG_SP, SP)
+            mu.reg_write(arm.UC_ARM_REG_LR, STOP | 1)
+            mu.emu_start(0x7D50FA | 1, 0x7D50FE, count=5000)
+            return des_code, get32(snapshot) & 15, g_freq
+
+        assert begin_commit_copy(1, 0xAD, 0) == (10, 10, 3)  # NTSC 5.8K 4K -> G+0x2C = 3 (47.952 Hz MTG)
+        assert begin_commit_copy(1, 0xAE, 0) == (11, 11, 3)  # NTSC 5.8K HD -> G+0x2C = 3 (47.952 Hz MTG)
+        assert begin_commit_copy(1, 0xAF, 0) == (0, 0, 0)    # 96p isolated to feat/ntsc-96p -> rejected here
+        assert begin_commit_copy(1, 0xB0, 0) == (13, 13, 3)  # NTSC 4K 3:2 48p -> G+0x2C = 3 (47.952 Hz MTG)
+        assert begin_commit_copy(0, 0xAD, 0) == (0, 0, 0)    # untagged/wrong rate -> restores G+0x2C = 0
+        assert begin_commit_copy(0, 0xAE, 0) == (0, 0, 0)
+        assert begin_commit_copy(0, 0xB0, 0) == (0, 0, 0)
+        assert begin_commit_copy(2, 0x00, 3) == (0, 0, 3)    # native 24p (rate=2, ilmode=3) -> stays 3
+        assert begin_commit_copy(1, 0xA9, 0) == (5, 5, 0)    # PAL 5.8K 4K -> stays 0
+        assert begin_commit_copy(1, 0xAA, 0) == (6, 6, 0)    # PAL 5.8K HD -> stays 0
+    finally:
+        mu.hook_del(h_cp)
+
+    return ['cp_ntsc_48p_native_mtg_handoff_and_1v_divisor_verified']
+
+
+def verify_eshutter_12800_hook(cp_dir: Path) -> list[str]:
+    """Unicorn verification of pure electronic shutter Phase 2 dynamic unlock hook.
+
+    Verifies:
+      1. Exact patched BL encoding at 0x2CC412 -> k60_eshutter_max_tv_bridge.
+      2. Real ROM flow 0x2CC3C0..0x2CC43E for 14-bit (1/12800 & 1/12000) vs 12-bit
+         (1/25600 & 1/16000) across FF/APS-C, Silent vs Mech/EFCS, Still vs Movie/S&Q,
+         1/3 EV vs 1/2 EV step modes, stock 0->0x1C00 fallback, and non-lowering invariant.
+      3. Direct bridge ABI hygiene (all regs except R4/APSR & SP preserved, unsigned LO boundary
+         0x1DA9/0x1DAA/0x1DAB/0x8000, R4==0 fast-exit, silent_mode==2, shoot_mode==4).
+      4. Native 1/3 EV (0x2C54F4) & 1/2 EV (0x7B1AFA) fraction tables + real P-mode dial
+         stepping via cp_Ec_StepDialShutterTv (0x7818FA) through 1/12800 and 1/25600.
+    """
+    from unicorn import arm_const as arm
+
+    mu, meta, cp_bin, syms = load_cp_uc(cp_dir)
+    if not meta.get('eshutter_12800'):
+        return ['eshutter_12800_disabled']
+
+    assert 'k60_eshutter_max_tv_bridge' in syms
+    bridge_va = syms['k60_eshutter_max_tv_bridge'] & ~1
+    # 1. Verify exact patched 4-byte Thumb-2 BL at 0x2CC412 -> bridge_va
+    patched = cp_bin[0x2CC412 - BASE:0x2CC412 - BASE + 4]
+    assert patched != bytes.fromhex('b4f8b840'), '0x2CC412 still unpatched'
+    hw1, hw2 = struct.unpack('<HH', patched)
+    assert (hw1 & 0xF800) == 0xF000 and (hw2 & 0xD000) == 0xD000, patched.hex()
+    s = (hw1 >> 10) & 1
+    j1, j2 = (hw2 >> 13) & 1, (hw2 >> 11) & 1
+    i1, i2 = 1 ^ j1 ^ s, 1 ^ j2 ^ s
+    imm25 = (s << 24) | (i1 << 23) | (i2 << 22) | ((hw1 & 0x3FF) << 12) | ((hw2 & 0x7FF) << 1)
+    if s:
+        imm25 -= 1 << 25
+    assert (0x2CC412 + 4 + imm25) == bridge_va, (hex(0x2CC412 + 4 + imm25), hex(bridge_va))
+
+    state12 = 0x02020000
+    out_a6 = 0x02024000
+    sp_base = 0x02060000
+    frame_r7 = 0x02060200
+    stop = 0x0207F000
+    mu.mem_write(stop, b'\x00\xbf\x00\xbf')
+
+    def run_range_slice(
+        mech_tv: int, silent_mode: int, shoot_mode: int, efcs: int = 0, step_mode: int = 1,
+        fmt_mask: int = 2, raw_type: int = 1, cap_mode: int = 0, apsc: int = 0, hw_cap: int = 3,
+    ) -> tuple[int, int, int]:
+        mu.mem_write(0x0148A4CE, bytes(0xC0))
+        mu.mem_write(0x0148A586, struct.pack('<H', mech_tv))
+        mu.mem_write(0x0143C738, struct.pack('<I', hw_cap))
+        mu.mem_write(0x011CF970, struct.pack('<II', fmt_mask, raw_type))
+        mu.mem_write(0x011CF9B4, struct.pack('<I', cap_mode))
+        mu.mem_write(state12, bytes(0xE00))
+        mu.mem_write(state12 + 0x274, struct.pack('<I', apsc))
+        mu.mem_write(state12 + 0x314, struct.pack('<I', shoot_mode))
+        mu.mem_write(state12 + 0x350, struct.pack('<I', step_mode))
+        mu.mem_write(state12 + 0x4A8, struct.pack('<I', silent_mode))
+        mu.mem_write(state12 + 0x4B0, struct.pack('<I', 1))
+        mu.mem_write(state12 + 0x4D4, struct.pack('<I', efcs))
+        mu.mem_write(state12 + 0x804, struct.pack('<I', 2))
+        mu.mem_write(state12 + 0xD6A, b'\x00')
+        mu.mem_write(out_a6, bytes(0x100))
+        # 0x2CC422: f868 = LDR R0, [R7, #0x0C] loads a6
+        mu.mem_write(frame_r7 + 0x0C, struct.pack('<I', out_a6))
+
+        mu.reg_write(arm.UC_ARM_REG_R11, state12)
+        mu.reg_write(arm.UC_ARM_REG_R7, frame_r7)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_R1, 0x11112222)
+        mu.reg_write(arm.UC_ARM_REG_R2, 0x33334444)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0x55556666)
+        mu.reg_write(arm.UC_ARM_REG_R5, 0x77778888)
+        mu.reg_write(arm.UC_ARM_REG_R6, 0x9999AAAA)
+        mu.reg_write(arm.UC_ARM_REG_R8, 0xBBBBCCCC)
+        mu.reg_write(arm.UC_ARM_REG_R12, 0xDDDDEEEE)
+        mu.emu_start(0x2CC3C0 | 1, 0x2CC43E, count=200)
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == sp_base
+        assert mu.reg_read(arm.UC_ARM_REG_R2) == 0x33334444
+        assert mu.reg_read(arm.UC_ARM_REG_R3) == 0x55556666
+        assert mu.reg_read(arm.UC_ARM_REG_R6) == 0x9999AAAA
+        assert mu.reg_read(arm.UC_ARM_REG_R8) == 0xBBBBCCCC
+        assert mu.reg_read(arm.UC_ARM_REG_R11) == state12
+        assert mu.reg_read(arm.UC_ARM_REG_R12) == 0xDDDDEEEE
+        r4_tv = mu.reg_read(arm.UC_ARM_REG_R4)
+        a6_84, a6_86, a6_88 = struct.unpack('<3H', mu.mem_read(out_a6 + 0x84, 6))
+        assert a6_84 == r4_tv and a6_88 == r4_tv and a6_86 == 0x0B00
+        return r4_tv, a6_84, a6_88
+
+    # 2. Pure electronic shutter (Silent ON) in 14-bit Still mode: 1/3 EV -> 0x1DAA, 1/2 EV -> 0x1D80
+    assert run_range_slice(0x1D00, silent_mode=1, shoot_mode=0, efcs=1, step_mode=1)[0] == 0x1DAA
+    assert run_range_slice(0x1D00, silent_mode=1, shoot_mode=0, efcs=0, step_mode=1)[0] == 0x1DAA
+    assert run_range_slice(0x1D00, silent_mode=1, shoot_mode=0, efcs=1, step_mode=2)[0] == 0x1D80
+
+    # 2b. Phase 2: 12-bit Still (0xA100/0xA130) -> 1/3 EV 0x1EAA (1/25600), 1/2 EV 0x1E00 (1/16000)
+    for fmt_mask, raw_type in ((1, 3), (4, 3), (2, 0), (3, 0), (6, 0)):
+        for cap_mode in (1, 2, 25, 26, 27):
+            assert run_range_slice(0x1D00, 1, 0, step_mode=1, fmt_mask=fmt_mask, raw_type=raw_type, cap_mode=cap_mode, apsc=0)[0] == 0x1EAA
+            assert run_range_slice(0x1D00, 1, 0, step_mode=1, fmt_mask=fmt_mask, raw_type=raw_type, cap_mode=cap_mode, apsc=1)[0] == 0x1EAA
+            assert run_range_slice(0x1D00, 1, 0, step_mode=2, fmt_mask=fmt_mask, raw_type=raw_type, cap_mode=cap_mode, apsc=0)[0] == 0x1E00
+            assert run_range_slice(0x1D00, 1, 0, step_mode=2, fmt_mask=fmt_mask, raw_type=raw_type, cap_mode=cap_mode, apsc=1)[0] == 0x1E00
+    # 2c. Phase 2 fail-safe to 14-bit: Single/Single-Brk/WB-Brk, out-of-range cap_mode, Lossless/Uncomp RAW, JPEG+HEIF(5), or missing hw_cap bit
+    for kw in (
+        dict(fmt_mask=3, raw_type=1, cap_mode=1),          # Lossless/Uncompressed RAW in Cont -> 14-bit
+        dict(fmt_mask=2, raw_type=1, cap_mode=26),         # Lossless/Uncompressed RAW in Hi+ -> 14-bit
+        dict(fmt_mask=3, raw_type=0, cap_mode=0),          # Single shot Compressed RAW -> 14-bit
+        dict(fmt_mask=1, raw_type=3, cap_mode=3),          # WB/DRO Bracket JPEG -> 14-bit
+        dict(fmt_mask=1, raw_type=3, cap_mode=23),         # Single/Focus Bracket JPEG -> 14-bit
+        dict(fmt_mask=1, raw_type=3, cap_mode=28),         # cap_mode - 1 = 27 > 0x1A -> 14-bit
+        dict(fmt_mask=1, raw_type=3, cap_mode=0xFFFFFFFF), # Unsigned wrap guard -> 14-bit
+        dict(fmt_mask=5, raw_type=3, cap_mode=26),         # Dual JPEG+HEIF -> 14-bit (matches sub_A2A91E)
+        dict(fmt_mask=0, raw_type=0, cap_mode=26),         # Uninitialized snapshot -> 14-bit
+        dict(fmt_mask=3, raw_type=0, cap_mode=26, apsc=0, hw_cap=2),  # FF bit0 missing -> 14-bit
+        dict(fmt_mask=3, raw_type=0, cap_mode=26, apsc=1, hw_cap=1),  # APS-C bit1 missing -> 14-bit
+    ):
+        assert run_range_slice(0x1D00, 1, 0, step_mode=1, **kw)[0] == 0x1DAA, kw
+        assert run_range_slice(0x1D00, 1, 0, step_mode=2, **kw)[0] == 0x1D80, kw
+
+    # 3. Mechanical shutter & EFCS (Silent OFF) -> strictly locked at 1/8000 (0x1D00) EVEN in 12-bit Cont Hi+
+    assert run_range_slice(0x1D00, silent_mode=0, shoot_mode=0, efcs=0, step_mode=1, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1D00
+    assert run_range_slice(0x1D00, silent_mode=0, shoot_mode=0, efcs=1, step_mode=1, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1D00
+    assert run_range_slice(0x1D00, silent_mode=0, shoot_mode=0, efcs=1, step_mode=2, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1D00
+    assert run_range_slice(0x1D00, silent_mode=2, shoot_mode=0, efcs=0, step_mode=1, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1D00
+
+    # 4. Movie / S&Q non-still modes {1, 2, 3} -> stay 1/8000 even if silent_mode==1 & 12-bit Cont; mode 4 allowed
+    for non_still in (1, 2, 3):
+        assert run_range_slice(0x1D00, silent_mode=1, shoot_mode=non_still, step_mode=1, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1D00
+    assert run_range_slice(0x1D00, silent_mode=1, shoot_mode=4, step_mode=1)[0] == 0x1DAA
+
+    # 5. Stock 0 -> 0x1C00 fallback preserved when NVRAM baseline is 0
+    assert run_range_slice(0x0000, silent_mode=1, shoot_mode=0, fmt_mask=3, raw_type=0, cap_mode=26)[0] == 0x1C00
+    assert run_range_slice(0x0000, silent_mode=0, shoot_mode=0)[0] == 0x1C00
+
+    # 6. Direct bridge register-hygiene & boundary checks (incl. R4==0 fast exit & 0x8000 unsigned LO)
+    sentinels = {
+        arm.UC_ARM_REG_R0: 0xCAFEBABE, arm.UC_ARM_REG_R1: 0x11223344,
+        arm.UC_ARM_REG_R2: 0x22334455, arm.UC_ARM_REG_R3: 0x33445566,
+        arm.UC_ARM_REG_R5: 0x55667788, arm.UC_ARM_REG_R6: 0x66778899,
+        arm.UC_ARM_REG_R7: 0x778899AA, arm.UC_ARM_REG_R8: 0x8899AABB,
+        arm.UC_ARM_REG_R10: 0xAABBCCDD, arm.UC_ARM_REG_R12: 0xCCDDEEFF,
+    }
+    for mech_tv, step_mode, cap_mode, raw_type, exp_r4 in (
+        (0x0000, 1, 26, 0, 0x0000),
+        (0x1DA9, 1, 0,  1, 0x1DAA),
+        (0x1DAA, 1, 0,  1, 0x1DAA),
+        (0x1DAB, 1, 0,  1, 0x1DAB),
+        (0x8000, 1, 26, 0, 0x8000),
+        (0x1D7F, 2, 0,  1, 0x1D80),
+        (0x1D80, 2, 0,  1, 0x1D80),
+        (0x1D81, 2, 0,  1, 0x1D81),
+        (0x1EA9, 1, 26, 0, 0x1EAA),
+        (0x1EAA, 1, 26, 0, 0x1EAA),
+        (0x1EAB, 1, 26, 0, 0x1EAB),
+        (0x1DFF, 2, 26, 0, 0x1E00),
+        (0x1E00, 2, 26, 0, 0x1E00),
+        (0x1E01, 2, 26, 0, 0x1E01),
+    ):
+        mu.mem_write(0x0148A586, struct.pack('<H', mech_tv))
+        mu.mem_write(0x0143C738, struct.pack('<I', 3))
+        mu.mem_write(0x011CF970, struct.pack('<II', 3, raw_type))
+        mu.mem_write(0x011CF9B4, struct.pack('<I', cap_mode))
+        mu.mem_write(state12 + 0x274, struct.pack('<I', 0))
+        mu.mem_write(state12 + 0x4A8, struct.pack('<I', 1))
+        mu.mem_write(state12 + 0x314, struct.pack('<I', 0))
+        mu.mem_write(state12 + 0x350, struct.pack('<I', step_mode))
+        for reg, val in sentinels.items():
+            mu.reg_write(reg, val)
+        mu.reg_write(arm.UC_ARM_REG_R4, 0x0148A4CE)
+        mu.reg_write(arm.UC_ARM_REG_R11, state12)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(bridge_va | 1, stop, count=96)
+        for reg, val in sentinels.items():
+            assert mu.reg_read(reg) == val, (hex(mech_tv), reg)
+        assert mu.reg_read(arm.UC_ARM_REG_R4) == exp_r4, (hex(mech_tv), step_mode, cap_mode, hex(mu.reg_read(arm.UC_ARM_REG_R4)))
+        assert mu.reg_read(arm.UC_ARM_REG_SP) == sp_base
+
+    # 7. Native 1/3 EV (0x2C54F4) and 1/2 EV (0x7B1AFA) fraction lookup (1/8000..1/25600)
+    num_p, den_p = 0x02025000, 0x02025004
+    for tv, exp_den in ((0x1D00, 8000), (0x1D55, 10000), (0x1DAA, 12800), (0x1E00, 16000), (0x1E55, 20000), (0x1EAA, 25600)):
+        mu.reg_write(arm.UC_ARM_REG_R0, tv)
+        mu.reg_write(arm.UC_ARM_REG_R1, num_p)
+        mu.reg_write(arm.UC_ARM_REG_R2, den_p)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(0x2C54F4 | 1, stop, count=200)
+        assert (struct.unpack('<H', mu.mem_read(num_p, 2))[0], struct.unpack('<I', mu.mem_read(den_p, 4))[0]) == (1, exp_den)
+    for tv, exp_den in ((0x1D00, 8000), (0x1D80, 12000), (0x1E00, 16000)):
+        mu.reg_write(arm.UC_ARM_REG_R0, state12)
+        mu.reg_write(arm.UC_ARM_REG_R1, tv)
+        mu.reg_write(arm.UC_ARM_REG_R2, num_p)
+        mu.reg_write(arm.UC_ARM_REG_R3, den_p)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(0x7B1AFA | 1, stop, count=200)
+        assert (struct.unpack('<H', mu.mem_read(num_p, 2))[0], struct.unpack('<I', mu.mem_read(den_p, 4))[0]) == (1, exp_den)
+
+    # 8. Real P-mode Program Shift via cp_Ec_StepDialShutterTv (0x7818FA):
+    #    14-bit (1/12800 & 1/12000) and 12-bit (1/25600 & 1/16000) round-trip cleanly with zero off-grid drift.
+    a3_pair = 0x02026000
+    def step_dial(step_mode: int, max_tv: int, start_av: int, start_tv: int, clicks: int) -> tuple[int, int]:
+        mu.mem_write(state12, bytes(0xE00))
+        mu.mem_write(state12 + 0x350, struct.pack('<I', step_mode))
+        mu.mem_write(state12 + 0x494, struct.pack('<b', clicks))
+        mu.mem_write(out_a6, bytes(0x100))
+        mu.mem_write(out_a6 + 78, struct.pack('<H', 0x1000))   # min Av
+        mu.mem_write(out_a6 + 80, struct.pack('<H', 0x1C00))   # max Av
+        mu.mem_write(out_a6 + 90, struct.pack('<H', 0x0B00))   # min Tv
+        mu.mem_write(out_a6 + 92, struct.pack('<H', max_tv))   # max Tv
+        mu.mem_write(a3_pair, struct.pack('<HHH', start_av, 0, start_tv))
+        mu.reg_write(arm.UC_ARM_REG_R0, state12)
+        mu.reg_write(arm.UC_ARM_REG_R1, out_a6)
+        mu.reg_write(arm.UC_ARM_REG_R2, a3_pair)
+        mu.reg_write(arm.UC_ARM_REG_R3, 0)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(0x7818FA | 1, stop, count=2000)
+        av, _, tv = struct.unpack('<HHH', mu.mem_read(a3_pair, 6))
+        return av, tv
+
+    # 14-bit 1/3 EV: 0x1D00 -> +1 = 0x1D55 -> +1 = 0x1DAA -> clamp -> -2 = 0x1D00
+    av, tv = step_dial(1, 0x1DAA, 0x1600, 0x1D00, +1)
+    assert (av, tv) == (0x1600 - 0x55, 0x1D55), (hex(av), hex(tv))
+    av, tv = step_dial(1, 0x1DAA, av, tv, +1)
+    assert (av, tv) == (0x1600 - 0xAA, 0x1DAA), (hex(av), hex(tv))
+    av_c, tv_c = step_dial(1, 0x1DAA, av, tv, +1)
+    assert (av_c, tv_c) == (av, 0x1DAA), (hex(av_c), hex(tv_c))
+    av_b, tv_b = step_dial(1, 0x1DAA, av, tv, -2)
+    assert (av_b, tv_b) == (0x1600, 0x1D00), (hex(av_b), hex(tv_b))
+
+    # 12-bit 1/3 EV: 0x1D00 -> 5 clicks (stock 0x55 = 256//3 stride) -> 0x1EA9 (1/25600),
+    # +1 more click clamps at 0x1EAA (1/25600), and every stepped value maps cleanly via 0x2C54F4.
+    av, tv = 0x1600, 0x1D00
+    for exp_tv, exp_den in (
+        (0x1D55, 10000),
+        (0x1DAA, 12800),
+        (0x1DFF, 16000),
+        (0x1E54, 20000),
+        (0x1EA9, 25600),
+    ):
+        av, tv = step_dial(1, 0x1EAA, av, tv, +1)
+        assert tv == exp_tv, (hex(av), hex(tv), hex(exp_tv))
+        mu.reg_write(arm.UC_ARM_REG_R0, tv)
+        mu.reg_write(arm.UC_ARM_REG_R1, num_p)
+        mu.reg_write(arm.UC_ARM_REG_R2, den_p)
+        mu.reg_write(arm.UC_ARM_REG_SP, sp_base)
+        mu.reg_write(arm.UC_ARM_REG_LR, stop | 1)
+        mu.emu_start(0x2C54F4 | 1, stop, count=200)
+        assert (struct.unpack('<H', mu.mem_read(num_p, 2))[0], struct.unpack('<I', mu.mem_read(den_p, 4))[0]) == (1, exp_den)
+    av_c, tv_c = step_dial(1, 0x1EAA, av, tv, +1)
+    assert tv_c == 0x1EAA, (hex(av_c), hex(tv_c))
+    av_c2, tv_c2 = step_dial(1, 0x1EAA, av_c, tv_c, +1)
+    assert (av_c2, tv_c2) == (av_c, 0x1EAA), (hex(av_c2), hex(tv_c2))
+    av_b, tv_b = step_dial(1, 0x1EAA, av, tv, -5)
+    assert (av_b, tv_b) == (0x1600, 0x1D00), (hex(av_b), hex(tv_b))
+
+    # 14-bit & 12-bit 1/2 EV: 0x1D00 -> 0x1D80 (1/12000) -> 0x1E00 (1/16000) -> clamp -> -2 = 0x1D00
+    av, tv = step_dial(2, 0x1D80, 0x1600, 0x1D00, +1)
+    assert (av, tv) == (0x1580, 0x1D80), (hex(av), hex(tv))
+    av_b, tv_b = step_dial(2, 0x1D80, av, tv, -1)
+    assert (av_b, tv_b) == (0x1600, 0x1D00), (hex(av_b), hex(tv_b))
+    av, tv = step_dial(2, 0x1E00, 0x1600, 0x1D00, +2)
+    assert (av, tv) == (0x1500, 0x1E00), (hex(av), hex(tv))
+    av_c, tv_c = step_dial(2, 0x1E00, av, tv, +1)
+    assert (av_c, tv_c) == (0x1500, 0x1E00), (hex(av_c), hex(tv_c))
+    av_b, tv_b = step_dial(2, 0x1E00, av, tv, -2)
+    assert (av_b, tv_b) == (0x1600, 0x1D00), (hex(av_b), hex(tv_b))
+
+    return ['cp_eshutter_phase2_14bit_12800_12bit_25600_isolation_and_dial_verified']
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cp-dir', type=Path, default=ROOT / 'build/dev/cp-hs58k')
@@ -1944,8 +2444,13 @@ def main() -> int:
         pfr_guard = verify_splitee_pfr_guard(cp_dir)
         esram_guard = verify_esram_core_guard(cp_dir)
         lmb_100p = verify_lmb_100p_bridge(cp_dir)
+        ntsc_48p = verify_ntsc_48p_cp(cp_dir)
+        eshutter_12800 = verify_eshutter_12800_hook(cp_dir)
+    else:
+        ntsc_48p = None
+        eshutter_12800 = None
     mlut = verify_mlut_unicorn(cp_dir)
-    print(json.dumps({'status': 'PASS', 'cp': core, 'rect': rect, 'raw_fmt': raw_fmt, 'pfr_guard': pfr_guard, 'esram_guard': esram_guard, 'lmb_100p': lmb_100p, 'mlut': mlut}, indent=2))
+    print(json.dumps({'status': 'PASS', 'cp': core, 'rect': rect, 'raw_fmt': raw_fmt, 'pfr_guard': pfr_guard, 'esram_guard': esram_guard, 'lmb_100p': lmb_100p, 'ntsc_48p': ntsc_48p, 'eshutter_12800': eshutter_12800, 'mlut': mlut}, indent=2))
     return 0
 
 

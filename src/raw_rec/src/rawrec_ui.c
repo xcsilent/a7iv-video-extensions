@@ -87,14 +87,40 @@ static void rawrec_on_rec_time(void *x0, void *x1, void *x2, void *x3, ui_upd4_f
     int show = __atomic_load_n(&g_ui_rec_show, __ATOMIC_ACQUIRE);
     uint64_t s0 = __atomic_load_n(&g_ui_rec_start_ns, __ATOMIC_ACQUIRE);
     if (!show || !s0 || !x3) {
+#if defined(RAWREC_CORE_BUILD) && defined(__linux__) && defined(SYS_gettid)
+        if (__atomic_exchange_n(&g_ui_thread_pinned, 0, __ATOMIC_ACQ_REL) != 0) {
+            __atomic_store_n(&g_ui_thread_tid, (pid_t)0, __ATOMIC_RELEASE);
+            set_thread_cpu_mask(0U);
+        }
+#endif
         orig(x0, x1, x2, x3);
         return;
     }
+#if defined(RAWREC_CORE_BUILD) && defined(__linux__) && defined(SYS_gettid)
+    /* Pin Sony's UI updater thread to idle CPU0 for the duration of REC so it is never
+     * scheduled onto CPU 1/2/3 behind our 5 SCHED_RR DMA/copy/UASP threads (restored on stop). */
+    if (__atomic_exchange_n(&g_ui_thread_pinned, 1, __ATOMIC_ACQ_REL) == 0) {
+        pid_t tid = (pid_t)syscall(SYS_gettid);
+        if (tid > 0) {
+            __atomic_store_n(&g_ui_thread_tid, tid, __ATOMIC_RELEASE);
+            set_thread_cpu_mask(1U << 0);
+            /* Close TOCTOU window: if REC stopped before set_thread_cpu_mask took effect, unpin immediately. */
+            if (!__atomic_load_n(&g_ui_rec_show, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_ui_thread_tid, (pid_t)0, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_ui_thread_pinned, 0, __ATOMIC_RELEASE);
+                set_thread_cpu_mask(0U);
+            }
+        }
+    }
+#endif
     uint32_t tmp[40];
     memcpy(tmp, x3, sizeof(tmp));
     uint64_t now = now_ns();
     uint32_t sec = (now >= s0) ? (uint32_t)((now - s0) / 1000000000ULL)
                                : __atomic_load_n(&g_ui_rec_sec, __ATOMIC_RELAXED);
+#if defined(RAWREC_CORE_BUILD)
+    __atomic_store_n(&g_ui_drawn_sec, sec, __ATOMIC_RELEASE);
+#endif
     tmp[0x60U / 4U] = sec;
     uint8_t *b = (uint8_t *)tmp;
     b[0x80U] = (uint8_t)((sec / 3600U) % 100U);

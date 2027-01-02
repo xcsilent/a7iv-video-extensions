@@ -304,7 +304,7 @@ def verify_image(directory):
         st = get(syms['k60_stream_bound'])
         # Fixed offsets derived from C layout; family/diag ABI remains fixed.
         if meta.get('protocol_build') in ('0x4b3236ef', '0x4b3236f0', '0x4b3236f2'):
-            assert get(st + 56) == (49256 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else 46344))
+            assert get(st + 56) == (49880 if meta.get('k32_100p') else (47800 if meta.get('s35_35k_og') else 46344))
         elif meta.get('protocol_build') in ('0x4b3236eb', '0x4b3236ec', '0x4b3236ed'):
             assert get(st + 56) == 44888
         elif meta.get('protocol_build') == '0x4b3236ee':
@@ -400,8 +400,8 @@ def verify_image(directory):
     assert select() == 0x1234
     assert call('k60_profile_plan_wh', source) == 0
     assert call('k60_metadata_filter', owner, 0x43A735, 0, argv) == 0
-    # Both copy bridges reject every reserved protocol code & accept 0xA5 (code=8).
-    reserved = (0, 1, 10, 11, 15) if meta.get('k32_100p') else ((0, 1, 9, 10, 15) if meta.get('s35_35k_og') else ((0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7))))
+    # Both copy bridges reject reserved protocol codes (0, 1, 12, 14, 15) & accept 0xA5..0xAE + 0xB0 (codes 2..11, 13).
+    reserved = (0, 1, 12, 14, 15) if meta.get('k32_100p') else ((0, 1, 9, 10, 15) if meta.get('s35_35k_og') else ((0, 1) if meta.get('s35_og') else ((0, 1, 7) if meta.get('hs58k') else (0, 1, 5, 6, 7))))
     for code in reserved:
         put(syms['k60_full_format_desired'], 0x100 | code)
         call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
@@ -420,6 +420,20 @@ def verify_image(directory):
         mu.mem_write(message, bytes(wire100))
         call('k60_full_format_commit', message)
         assert (get(syms['k60_full_format_desired']) & 15) == 0
+        # Stage 2a NTSC 4K 3:2 47.952p (0xB0 -> code 13); 0xAF isolated to feat/ntsc-96p
+        w_ntsc = bytearray(WIRES['full60'])
+        w_ntsc[9] = 1
+        w_ntsc[19] = 0xB0
+        mu.mem_write(message, bytes(w_ntsc))
+        call('k60_full_format_commit', message)
+        assert (get(syms['k60_full_format_desired']) & 15) == 13
+        assert get(0x010FE5FC) == 3
+        call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)
+        assert (get(syms['k60_full_format_snapshot']) & 15) == 13
+        # Restore desired/g_freq cleanly
+        put(0x010FE5FC, 0)
+        put(syms['k60_full_format_desired'], 0)
+        put(syms['k60_full_format_snapshot'], 0)
     if meta.get('s35_35k_og'):
         put(syms['k60_full_format_desired'], 0x100 | 8)
         call('k60_full_format_copy', B, DESIRED_STATE, 0xD14)

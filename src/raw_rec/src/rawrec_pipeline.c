@@ -15,6 +15,7 @@ static int flush_direct_span(rec_ctx_t *ctx, size_t off, uint32_t len) {
         pthread_mutex_lock(&ctx->mu);
         ctx->io_error = 1;
         ctx->io_error_rc = wr;
+        pthread_cond_broadcast(&ctx->has_space);
         pthread_mutex_unlock(&ctx->mu);
         return -1;
     }
@@ -26,6 +27,7 @@ static int flush_direct_span(rec_ctx_t *ctx, size_t off, uint32_t len) {
         double per_4m_ms = wms * ((double)ALIGNED_IO_CHUNK / (double)len);
         if (per_4m_ms > ctx->max_sd_ms) ctx->max_sd_ms = per_4m_ms;
     }
+    pthread_cond_broadcast(&ctx->has_space);
     pthread_mutex_unlock(&ctx->mu);
     return 0;
 }
@@ -97,7 +99,7 @@ static void retire_qd2_worker(rec_ctx_t *ctx, io_qd2_worker_t w[2],
     if (rc != 0) {
         ctx->io_error = 1;
         ctx->io_error_rc = rc;
-    } else {
+    } else if (!ctx->io_error) {
         ctx->read_pos += (uint64_t)len;
         ctx->io_writes++;
         ctx->sum_sd_ms += wms;
@@ -106,6 +108,7 @@ static void retire_qd2_worker(rec_ctx_t *ctx, io_qd2_worker_t w[2],
             if (per_4m_ms > ctx->max_sd_ms) ctx->max_sd_ms = per_4m_ms;
         }
     }
+    pthread_cond_broadcast(&ctx->has_space);
     pthread_mutex_unlock(&ctx->mu);
 
     *pending_head ^= 1U;
@@ -189,10 +192,13 @@ static void *sd_writer_thread(void *arg) {
         uint64_t avail_new = wpos_snap - submit_pos;
         if (avail_new >= (uint64_t)WRITER_MIN_IO_CHUNK && pending_cnt < (qd2_ok ? 2U : 1U)) {
             size_t off = (size_t)(submit_pos % (uint64_t)ctx->ring_bytes);
-            /* Dynamically coalesce contiguous 4 MiB multiples up to WRITER_MAX_IO_CHUNK (16 MiB on SSD) */
+            /* Under QD=2, cap each flight to WRITER_MIN_IO_CHUNK (8 MiB, 2x8=16 MiB total in flight)
+             * to keep 32 MiB+ of the 64 MiB ring free as jitter cushion and advance read_pos twice as fast.
+             * Under BOT (QD=1), coalesce up to WRITER_MAX_IO_CHUNK (16 MiB) when backlog builds. */
             uint64_t max_contig = (uint64_t)(ctx->ring_bytes - off);
+            uint64_t max_chunk = qd2_ok ? (uint64_t)WRITER_MIN_IO_CHUNK : (uint64_t)WRITER_MAX_IO_CHUNK;
             uint64_t want = avail_new;
-            if (want > (uint64_t)WRITER_MAX_IO_CHUNK) want = (uint64_t)WRITER_MAX_IO_CHUNK;
+            if (want > max_chunk) want = max_chunk;
             if (want > max_contig) want = max_contig;
             want &= ~((uint64_t)ALIGNED_IO_CHUNK - 1ULL);
             if (want < (uint64_t)ALIGNED_IO_CHUNK) want = (uint64_t)ALIGNED_IO_CHUNK;
@@ -275,17 +281,25 @@ static void *sd_writer_thread(void *arg) {
     return NULL;
 }
 
-/* ---------- Pipelined Multi-Slot DMM -> Ring Streaming Copy Thread ---------- */
-#define DMM_MAX_SLOTS 3U
+/* ---------- Pipelined Multi-Slot / Striped DMM -> Ring Streaming Copy Thread ---------- */
+#define DMM_MAX_SLOTS 6U
+#define DMM_QUEUE_CAP 16U /* > 2 * DMM_MAX_SLOTS so abort_frame sentinels can never overflow ring queue */
 
 typedef struct {
-    uint32_t       slot_idx;
-    uint64_t       ts_ns;
-    p1_meta_snap_t p1;
-    uint32_t       lmb_seq;
-    uint8_t        f_flags;
-    uint8_t        gyro_slots;
-    uint16_t       gyro_bytes;
+    uint32_t       slot_idx;      /* 0..num_slots-1, or DMM_MAX_SLOTS for abort sentinel */
+    uint8_t        stripe_idx;    /* 0..num_stripes-1 */
+    uint8_t        num_stripes;   /* 1 (full-frame) or 4 (striped within 20 MiB DMM) */
+    uint8_t        abort_frame;   /* 1 to discard in-progress striped frame without committing */
+    uint8_t        pad_b;
+    uint32_t       stripe_off;    /* byte offset inside frame pixels */
+    uint32_t       stripe_len;    /* byte length of this stripe */
+    uint32_t       frame_seq;     /* monotonic capture seq (advances across drops for seq_mode=1) */
+    uint64_t       ts_ns;         /* frame timestamp (valid on final stripe) */
+    p1_meta_snap_t p1;            /* valid on final stripe */
+    uint32_t       lmb_seq;       /* valid on final stripe */
+    uint8_t        f_flags;       /* valid on final stripe */
+    uint8_t        gyro_slots;    /* valid on final stripe */
+    uint16_t       gyro_bytes;    /* valid on final stripe */
     unsigned char  gyro_buf[P2_GYRO_INLINE_MAX];
 } dmm_job_t;
 
@@ -294,8 +308,9 @@ typedef struct {
     pthread_cond_t  cv_job;
     pthread_cond_t  cv_slot_free;
     uint32_t        num_slots;
+    uint32_t        num_stripes;
     int             slot_busy[DMM_MAX_SLOTS];
-    dmm_job_t       jobs[DMM_MAX_SLOTS];
+    dmm_job_t       jobs[DMM_QUEUE_CAP];
     uint32_t        q_head;
     uint32_t        q_tail;
     uint32_t        q_count;
@@ -311,10 +326,84 @@ typedef struct {
     /* Owned by dmm_copy_thread, read by handle_rec after pthread_join */
     uint64_t        frames_copied;
     uint64_t        ring_drops;
+    uint64_t        drops_before_last_commit;
     uint64_t        first_rdrop_ns;
+    int             slow_stop_req;
     double          sum_copy_ms;
     double          max_copy_ms;
 } dmm_pipe_t;
+
+/* Sustained slow-storage auto-stop thresholds (prevents single transient SSD GC/FTL hiccups
+ * from aborting recording while still halting cleanly when bitrate genuinely exceeds storage). */
+#define SLOW_STOP_CONSEC_DROPS  3U
+#define SLOW_STOP_WINDOW_DROPS  5U
+#define SLOW_STOP_WINDOW_NS     10000000000ULL
+
+static int ring_wait_for_space(rec_ctx_t *ctx, uint64_t need, uint32_t max_wait_ms,
+                               uint64_t *out_wpos, int *out_io_err) {
+    struct timespec dl;
+    int have_dl = 0;
+    pthread_mutex_lock(&ctx->mu);
+    for (;;) {
+        int io_err = ctx->io_error;
+        uint64_t used = ctx->write_pos - ctx->read_pos;
+        if (io_err || (uint64_t)ctx->ring_bytes - used >= need) {
+            *out_wpos = ctx->write_pos;
+            *out_io_err = io_err;
+            int has_room = (!io_err && (uint64_t)ctx->ring_bytes - used >= need) ? 1 : 0;
+            pthread_mutex_unlock(&ctx->mu);
+            return has_room;
+        }
+        if (max_wait_ms == 0U ||
+            __atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+            *out_wpos = ctx->write_pos;
+            *out_io_err = io_err;
+            pthread_mutex_unlock(&ctx->mu);
+            return 0;
+        }
+        if (!have_dl) {
+            clock_gettime(CLOCK_MONOTONIC, &dl);
+            dl.tv_nsec += (long)max_wait_ms * 1000000L;
+            while (dl.tv_nsec >= 1000000000L) {
+                dl.tv_sec += 1;
+                dl.tv_nsec -= 1000000000L;
+            }
+            have_dl = 1;
+        }
+        if (pthread_cond_timedwait(&ctx->has_space, &ctx->mu, &dl) == ETIMEDOUT) {
+            io_err = ctx->io_error;
+            used = ctx->write_pos - ctx->read_pos;
+            *out_wpos = ctx->write_pos;
+            *out_io_err = io_err;
+            int has_room = (!io_err && (uint64_t)ctx->ring_bytes - used >= need) ? 1 : 0;
+            pthread_mutex_unlock(&ctx->mu);
+            return has_room;
+        }
+    }
+}
+
+static void pipe_record_ring_drop(dmm_pipe_t *p, uint32_t *consec,
+                                  uint64_t hist[SLOW_STOP_WINDOW_DROPS],
+                                  uint32_t *hist_cnt, uint32_t *hist_idx) {
+    uint64_t drop_now = now_ns();
+    if (__atomic_load_n(&p->ring_drops, __ATOMIC_RELAXED) == 0ULL) p->first_rdrop_ns = drop_now;
+    __atomic_fetch_add(&p->ring_drops, 1ULL, __ATOMIC_RELEASE);
+    (*consec)++;
+    hist[*hist_idx] = drop_now;
+    *hist_idx = (*hist_idx + 1U) % SLOW_STOP_WINDOW_DROPS;
+    if (*hist_cnt < SLOW_STOP_WINDOW_DROPS) (*hist_cnt)++;
+    int sustained = (*consec >= SLOW_STOP_CONSEC_DROPS);
+    if (!sustained && *hist_cnt >= SLOW_STOP_WINDOW_DROPS) {
+        uint64_t oldest = hist[*hist_idx];
+        if (drop_now >= oldest && (drop_now - oldest) <= SLOW_STOP_WINDOW_NS) {
+            sustained = 1;
+        }
+    }
+    if (sustained) {
+        __atomic_store_n(&p->slow_stop_req, 1, __ATOMIC_RELEASE);
+    }
+}
 
 /* Compute exact unpadded byte length of nslots packed gyro records and optionally restamp video_frame_idx. */
 static uint32_t gyro_pack_walk(unsigned char *buf, uint32_t cap, uint8_t nslots, int restamp, uint32_t frame_idx) {
@@ -341,6 +430,18 @@ static void *dmm_copy_thread(void *arg) {
     uint32_t      carry_gyro_raw = 0U;
     uint8_t       carry_gyro_slots = 0U;
 
+    /* Per-frame streaming state for num_stripes > 1 (also cleanly handles num_stripes == 1) */
+    int      cur_in_frame = 0;
+    int      cur_dropping = 0;
+    uint64_t cur_wpos     = 0ULL;
+    uint64_t cur_fh       = 0ULL;
+    double   cur_copy_ms  = 0.0;
+    uint32_t consec_rdrops = 0U;
+    uint64_t rdrop_hist[SLOW_STOP_WINDOW_DROPS];
+    uint32_t rdrop_hist_cnt = 0U;
+    uint32_t rdrop_hist_idx = 0U;
+    memset(rdrop_hist, 0, sizeof(rdrop_hist));
+
     for (;;) {
         pthread_mutex_lock(&p->mu);
         while (p->q_count == 0U && !p->done) {
@@ -351,12 +452,74 @@ static void *dmm_copy_thread(void *arg) {
             break;
         }
         dmm_job_t job = p->jobs[p->q_head];
-        p->q_head = (p->q_head + 1U) % DMM_MAX_SLOTS;
+        p->q_head = (p->q_head + 1U) % DMM_QUEUE_CAP;
         p->q_count--;
         uint64_t f0_ns = p->first_frame_ns;
         pthread_mutex_unlock(&p->mu);
 
-        /* Merge any carried gyro from previously dropped frame(s) with this frame's gyro */
+        if (job.abort_frame) {
+            cur_in_frame = 0;
+            cur_dropping = 0;
+            cur_copy_ms  = 0.0;
+            pthread_mutex_lock(&p->mu);
+            if (job.slot_idx < p->num_slots) {
+                p->slot_busy[job.slot_idx] = 0;
+            }
+            pthread_cond_signal(&p->cv_slot_free);
+            pthread_mutex_unlock(&p->mu);
+            continue;
+        }
+
+        uint8_t nstr = (job.num_stripes > 0U) ? job.num_stripes : 1U;
+        int is_first = (job.stripe_idx == 0U);
+        int is_last  = ((uint32_t)job.stripe_idx + 1U >= (uint32_t)nstr);
+
+        if (is_first) {
+            cur_in_frame = 1;
+            cur_dropping = 0;
+            cur_copy_ms  = 0.0;
+            cur_fh       = 0ULL;
+            if (__atomic_load_n(&p->slow_stop_req, __ATOMIC_RELAXED)) {
+                cur_dropping = 1;
+            } else {
+                uint64_t min_need = (uint64_t)SRAW_FRAME_HDR_BYTES + (uint64_t)p->frame_bytes +
+                                    (uint64_t)((nstr > 1U) ? P2_GYRO_INLINE_MAX : 0U);
+                int io_err = 0;
+                if (!ring_wait_for_space(ctx, min_need, 4U, &cur_wpos, &io_err)) {
+                    cur_dropping = 1;
+                    if (!io_err &&
+                        !__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+                        !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+                        pipe_record_ring_drop(p, &consec_rdrops, rdrop_hist, &rdrop_hist_cnt, &rdrop_hist_idx);
+                    }
+                }
+            }
+        }
+
+        if (!is_last) {
+            if (cur_in_frame && !cur_dropping && job.slot_idx < p->num_slots) {
+                const unsigned char *src = p->va_cached_base + (size_t)job.slot_idx * (size_t)p->slot_stride;
+                double c0 = now_sec();
+                uint64_t pix_pos = cur_wpos + (uint64_t)SRAW_FRAME_HDR_BYTES + (uint64_t)job.stripe_off;
+                ring_push_bytes_stream(ctx->ring_mem, ctx->ring_bytes, pix_pos, src, job.stripe_len);
+                if (is_first) {
+                    size_t hlen = (p->frame_bytes < 4096U) ? (size_t)p->frame_bytes : 4096U;
+                    if (hlen > (size_t)job.stripe_len) hlen = (size_t)job.stripe_len;
+                    cur_fh = ring_fnv1a_64(ctx->ring_mem, ctx->ring_bytes, cur_wpos + (uint64_t)SRAW_FRAME_HDR_BYTES, hlen);
+                }
+                double c1 = now_sec();
+                cur_copy_ms += (c1 - c0) * 1000.0;
+            }
+            if (job.slot_idx < p->num_slots) {
+                pthread_mutex_lock(&p->mu);
+                p->slot_busy[job.slot_idx] = 0;
+                pthread_cond_signal(&p->cv_slot_free);
+                pthread_mutex_unlock(&p->mu);
+            }
+            continue;
+        }
+
+        /* Final stripe (or single full-frame job): merge gyro, verify exact fit, finalize header & commit */
         unsigned char merged_gyro[P2_GYRO_INLINE_MAX];
         uint32_t merged_raw = 0U;
         uint8_t  merged_slots = 0U;
@@ -392,26 +555,36 @@ static void *dmm_copy_thread(void *arg) {
                                       ((eff_gyro_bytes > 0U) ? SRAW_FFLAG_GYRO_INLINE : 0U));
 
         uint64_t rec_bytes = (uint64_t)SRAW_FRAME_HDR_BYTES + (uint64_t)p->frame_bytes + (uint64_t)eff_gyro_bytes;
-        pthread_mutex_lock(&ctx->mu);
-        int io_err = ctx->io_error;
-        uint64_t used = ctx->write_pos - ctx->read_pos;
-        uint64_t wpos = ctx->write_pos;
-        pthread_mutex_unlock(&ctx->mu);
-
-        if (io_err || (uint64_t)ctx->ring_bytes - used < rec_bytes) {
-            if (!io_err) {
-                if (__atomic_load_n(&p->ring_drops, __ATOMIC_RELAXED) == 0ULL) p->first_rdrop_ns = now_ns();
-                __atomic_fetch_add(&p->ring_drops, 1ULL, __ATOMIC_RELAXED);
-                if (merged_raw > 0U) {
-                    memcpy(carry_gyro_buf, merged_gyro, merged_raw);
-                    carry_gyro_raw = merged_raw;
-                    carry_gyro_slots = merged_slots;
+        if (!cur_dropping && nstr == 1U && eff_gyro_bytes > 0U) {
+            if (__atomic_load_n(&p->slow_stop_req, __ATOMIC_RELAXED)) {
+                cur_dropping = 1;
+            } else {
+                int io_err = 0;
+                if (!ring_wait_for_space(ctx, rec_bytes, 4U, &cur_wpos, &io_err)) {
+                    cur_dropping = 1;
+                    if (!io_err &&
+                        !__atomic_load_n(&g_stop_req, __ATOMIC_ACQUIRE) &&
+                        !__atomic_load_n(&g_core_shutdown, __ATOMIC_ACQUIRE)) {
+                        pipe_record_ring_drop(p, &consec_rdrops, rdrop_hist, &rdrop_hist_cnt, &rdrop_hist_idx);
+                    }
                 }
             }
-            pthread_mutex_lock(&p->mu);
-            p->slot_busy[job.slot_idx] = 0;
-            pthread_cond_signal(&p->cv_slot_free);
-            pthread_mutex_unlock(&p->mu);
+        }
+
+        if (!cur_in_frame || cur_dropping) {
+            if (cur_dropping && merged_raw > 0U) {
+                memcpy(carry_gyro_buf, merged_gyro, merged_raw);
+                carry_gyro_raw = merged_raw;
+                carry_gyro_slots = merged_slots;
+            }
+            cur_in_frame = 0;
+            cur_dropping = 0;
+            if (job.slot_idx < p->num_slots) {
+                pthread_mutex_lock(&p->mu);
+                p->slot_busy[job.slot_idx] = 0;
+                pthread_cond_signal(&p->cv_slot_free);
+                pthread_mutex_unlock(&p->mu);
+            }
             continue;
         }
 
@@ -424,29 +597,35 @@ static void *dmm_copy_thread(void *arg) {
 
         const unsigned char *src = p->va_cached_base + (size_t)job.slot_idx * (size_t)p->slot_stride;
         double c0 = now_sec();
-        uint64_t pix_pos = wpos + (uint64_t)SRAW_FRAME_HDR_BYTES;
-        ring_push_bytes_stream(ctx->ring_mem, ctx->ring_bytes, pix_pos, src, p->frame_bytes);
-        uint64_t fh = ring_fnv1a_64(ctx->ring_mem, ctx->ring_bytes,
-                                    pix_pos,
-                                    p->frame_bytes < 4096U ? p->frame_bytes : 4096U);
+        uint64_t pix_base = cur_wpos + (uint64_t)SRAW_FRAME_HDR_BYTES;
+        uint32_t copy_len = (job.stripe_len > 0U) ? job.stripe_len : p->frame_bytes;
+        ring_push_bytes_stream(ctx->ring_mem, ctx->ring_bytes, pix_base + (uint64_t)job.stripe_off, src, copy_len);
+        if (is_first) {
+            cur_fh = ring_fnv1a_64(ctx->ring_mem, ctx->ring_bytes,
+                                   pix_base,
+                                   p->frame_bytes < 4096U ? p->frame_bytes : 4096U);
+        }
         unsigned char mhdr[SRAW_FRAME_HDR_BYTES];
         pack_sraw_frame_hdr_v3_64(
-            mhdr, (uint32_t)p->frames_copied, p->frame_bytes,
+            mhdr, job.frame_seq, p->frame_bytes,
             eff_gyro_bytes, merged_slots, eff_flags,
-            job.ts_ns - f0_ns, fh, &job.p1, job.lmb_seq);
-        ring_push_bytes(ctx->ring_mem, ctx->ring_bytes, wpos, mhdr, SRAW_FRAME_HDR_BYTES);
+            job.ts_ns - f0_ns, cur_fh, &job.p1, job.lmb_seq);
+        ring_push_bytes(ctx->ring_mem, ctx->ring_bytes, cur_wpos, mhdr, SRAW_FRAME_HDR_BYTES);
         if (eff_gyro_bytes > 0U) {
             ring_push_bytes(ctx->ring_mem, ctx->ring_bytes,
-                            pix_pos + (uint64_t)p->frame_bytes,
+                            pix_base + (uint64_t)p->frame_bytes,
                             merged_gyro, (size_t)eff_gyro_bytes);
         }
         double c1 = now_sec();
-        double cms = (c1 - c0) * 1000.0;
+        double cms = cur_copy_ms + (c1 - c0) * 1000.0;
         p->sum_copy_ms += cms;
         if (cms > p->max_copy_ms) p->max_copy_ms = cms;
 
-        sraw_index_push(p->sraw_idx, wpos, p->frame_bytes, eff_gyro_bytes, merged_slots, eff_flags);
+        sraw_index_push(p->sraw_idx, cur_wpos, p->frame_bytes, eff_gyro_bytes, merged_slots, eff_flags);
         p->frames_copied++;
+        consec_rdrops = 0U;
+        p->drops_before_last_commit = __atomic_load_n(&p->ring_drops, __ATOMIC_RELAXED);
+        cur_in_frame = 0;
 
         pthread_mutex_lock(&ctx->mu);
         ctx->write_pos += rec_bytes;
@@ -479,15 +658,22 @@ typedef struct {
 static void *rec_ui_ticker_thread(void *arg) {
     rec_ui_ticker_t *tk = (rec_ui_ticker_t *)arg;
     set_thread_cpu_mask(1U << 0);
-    (void)set_thread_prio(0, -5);
+    /* Lightweight SCHED_RR 1 on CPU0 (<50 us) guarantees exact 1.000 s wakeups. */
+    (void)set_thread_prio(1, -10);
 
     uint32_t last_sec = 0U;
     uint32_t last_dim = 0U;
     uint64_t step = 1ULL;
+    uint32_t retry_sec = 0xFFFFFFFFU;
+    uint32_t retry_cnt = 0U;
+    uint64_t fast_retry_ns = 0ULL;
 
     pthread_mutex_lock(&tk->mu);
     while (!tk->stop && !g_stop_req) {
         uint64_t target_ns = tk->start_ns + step * 250000000ULL + 2000000ULL;
+        if (fast_retry_ns != 0ULL && fast_retry_ns < target_ns) {
+            target_ns = fast_retry_ns;
+        }
         struct timespec dl;
         dl.tv_sec  = (time_t)(target_ns / 1000000000ULL);
         dl.tv_nsec = (long)(target_ns % 1000000000ULL);
@@ -498,25 +684,43 @@ static void *rec_ui_ticker_thread(void *arg) {
         if (now >= tk->start_ns) {
             uint64_t el = now - tk->start_ns;
             uint64_t cur_step = el / 250000000ULL;
-            step = cur_step + 1ULL;
+            if (cur_step + 1ULL > step) step = cur_step + 1ULL;
             uint32_t cur_sec = (uint32_t)(el / 1000000000ULL);
-            uint32_t rpct = tk->ring_pct;
-            uint64_t drps = tk->drops;
+            uint32_t rpct = __atomic_load_n(&tk->ring_pct, __ATOMIC_RELAXED);
+            uint64_t drps = __atomic_load_n(&tk->drops, __ATOMIC_RELAXED);
             pthread_mutex_unlock(&tk->mu);
 
             led_tick_recording(now, rpct, drps);
             uint32_t want_dim = (drps > 0ULL || rpct >= 75U) ? (cur_sec & 1U) : 0U;
-            if (cur_sec != last_sec || want_dim != last_dim) {
-                g_ui_rec_sec = cur_sec;
-                g_ui_frame_dim = want_dim;
+            uint32_t drawn_sec = __atomic_load_n(&g_ui_drawn_sec, __ATOMIC_ACQUIRE);
+
+            if (cur_sec != retry_sec) {
+                retry_sec = cur_sec;
+                retry_cnt = 0U;
+            }
+            if (cur_sec != last_sec || want_dim != last_dim || drawn_sec != cur_sec) {
+                __atomic_store_n(&g_ui_rec_sec, cur_sec, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_ui_frame_dim, want_dim, __ATOMIC_RELAXED);
                 last_sec = cur_sec;
                 last_dim = want_dim;
                 rawrec_kick_ui();
+                /* Sony ui_screen_updater loop (appFw 0x1F03D28) clears dirty (+0x78) again
+                 * AFTER update_screen() finishes, silently dropping any notify that arrived
+                 * mid-redraw. Retry at 25 ms until rawrec_on_rec_time confirms drawn_sec==cur_sec. */
+                if (drawn_sec != cur_sec && rawrec_has_ui_updater() && retry_cnt < 8U) {
+                    fast_retry_ns = now + 25000000ULL;
+                    ++retry_cnt;
+                } else {
+                    fast_retry_ns = 0ULL;
+                }
+            } else {
+                fast_retry_ns = 0ULL;
             }
 
             pthread_mutex_lock(&tk->mu);
         } else {
             step++;
+            fast_retry_ns = 0ULL;
         }
     }
     pthread_mutex_unlock(&tk->mu);

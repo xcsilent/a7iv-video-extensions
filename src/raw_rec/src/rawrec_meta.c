@@ -419,13 +419,24 @@ static uint64_t compute_target_wav_pcm_bytes(uint64_t frames_written, uint32_t f
     return samples * 4ULL;
 }
 
-static void compute_tod_smpte_tc(uint32_t fps_num, uint32_t fps_den,
-                                 uint32_t *out_tc_bcd, uint64_t *out_bext_time_ref,
-                                 char out_datetime[24]) {
+/* Exact Gregorian civil date (YYYY-MM-DD) -> days since 1970-01-01 (Howard Hinnant algorithm). */
+static inline int64_t sraw_days_from_civil(int32_t y, uint32_t m, uint32_t d) {
+    y -= (m <= 2U) ? 1 : 0;
+    int32_t era = (y >= 0 ? y : y - 399) / 400;
+    uint32_t yoe = (uint32_t)(y - era * 400);
+    uint32_t doy = (153U * (m + (m > 2U ? (uint32_t)-3 : 9U)) + 2U) / 5U + d - 1U;
+    uint32_t doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
+}
+
+static void compute_tod_smpte_tc_ex(uint32_t fps_num, uint32_t fps_den,
+                                    uint32_t *out_tc_bcd, uint64_t *out_bext_time_ref,
+                                    char out_datetime[24], uint64_t *out_utc_ns) {
     struct timespec rt;
     clock_gettime(CLOCK_REALTIME, &rt);
     uint32_t year = 2026U, mon = 1U, day = 1U, hh = 0U, mm = 0U, ss = 0U;
     uint32_t msec = (uint32_t)(rt.tv_nsec / 1000000L);
+    int16_t tz_offset_min = 0;
     int used_rtc = 0;
 
     if (g_api.get_ltm) {
@@ -439,6 +450,7 @@ static void compute_tod_smpte_tc(uint32_t fps_num, uint32_t fps_den,
             year = lt.year; mon = lt.month; day = lt.day;
             hh = lt.hour; mm = lt.minute; ss = lt.second;
             if (lt.msec < 1000U) msec = lt.msec;
+            tz_offset_min = lt.tz_offset_min;
             used_rtc = 1;
         }
     }
@@ -452,6 +464,25 @@ static void compute_tod_smpte_tc(uint32_t fps_num, uint32_t fps_den,
             hh   = (uint32_t)(tm_now.tm_hour % 24);
             mm   = (uint32_t)(tm_now.tm_min % 60);
             ss   = (uint32_t)(tm_now.tm_sec % 60);
+        }
+    }
+    if (out_utc_ns) {
+        if (used_rtc) {
+            /* Verified against libmpr.so mpr::time::ConvLTMtoUTC (0x2CB8B0):
+             * tz_offset_min already includes zone+DST minutes (e.g. +480 for UTC+8); UTC = local - tz_offset_min*60. */
+            int64_t days = sraw_days_from_civil((int32_t)year, mon, day);
+            int64_t local_sec = days * 86400LL + (int64_t)hh * 3600LL + (int64_t)mm * 60LL + (int64_t)ss;
+            int64_t tz_sec = (tz_offset_min >= -720 && tz_offset_min <= 840)
+                                 ? ((int64_t)tz_offset_min * 60LL)
+                                 : 0LL;
+            int64_t utc_sec = local_sec - tz_sec;
+            *out_utc_ns = (utc_sec > 0LL)
+                              ? ((uint64_t)utc_sec * 1000000000ULL + (uint64_t)msec * 1000000ULL)
+                              : 0ULL;
+        } else {
+            *out_utc_ns = (rt.tv_sec > 0)
+                              ? ((uint64_t)rt.tv_sec * 1000000000ULL + (uint64_t)rt.tv_nsec)
+                              : 0ULL;
         }
     }
 
@@ -481,6 +512,12 @@ static void compute_tod_smpte_tc(uint32_t fps_num, uint32_t fps_den,
                  (unsigned)(year % 10000U), (unsigned)(mon % 100U), (unsigned)(day % 100U),
                  (unsigned)hh, (unsigned)mm, (unsigned)ss);
     }
+}
+
+static inline void compute_tod_smpte_tc(uint32_t fps_num, uint32_t fps_den,
+                                        uint32_t *out_tc_bcd, uint64_t *out_bext_time_ref,
+                                        char out_datetime[24]) {
+    compute_tod_smpte_tc_ex(fps_num, fps_den, out_tc_bcd, out_bext_time_ref, out_datetime, NULL);
 }
 
 /* Build 4096-byte 4 KiB-aligned A7M4SRAW v3 file header:
@@ -579,6 +616,139 @@ static void build_sraw_header_v3_4096(
         put_u32_le(hdr + 408, p2_calib->first_lmb_seq);
     }
     put_u32_le(hdr + 412, ring_drops);
+}
+
+/* ---------- SRAW v3.1 Poison-Resistant STLV Stack-Only Writer (416..447 hdr, 512..4095 TLVs) ---------- */
+#define SRAW_STLV_OFFSET       416U
+#define SRAW_STLV_HDR_BYTES    32U
+#define SRAW_STLV_DATA_OFFSET  512U
+#define SRAW_STLV_MAX_PAYLOAD  (SRAW_HDR_BYTES - SRAW_STLV_DATA_OFFSET) /* 3584 B */
+#define SRAW_STLV_MAGIC        0x564C5453U /* "STLV" LE */
+#define SRAW_STLV_VERSION      1U
+
+#define SRAW_STLV_STATE_DIRTY   0U
+#define SRAW_STLV_STATE_SEALED  1U
+#define SRAW_STLV_STATE_TRIMMED 2U
+
+#define SRAW_STLV_SEQ_CONTIGUOUS  0U
+#define SRAW_STLV_SEQ_HW_VFC_SKIP 1U
+
+#define SRAW_TLV_FLAG_DROP_ON_TRIM (1U << 0)
+
+#define SRAW_TLV_TAG_TCMX 0x0001U
+#define SRAW_TLV_TAG_SQFR 0x0002U
+#define SRAW_TLV_TAG_GEOM 0x0003U
+#define SRAW_TLV_TAG_CLKA 0x0004U
+#define SRAW_TLV_TAG_HLTH 0x0005U
+
+typedef struct {
+    unsigned char *hdr;
+    uint32_t pos;      /* starts at SRAW_STLV_DATA_OFFSET (512, sector 1) */
+    uint32_t end;      /* SRAW_HDR_BYTES (4096) */
+} sraw_tlv_writer_t;
+
+static inline uint64_t sraw_fnv1a_64_cont(uint64_t h, const unsigned char *p, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+/* Exact base-header slices mutated by legacy v3.0 trim.rs::patch_sraw_header */
+static inline uint64_t sraw_stlv_bound_hdr_hash64(const unsigned char hdr[SRAW_HDR_BYTES]) {
+    uint64_t h = 14695981039346656037ULL;
+    h = sraw_fnv1a_64_cont(h, hdr + 40U,  8U);  /* 40..48: num_frames */
+    h = sraw_fnv1a_64_cont(h, hdr + 100U, 12U); /* 100..112: tc_packed + bext_time_ref */
+    h = sraw_fnv1a_64_cont(h, hdr + 208U, 32U); /* 208..240: wav_name */
+    h = sraw_fnv1a_64_cont(h, hdr + 264U, 8U);  /* 264..272: index_off */
+    h = sraw_fnv1a_64_cont(h, hdr + 400U, 12U); /* 400..412: gyro_slots + gyro_samples + first_lmb_seq */
+    return h;
+}
+
+static inline void sraw_stlv_init(sraw_tlv_writer_t *w, unsigned char hdr[SRAW_HDR_BYTES]) {
+    memset(hdr + SRAW_STLV_OFFSET, 0, SRAW_HDR_BYTES - SRAW_STLV_OFFSET);
+    w->hdr = hdr;
+    w->pos = SRAW_STLV_DATA_OFFSET;
+    w->end = SRAW_HDR_BYTES;
+}
+
+static inline int sraw_tlv_append(sraw_tlv_writer_t *w, uint32_t tag,
+                                  const void *data, uint16_t len, uint16_t flags) {
+    uint32_t padded = ((uint32_t)len + 7U) & ~7U;
+    if (!w || !w->hdr || w->pos + 8U + padded > w->end) return -1;
+    put_u32_le(w->hdr + w->pos + 0U, tag);
+    put_u16_le(w->hdr + w->pos + 4U, len);
+    put_u16_le(w->hdr + w->pos + 6U, flags);
+    if (len > 0U && data) memcpy(w->hdr + w->pos + 8U, data, len);
+    if (padded > len) memset(w->hdr + w->pos + 8U + len, 0, padded - len);
+    w->pos += 8U + padded;
+    return 0;
+}
+
+static inline uint32_t sraw_stlv_finalize(sraw_tlv_writer_t *w, uint8_t recording_state, uint8_t seq_mode) {
+    if (!w || !w->hdr || w->pos < SRAW_STLV_DATA_OFFSET) return 0U;
+    uint32_t payload_bytes = w->pos - SRAW_STLV_DATA_OFFSET;
+    uint64_t bound_hash = sraw_stlv_bound_hdr_hash64(w->hdr);
+    unsigned char *sh = w->hdr + SRAW_STLV_OFFSET;
+    put_u32_le(sh + 0U, SRAW_STLV_MAGIC);
+    put_u16_le(sh + 4U, SRAW_STLV_VERSION);
+    sh[6] = recording_state;
+    sh[7] = seq_mode;
+    put_u32_le(sh + 8U, payload_bytes);
+    put_u32_le(sh + 12U, 0U);
+    put_u64_le(sh + 16U, bound_hash);
+    uint64_t crc = sraw_fnv1a_64_cont(14695981039346656037ULL, sh, 24U);
+    crc = sraw_fnv1a_64_cont(crc, w->hdr + SRAW_STLV_DATA_OFFSET, payload_bytes);
+    put_u64_le(sh + 24U, crc);
+    return payload_bytes;
+}
+
+/* Populate deterministic GEOM (0x0003) 28-byte payload from mode_key, FPS, active rect & gated gravity. */
+static inline void sraw_pack_geom_tlv(unsigned char out28[28], uint32_t mode_key,
+                               uint32_t fps_num, uint32_t fps_den,
+                               uint32_t width, uint32_t height,
+                               uint32_t active_w, uint32_t active_h,
+                               uint16_t grav_samples, const float grav_xyz[3]) {
+    memset(out28, 0, 28U);
+    double fps = (fps_den > 0U) ? ((double)fps_num / (double)fps_den) : 0.0;
+    int is_pal = (fps > 0.0) &&
+                 ((fps > 24.5 && fps < 25.5) || (fps > 49.5 && fps < 50.5) || (fps > 99.5 && fps < 100.5));
+    uint32_t readout_us = 0U;
+    uint16_t cx = 0U, cy = 0U, sflags = 0U;
+    switch (mode_key) {
+        case 0x5002U: readout_us = is_pal ? 11563U : 11551U; cx = 6U;  cy = 4U;  break;
+        case 0x5220U: readout_us = 8961U;                    cx = 6U;  cy = 16U; sflags |= 1U; break;
+        case 0x0880U:
+        case 0x0820U: readout_us = is_pal ? 26727U : 26734U; cx = 12U; cy = 8U;  break;
+        case 0x08C0U: readout_us = is_pal ? 26727U : 26797U; cx = 12U; cy = 8U;  break;
+        case 0x0821U: readout_us = is_pal ? 13012U : 12996U; cx = 12U; cy = 8U;  sflags |= 1U; break;
+        case 0x0882U: readout_us = 18898U;                   cx = 12U; cy = 8U;  break;
+        case 0x0822U: readout_us = is_pal ? 16586U : 16566U; cx = 12U; cy = 8U;  sflags |= 1U; break;
+        case 0x0823U: readout_us = is_pal ? 15414U : 15398U; cx = 12U; cy = 8U;  sflags |= 1U; break;
+        case 0x0AE0U: readout_us = is_pal ? 6504U  : 6523U;  break;
+        case 0x0B20U: readout_us = 8910U;                    break;
+        case 0x0BC0U: readout_us = is_pal ? 8910U  : 8934U;  break;
+        default: break;
+    }
+    uint32_t eff_aw = (active_w > 0U && active_w <= width) ? active_w : width;
+    uint32_t eff_ah = (active_h > 0U && active_h <= height) ? active_h : height;
+    if ((uint32_t)cx + eff_aw > width)  cx = 0U;
+    if ((uint32_t)cy + eff_ah > height) cy = 0U;
+    if (width > eff_aw) sflags |= (1U << 1); /* bit1 = RIGHT_OVERSCAN_NOT_OB */
+
+    put_u32_le(out28 + 0U,  readout_us);
+    put_u16_le(out28 + 4U,  cx);
+    put_u16_le(out28 + 6U,  cy);
+    put_u16_le(out28 + 8U,  (uint16_t)(eff_aw & 0xFFFFU));
+    put_u16_le(out28 + 10U, (uint16_t)(eff_ah & 0xFFFFU));
+    put_u16_le(out28 + 12U, sflags);
+    put_u16_le(out28 + 14U, grav_samples);
+    if (grav_samples > 0U && grav_xyz) {
+        put_f32_le(out28 + 16U, grav_xyz[0]);
+        put_f32_le(out28 + 20U, grav_xyz[1]);
+        put_f32_le(out28 + 24U, grav_xyz[2]);
+    }
 }
 
 #endif /* A7M4_RAW_REC_META_H */

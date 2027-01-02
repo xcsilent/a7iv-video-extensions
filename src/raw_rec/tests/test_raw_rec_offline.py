@@ -225,11 +225,14 @@ int main(int argc, char **argv) {
     g_api.dma_transfer = mock_dma_transfer;
     uint32_t tc_bcd = 0U;
     uint64_t bext_ref = 0ULL;
+    uint64_t utc_ns = 0ULL;
     char dt_str[24] = {0};
-    compute_tod_smpte_tc(50000U, 1000U, &tc_bcd, &bext_ref, dt_str);
+    compute_tod_smpte_tc_ex(50000U, 1000U, &tc_bcd, &bext_ref, dt_str, &utc_ns);
     assert(strcmp(dt_str, "2026-12-18 09:30:15") == 0);
     assert(tc_bcd == 0x09301520U); /* 09:30:15:20 @ 50p */
     assert(bext_ref == ((9ULL*3600ULL + 30ULL*60ULL + 15ULL)*50ULL + 20ULL) * 960ULL);
+    /* 2026-12-18 09:30:15.400 UTC+8 -> 2026-12-18 01:30:15.400 UTC = 1797557415.400 s */
+    assert(utc_ns == 1797557415400000000ULL);
     /* Verify 120p halved timebase (tb=60, eff_num=60000) BWF TimeReference */
     uint32_t tc120 = 0U;
     uint64_t bref120 = 0ULL;
@@ -768,6 +771,21 @@ static int run_dir_extend_stress_test(const char *img_path) {
         assert(exfat_close(&vol, tfd) == 0);
         assert(exfat_remove(&vol, long_name) == 0);
         assert(exfat_open(&vol, long_name, &tfd, 1, ts) == -ENOENT);
+    }
+
+    /* Phase 3a: io_aborted stop-loss — exfat_close & exfat_remove skip ALL disk metadata commits */
+    {
+        uint64_t afd = 0ULL;
+        const char *ab_name = "ABORTED_CLIP.SRAW";
+        assert(exfat_open(&vol, ab_name, &afd, 0, ts) == 0);
+        assert(exfat_write(&vol, afd, data, 4096U) == 4096);
+        exfat_mark_io_aborted(&vol);
+        assert(exfat_close(&vol, afd) == -EIO);
+        assert(exfat_remove(&vol, ab_name) == -EIO);
+        exfat_unmount(&vol);
+        /* Re-mount cleanly: ABORTED_CLIP.SRAW must NOT exist in on-disk directory */
+        assert(exfat_mount(&vol, img_path, ts) == 0);
+        assert(exfat_open(&vol, ab_name, &afd, 1, ts) == -ENOENT);
     }
     exfat_unmount(&vol);
     return 0;
@@ -1722,6 +1740,7 @@ int main(int argc, char **argv) {
     (void)store_build_next_clip_path; (void)store_enter_rec; (void)store_exit_rec;
     (void)store_async_write_supported; (void)store_plan_direct_write;
     (void)store_exec_direct_plan; (void)store_truncate_file; (void)store_ensure_dir;
+    (void)store_mark_io_aborted;
 
     /* 1. SCSI display-name seam & truncation tests */
     char nm[32];
@@ -1812,7 +1831,7 @@ int main(int argc, char **argv) {
 
     /* 5b. 10 Gbps dynamic speed gate (PCIe Gen3 2.89 GB/s removes Gen1 590 MB/s cap):
      *     Untested 10 Gbps allows up to 950 MB/s (3.2K 100p / 4K S35 / 3.5K OG S35 / 4K OG S35 / 5.8K 1.2x 50p),
-     *     while still rejecting >950 MB/s and >20 MiB DMM frames; once benched, clamps to speed_mbs * 0.92. */
+     *     while still rejecting >950 MB/s and >20 MiB DMM frames; once benched, clamps to speed_mbs * 0.98. */
     {
         int o6 = 0, o16 = 0;
         store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
@@ -1828,21 +1847,21 @@ int main(int argc, char **argv) {
         store_compute_menu_gates(697.0, 1394.0, 27878400U, 55756800U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 0 && o16 == 0); /* 7K FF exceeds 20 MiB DMM unit */
 
-        /* Benchmarked at 660.0 MB/s -> 607.2 MB/s usable: allows 3.2K 100p (573.4), blocks 4K S35 50p (613.9) */
-        __atomic_store_n(&g_ssd_ui_speed_x100, 66000U, __ATOMIC_RELAXED);
+        /* Benchmarked at 620.0 MB/s -> 607.6 MB/s usable (0.98): allows 3.2K 100p (573.4), blocks 4K S35 50p (613.9) */
+        __atomic_store_n(&g_ssd_ui_speed_x100, 62000U, __ATOMIC_RELAXED);
         store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 1 && o16 == 0);
         store_compute_menu_gates(613.9, 1227.8, 12278016U, 24556032U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 0 && o16 == 0);
 
-        /* Benchmarked at 600.0 MB/s -> 552.0 MB/s usable: allows 3.5K OG 60p (493.4), blocks 3.2K 100p (573.4) */
-        __atomic_store_n(&g_ssd_ui_speed_x100, 60000U, __ATOMIC_RELAXED);
+        /* Benchmarked at 580.0 MB/s -> 568.4 MB/s usable (0.98): allows 3.5K OG 60p (493.4), blocks 3.2K 100p (573.4) */
+        __atomic_store_n(&g_ssd_ui_speed_x100, 58000U, __ATOMIC_RELAXED);
         store_compute_menu_gates(493.4, 986.8, 8222720U, 16445440U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 1 && o16 == 0);
         store_compute_menu_gates(573.4, 1146.9, 5734400U, 11468800U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 0 && o16 == 0);
 
-        /* Benchmarked above 10 Gbps ceiling (1100 MB/s -> 1012 MB/s) still clamps at 950 MB/s */
+        /* Benchmarked above 10 Gbps ceiling (1100 MB/s -> 1078 MB/s) still clamps at 950 MB/s */
         __atomic_store_n(&g_ssd_ui_speed_x100, 110000U, __ATOMIC_RELAXED);
         store_compute_menu_gates(933.1, 1866.2, 18662400U, 37324800U, MAX_FRAME_BYTES, &o6, &o16);
         assert(o6 == 1 && o16 == 0);
@@ -1852,6 +1871,9 @@ int main(int argc, char **argv) {
     }
 
     /* 6. Run async speed test confirm + execute real 16 MiB exFAT write bench -> displays "XXX MB/s" */
+    /* Verify BOT (default mock) keeps store_async_write_supported() == 0 */
+    store_get_status(&st);
+    assert(st.is_uasp == 0 && store_async_write_supported() == 0);
     ssd_bench_menu_confirm(RAWREC_SSD_ITEM_BENCH_GO);
     assert(g_bench_req == 1 && ssd_bench_menu_restr() == 1U);
     rawrec_format_ssd_str(8U, 0, 0, dbuf, sizeof(dbuf), &s); assert(strcmp(s, "Testing...") == 0);
@@ -1860,6 +1882,22 @@ int main(int argc, char **argv) {
     store_get_status(&st);
     assert(st.ssd_state == SSD_ST_READY && st.speed_mbs > 0.0 && st.bench_failed == 0);
     rawrec_format_ssd_str(8U, 0, 0, dbuf, sizeof(dbuf), &s); assert(strstr(s, " MB/s") != NULL);
+
+    /* 6b. Phase 3a UASP detection: driver=uas + queue_depth=30 -> is_uasp=1, timeout=10, qd2 enabled + bench */
+    set_mock_file(root, "/sys/block/sda/device/driver", "../../../../../../../../../bus/usb/drivers/uas\n");
+    set_mock_file(root, "/sys/block/sda/device/queue_depth", "30\n");
+    set_mock_file(root, "/sys/block/sda/device/timeout", "30\n");
+    store_get_status_ex(&st, 1);
+    assert(st.is_uasp == 1 && st.queue_depth == 30U && store_async_write_supported() == 1);
+    get_mock_file(root, "/sys/block/sda/device/timeout", rbuf, sizeof(rbuf));
+    assert(strncmp(rbuf, "10", 2) == 0);
+    store_handle_bench("auto", 16);
+    store_get_status(&st);
+    assert(st.ssd_state == SSD_ST_READY && st.speed_mbs > 0.0 && st.bench_failed == 0);
+    set_mock_file(root, "/sys/block/sda/device/driver", "../../../../../../../../../bus/usb/drivers/usb-storage\n");
+    set_mock_file(root, "/sys/block/sda/device/queue_depth", "1\n");
+    store_get_status_ex(&st, 1);
+    assert(st.is_uasp == 0 && st.queue_depth == 1U && store_async_write_supported() == 0);
 
     /* 7. Refuse disable while recording is active */
     g_rec_active = 1;
@@ -2086,11 +2124,14 @@ int main(void) {
     assert(fake_base != MAP_FAILED);
     g_appfw_base = (uintptr_t)fake_base;
 
-    /* 1. Direct resolve_mode_geom checks for 0x0822, 0x0823, 0x5220 & unknown fail-closed */
+    /* 1. Direct resolve_mode_geom checks for true CP Port-7 RDC geometry & unknown fail-closed */
     uint32_t w, h, aw, ah;
-    assert(resolve_mode_geom(0x0822U, &w, &h, &aw, &ah) == 1 && w == 5024U && h == 3350U && aw == 5024U && ah == 3350U);
-    assert(resolve_mode_geom(0x0823U, &w, &h, &aw, &ah) == 1 && w == 4672U && h == 3114U && aw == 4672U && ah == 3114U);
-    assert(resolve_mode_geom(0x5220U, &w, &h, &aw, &ah) == 1 && w == 3200U && h == 1792U && aw == 3200U && ah == 1792U);
+    assert(resolve_mode_geom(0x5002U, &w, &h, &aw, &ah) == 1 && w == 3520U && h == 2344U && aw == 3504U && ah == 2336U);
+    assert(resolve_mode_geom(0x0821U, &w, &h, &aw, &ah) == 1 && w == 4736U && h == 2644U && aw == 4672U && ah == 2628U);
+    assert(resolve_mode_geom(0x0822U, &w, &h, &aw, &ah) == 1 && w == 5056U && h == 3366U && aw == 5024U && ah == 3350U);
+    assert(resolve_mode_geom(0x0823U, &w, &h, &aw, &ah) == 1 && w == 4736U && h == 3130U && aw == 4672U && ah == 3114U);
+    assert(resolve_mode_geom(0x0882U, &w, &h, &aw, &ah) == 1 && w == 5824U && h == 3256U && aw == 5760U && ah == 3240U);
+    assert(resolve_mode_geom(0x5220U, &w, &h, &aw, &ah) == 1 && w == 3264U && h == 1824U && aw == 3200U && ah == 1792U);
     assert(resolve_mode_geom(0xDEADU, &w, &h, &aw, &ah) == 0 && w == 0U && h == 0U);
     assert(resolve_mode_geom(0x0000U, &w, &h, &aw, &ah) == 0);
 
@@ -2559,6 +2600,284 @@ int main(int argc, char **argv) {
             assert guard_sym in cp_ctrl_text[b_idx:h_idx], guard_sym
         cap_src_text = (RAW_REC_SRC / "rawrec_capture.c").read_text(encoding="utf-8")
         assert "pcie_gen=%u->%u" in cap_src_text
+
+        # 10. Pipeline unit tests: 4-stripe assembly, abort_frame queue safety, sustained-slow hysteresis,
+        #     and QD=2 worker retirement (w[0] error must not let w[1] advance read_pos).
+        pipe_src = tmp / "pipeline_uasp_harness.c"
+        pipe_exe = tmp / "pipeline_uasp_harness"
+        pipe_src.write_text(
+            r"""#define _GNU_SOURCE
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define RAWREC_ENABLE_INTERNAL_MEDIA 0
+#define ALIGNED_IO_CHUNK    (4U * 1024U * 1024U)
+#define WRITER_MIN_IO_CHUNK (8U * 1024U * 1024U)
+#define WRITER_MAX_IO_CHUNK (16U * 1024U * 1024U)
+#define AUDIO_FLUSH_CHUNK   (1024U * 1024U)
+#define AUDIO_SPILL_THRESH  (3U * 1024U * 1024U + 512U * 1024U)
+
+typedef struct __attribute__((packed)) {
+    int16_t tz_offset_min; uint16_t year; uint8_t month, day, hour, minute, second, pad9; uint16_t msec;
+} sony_localtime_t;
+typedef int (*fsys_write_fn)(uint64_t fd, const void *buf, uint32_t len);
+typedef int (*sen_dma_transfer_fn)(int dir, uint64_t src, uint64_t dst, uint32_t len);
+typedef int (*mpr_get_ltm_fn)(sony_localtime_t *out_ltm);
+typedef struct { fsys_write_fn write_fn; sen_dma_transfer_fn dma_transfer; mpr_get_ltm_fn get_ltm; } api_t;
+static api_t g_api;
+static uintptr_t g_appfw_base = 0;
+static volatile int g_stop_req = 0;
+static volatile int g_core_shutdown = 0;
+static volatile uint32_t g_ui_rec_sec = 0U;
+static volatile uint32_t g_ui_drawn_sec = 0xFFFFFFFFU;
+static volatile uint32_t g_ui_frame_dim = 0U;
+
+static void rawrec_kick_ui(void) {}
+static int rawrec_has_ui_updater(void) { return 0; }
+static void led_tick_recording(uint64_t now, uint32_t rpct, uint64_t drps) { (void)now; (void)rpct; (void)drps; }
+
+#include "rawrec_common.c"
+#include "rawrec_meta.c"
+#include "rawrec_gyro.c"
+
+typedef struct {
+    unsigned char *ring_mem;
+    size_t ring_bytes;
+    uint64_t write_pos;
+    uint64_t read_pos;
+    int enabled;
+    uint64_t wav_fd;
+    int wav_open;
+    int wav_io_error;
+    int wav_io_error_rc;
+    uint64_t wav_pcm_written;
+    uint64_t target_pcm_bytes;
+    char wav_path[128];
+} audio_rec_ctx_t;
+
+typedef struct {
+    unsigned char *ring_mem;
+    size_t ring_bytes;
+    uint64_t write_pos;
+    uint64_t read_pos;
+    int producer_done;
+    int io_error;
+    int io_error_rc;
+    uint64_t fd;
+    char file_path[128];
+    uint64_t io_writes;
+    double sum_sd_ms;
+    double max_sd_ms;
+    int qd2_used;
+    audio_rec_ctx_t audio;
+    pthread_mutex_t mu;
+    pthread_cond_t has_chunk;
+    pthread_cond_t has_space;
+} rec_ctx_t;
+
+static void drain_audio_ring_chunks(rec_ctx_t *ctx, int final_flush) { (void)ctx; (void)final_flush; }
+
+typedef struct { uint32_t len; uint32_t seq; } store_io_plan_t;
+static int g_mock_qd2_enable = 1;
+static uint32_t g_mock_plan_seq = 0U;
+static int g_mock_fail_seq = -1;
+static uint32_t g_mock_max_plan_len = 0U;
+
+static int store_async_write_supported(void) { return g_mock_qd2_enable; }
+static int store_plan_direct_write(uint64_t fd, uint32_t len, store_io_plan_t *plan) {
+    (void)fd;
+    plan->len = len;
+    plan->seq = g_mock_plan_seq++;
+    if (len > g_mock_max_plan_len) g_mock_max_plan_len = len;
+    return 0;
+}
+static int store_exec_direct_plan(const store_io_plan_t *plan, const void *buf) {
+    (void)buf;
+    if ((int)plan->seq == g_mock_fail_seq) {
+        struct timespec slp = { 0, 10000000L }; /* 10 ms so worker 1 finishes first */
+        nanosleep(&slp, NULL);
+        return -EIO;
+    }
+    return 0;
+}
+static int mock_sync_write(uint64_t fd, const void *buf, uint32_t len) { (void)fd; (void)buf; return (int)len; }
+
+#include "rawrec_pipeline.c"
+
+static void init_ctx(rec_ctx_t *ctx, size_t ring_bytes) {
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->ring_mem = (unsigned char *)calloc(1U, ring_bytes);
+    assert(ctx->ring_mem != NULL);
+    ctx->ring_bytes = ring_bytes;
+    pthread_mutex_init(&ctx->mu, NULL);
+    pthread_cond_init(&ctx->has_chunk, NULL);
+    pthread_condattr_t sp;
+    pthread_condattr_init(&sp);
+    pthread_condattr_setclock(&sp, CLOCK_MONOTONIC);
+    pthread_cond_init(&ctx->has_space, &sp);
+    pthread_condattr_destroy(&sp);
+}
+
+static void destroy_ctx(rec_ctx_t *ctx) {
+    pthread_mutex_destroy(&ctx->mu);
+    pthread_cond_destroy(&ctx->has_chunk);
+    pthread_cond_destroy(&ctx->has_space);
+    free(ctx->ring_mem);
+}
+
+int main(void) {
+    g_api.write_fn = mock_sync_write;
+
+    /* 1. Verify DMM_QUEUE_CAP >= 2 * DMM_MAX_SLOTS + 4 */
+    assert(DMM_QUEUE_CAP >= 2U * DMM_MAX_SLOTS + 4U);
+
+    /* 2. 4-stripe assembly + abort_frame resilience in dmm_copy_thread */
+    rec_ctx_t ctx;
+    init_ctx(&ctx, 1U * 1024U * 1024U);
+    sraw_index_t idx;
+    sraw_index_init(&idx);
+
+    const uint32_t fbytes = 16384U; /* 4 stripes x 4096 B */
+    const uint32_t stride = 4096U;
+    unsigned char *va = (unsigned char *)calloc(DMM_MAX_SLOTS, stride);
+    assert(va != NULL);
+    for (uint32_t s = 0U; s < 4U; ++s) {
+        memset(va + s * stride, (int)(0xA0U + s), stride);
+    }
+
+    dmm_pipe_t pipe;
+    memset(&pipe, 0, sizeof(pipe));
+    pthread_mutex_init(&pipe.mu, NULL);
+    pthread_cond_init(&pipe.cv_job, NULL);
+    pthread_cond_init(&pipe.cv_slot_free, NULL);
+    pipe.num_slots = DMM_MAX_SLOTS;
+    pipe.num_stripes = 4U;
+    pipe.ctx = &ctx;
+    pipe.sraw_idx = &idx;
+    pipe.va_cached_base = va;
+    pipe.slot_stride = stride;
+    pipe.frame_bytes = fbytes;
+    pipe.first_frame_ns = 1000ULL;
+
+    pthread_t ctid;
+    assert(pthread_create(&ctid, NULL, dmm_copy_thread, &pipe) == 0);
+
+    /* Push an aborted partial frame (stripe 0 + abort_frame sentinel), then a complete 4-stripe frame */
+    pthread_mutex_lock(&pipe.mu);
+    pipe.slot_busy[0] = 1;
+    dmm_job_t j0; memset(&j0, 0, sizeof(j0));
+    j0.slot_idx = 0U; j0.stripe_idx = 0U; j0.num_stripes = 4U; j0.stripe_off = 0U; j0.stripe_len = stride;
+    pipe.jobs[pipe.q_tail++] = j0; pipe.q_count++;
+
+    dmm_job_t jab; memset(&jab, 0, sizeof(jab));
+    jab.slot_idx = DMM_MAX_SLOTS; jab.stripe_idx = 1U; jab.num_stripes = 4U; jab.abort_frame = 1U;
+    pipe.jobs[pipe.q_tail++] = jab; pipe.q_count++;
+
+    for (uint32_t s = 0U; s < 4U; ++s) {
+        pipe.slot_busy[s] = 1;
+        dmm_job_t js; memset(&js, 0, sizeof(js));
+        js.slot_idx = s; js.stripe_idx = (uint8_t)s; js.num_stripes = 4U;
+        js.stripe_off = s * stride; js.stripe_len = stride; js.ts_ns = 2000ULL;
+        pipe.jobs[pipe.q_tail++] = js; pipe.q_count++;
+    }
+    pipe.done = 1;
+    pthread_cond_broadcast(&pipe.cv_job);
+    pthread_mutex_unlock(&pipe.mu);
+    pthread_join(ctid, NULL);
+
+    assert(pipe.frames_copied == 1ULL);
+    assert(pipe.ring_drops == 0ULL);
+    assert(pipe.slow_stop_req == 0);
+    for (uint32_t s = 0U; s < DMM_MAX_SLOTS; ++s) assert(pipe.slot_busy[s] == 0);
+    for (uint32_t s = 0U; s < 4U; ++s) {
+        assert(ctx.ring_mem[SRAW_FRAME_HDR_BYTES + s * stride] == (unsigned char)(0xA0U + s));
+        assert(ctx.ring_mem[SRAW_FRAME_HDR_BYTES + s * stride + stride - 1U] == (unsigned char)(0xA0U + s));
+    }
+
+    /* 3. Sustained-slow hysteresis: 2 drops do NOT trigger slow_stop_req; 3rd consecutive DOES */
+    memset(&pipe, 0, sizeof(pipe));
+    uint32_t consec = 0U, hcnt = 0U, hidx = 0U;
+    uint64_t hist[SLOW_STOP_WINDOW_DROPS] = {0};
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    assert(pipe.ring_drops == 2ULL && pipe.slow_stop_req == 0);
+    consec = 0U; /* recovered for 1 frame */
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    assert(pipe.ring_drops == 4ULL && pipe.slow_stop_req == 0);
+    /* 5th drop inside 10s window trips slow_stop_req even with consec=1 */
+    consec = 0U;
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    assert(pipe.ring_drops == 5ULL && pipe.slow_stop_req == 1);
+
+    /* 3b. 3 consecutive drops trip slow_stop_req immediately */
+    memset(&pipe, 0, sizeof(pipe));
+    consec = 0U; hcnt = 0U; hidx = 0U;
+    memset(hist, 0, sizeof(hist));
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    assert(pipe.slow_stop_req == 0);
+    pipe_record_ring_drop(&pipe, &consec, hist, &hcnt, &hidx);
+    assert(pipe.slow_stop_req == 1);
+
+    sraw_index_free(&idx);
+    free(va);
+    destroy_ctx(&ctx);
+
+    /* 4. QD=2 sd_writer_thread: 8 MiB flight cap & worker 0 failure blocks worker 1 from advancing read_pos */
+    rec_ctx_t wctx;
+    init_ctx(&wctx, 32U * 1024U * 1024U);
+    wctx.write_pos = 16U * 1024U * 1024U;
+    wctx.producer_done = 1;
+    g_mock_qd2_enable = 1;
+    g_mock_plan_seq = 0U;
+    g_mock_fail_seq = 0; /* worker 0 fails after 10ms while worker 1 succeeds immediately */
+    g_mock_max_plan_len = 0U;
+
+    pthread_t wtid;
+    assert(pthread_create(&wtid, NULL, sd_writer_thread, &wctx) == 0);
+    pthread_join(wtid, NULL);
+
+    assert(wctx.qd2_used == 1);
+    assert(g_mock_max_plan_len == WRITER_MIN_IO_CHUNK); /* strictly 8 MiB cap under QD=2 */
+    assert(wctx.io_error == 1 && wctx.io_error_rc == -EIO);
+    assert(wctx.read_pos == 0ULL); /* worker 1 must NOT advance read_pos past failed worker 0 */
+    destroy_ctx(&wctx);
+
+    printf("PIPELINE_UASP_HARNESS_OK\n");
+    return 0;
+}
+""",
+            encoding="utf-8",
+        )
+        _run_gcc(args.wsl_distro, pipe_src, pipe_exe, inc_dirs)
+        pipe_out = _run_exe_args(args.wsl_distro, pipe_exe, [])
+        assert "PIPELINE_UASP_HARNESS_OK" in pipe_out, pipe_out
+
+        # 10b. Verify decode_sraw.py even crop_origin & legacy stride rescue table invariants
+        for mk, (cx, cy) in dec._MODE_CROP_ORIGIN.items():
+            assert cx >= 0 and cy >= 0 and (cx % 2 == 0) and (cy % 2 == 0), (hex(mk), cx, cy)
+        for (mk, lw, lh), (tw, cx, cy, aw) in dec._LEGACY_STRIDE_FIX.items():
+            assert tw > lw and (tw % 64 == 0) and (cx % 2 == 0) and (cy % 2 == 0) and cx + aw <= tw
+        import numpy as _np
+        dummy = _np.arange(20 * 16, dtype=_np.uint16).reshape(16, 20)
+        cropped = dec._crop_bayer_active(dummy, (12, 10), (4, 2))
+        assert cropped.shape == (10, 12) and int(cropped[0, 0]) == int(dummy[2, 4])
+        # Out-of-bounds crop falls back safely to (0, 0)
+        fb = dec._crop_bayer_active(dummy, (20, 16), (12, 8))
+        assert fb.shape == (16, 20) and int(fb[0, 0]) == int(dummy[0, 0])
 
     print("PASS: raw_rec offline P0/P1/P2 + DNG EXIF + Gyroflow GCSV + exFAT 1.00 + USB SSD FSM + PCIe switch regression verified!")
     return 0

@@ -11,13 +11,13 @@ In **Movie** mode, a dedicated **Extended Format** submenu (7 profiles with 28 n
 
 | Shooting / Delivery Goal | Extended Format (Menu Label) | Main1 Tile | Main Clip Specification |
 | --- | --- | --- | --- |
-| 5.8K oversampled high-detail UHD 16:9 (PAL) | [XAVC HS 5.8K>4K 1.2x](5k8-oversampled.md) | `5.8K>4K 1.2x` | HEVC, 3840×2160 (5.8K oversampled), 16:9, PAL 50p |
-| 5.8K oversampled Full HD (PAL) | [XAVC S 5.8K>HD 1.2x](5k8-oversampled.md) | `5.8K>HD 1.2x` | XAVC S H.264, 1920×1080 (5.8K oversampled), 16:9, PAL 50p |
+| 5.8K oversampled high-detail UHD 16:9 (PAL / NTSC) | [XAVC HS 5.8K>4K 1.2x](5k8-oversampled.md) | `5.8K>4K 1.2x` | HEVC, 3840×2160 (5.8K oversampled), 16:9, PAL 50p / NTSC 47.952p |
+| 5.8K oversampled Full HD (PAL / NTSC) | [XAVC S 5.8K>HD 1.2x](5k8-oversampled.md) | `5.8K>HD 1.2x` | XAVC S H.264, 1920×1080 (5.8K oversampled), 16:9, PAL 50p / NTSC 47.952p |
 | Standard full-width UHD 16:9 widescreen editing | [XAVC HS 3.5K>4K FF](4k-full.md) | `3.5K>4K FF` | HEVC, 3840×2160, 16:9, 50p / 59.94p |
 | Multi-aspect reframing (16:9 + 9:16 vertical) | [XAVC HS 3.5K OG](open-gate.md) | `XAVC HS 3.5K OG` | HEVC, 3456×2304, 3:2, 50p / 59.94p |
 | Lightweight direct-delivery Full HD | [XAVC S 3.5K>HD FF](3k5-hd.md) | `3.5K>HD FF` | H.264, 1920×1080, 16:9, 50p / 59.94p |
-| S35 framing with true 4K 3:2 reframing (PAL) | [XAVC HS 4K 3:2 S35](s35-4k-32.md) | `4K OG S35` | HEVC, 3840×2560 (5.0K `1.395×` oversampled), 3:2, PAL 50p |
-| Near-full-frame 100p slow motion + full gyro (PAL) | [XAVC HS 3.2K 100p](3k2-100p.md) | `3.2K 100p` | HEVC, 3200×1792 (`1.095×` crop), 16:9, PAL 100p (`280M/200M`) |
+| S35 framing with true 4K 3:2 reframing (PAL / NTSC) | [XAVC HS 4K 3:2 1.39x](s35-4k-32.md) | `4K OG 1.39x` | HEVC, 3840×2560 (5.0K `1.395×` oversampled), 3:2, PAL 50p / NTSC 47.952p |
+| Near-full-frame 100p slow motion + full gyro (PAL) | [XAVC HS 3.2K 1.1x](3k2-100p.md) | `3.2K 1.1x` | HEVC, 3200×1792 (`1.095×` crop), 16:9, PAL 100p (`280M/200M`) |
 
 3. **Bitrate & bit depth**: **Extended Format** selects the aspect ratio and codec family; **Record Setting** selects bitrate, chroma subsampling (4:2:2 / 4:2:0), and bit depth (10-bit / 8-bit). Switching from OG (HEVC) to HD (H.264) changes codec family—check **Record Setting** afterwards to confirm your target profile.
 4. **Return to stock formats**: Simply select any stock format in the native **File Format** menu (e.g., XAVC S 4K or XAVC HS 4K) to exit Extended Format immediately.
